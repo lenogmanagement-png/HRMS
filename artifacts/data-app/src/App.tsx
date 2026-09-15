@@ -1,0 +1,155 @@
+import { Switch, Route, Router as WouterRouter, Redirect } from "wouter";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Toaster } from "@/components/ui/toaster";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import NotFound from "@/pages/not-found";
+import { AppLayout } from "@/components/layout";
+import { AuthProvider, useAuth } from "@/components/auth-provider";
+import { ModuleScope } from "@/components/module-scope";
+import type { ModuleKey } from "@/lib/auth-api";
+import Login from "@/pages/login";
+import AccountStatus from "@/pages/account-status";
+import AdminUsers from "@/pages/admin-users";
+import HrmsEmployees from "@/pages/hrms-employees";
+import HrmsReference from "@/pages/hrms-reference";
+import HrmsAttrition from "@/pages/hrms-attrition";
+import HrmsEndOfContract from "@/pages/hrms-end-of-contract";
+import HrmsTraining from "@/pages/hrms-training";
+import HrmsRecruitment from "@/pages/hrms-recruitment";
+import HrmsSatisfaction from "@/pages/hrms-satisfaction";
+import HrmsDashboard from "@/pages/hrms-dashboard";
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      refetchOnWindowFocus: false,
+    },
+  },
+});
+
+// Routes reachable without a signed-in session. Sign-in is only through
+// Lenog, so /login is a "Sign in with Lenog" button.
+function PublicRouter() {
+  return (
+    <Switch>
+      <Route path="/login" component={Login} />
+      <Route path="/account-status" component={AccountStatus} />
+      <Route>
+        <Redirect to="/login" />
+      </Route>
+    </Switch>
+  );
+}
+
+// Routes that require role = super_admin on top of being signed in.
+function SuperAdminRoute({
+  component: Component,
+}: {
+  component: () => React.JSX.Element;
+}) {
+  const { user } = useAuth();
+  if (user?.role !== "super_admin") return <NotFound />;
+  return <Component />;
+}
+
+// Frontend mirror of `hasModuleAccess` on the server. A user whose
+// moduleAccess has never been set by a super admin keeps full access.
+function ModuleRoute({
+  moduleKey,
+  component: Component,
+}: {
+  moduleKey: ModuleKey;
+  component: () => React.JSX.Element;
+}) {
+  const { user } = useAuth();
+  if (!user) return <NotFound />;
+  const allowed =
+    user.role === "super_admin" ||
+    (user.role === "hr_super_admin" && moduleKey === "hrms") ||
+    user.moduleAccess == null ||
+    user.moduleAccess.includes(moduleKey);
+  if (!allowed) return <NotFound />;
+  return (
+    <ModuleScope moduleKey={moduleKey}>
+      <Component />
+    </ModuleScope>
+  );
+}
+
+function AuthenticatedRouter() {
+  return (
+    <AppLayout>
+      <Switch>
+        <Route path="/">
+          <Redirect to="/hrms/dashboard" />
+        </Route>
+        <Route path="/hrms/dashboard">
+          <ModuleRoute moduleKey="hrms" component={HrmsDashboard} />
+        </Route>
+        <Route path="/hrms/employees">
+          <ModuleRoute moduleKey="hrms" component={HrmsEmployees} />
+        </Route>
+        <Route path="/hrms/attrition">
+          <ModuleRoute moduleKey="hrms" component={HrmsAttrition} />
+        </Route>
+        <Route path="/hrms/end-of-contract">
+          <ModuleRoute moduleKey="hrms" component={HrmsEndOfContract} />
+        </Route>
+        <Route path="/hrms/reference">
+          <ModuleRoute moduleKey="hrms" component={HrmsReference} />
+        </Route>
+        <Route path="/hrms/training">
+          <ModuleRoute moduleKey="hrms" component={HrmsTraining} />
+        </Route>
+        <Route path="/hrms/recruitment">
+          <ModuleRoute moduleKey="hrms" component={HrmsRecruitment} />
+        </Route>
+        <Route path="/hrms/satisfaction">
+          <ModuleRoute moduleKey="hrms" component={HrmsSatisfaction} />
+        </Route>
+        <Route path="/admin/users">
+          <SuperAdminRoute component={AdminUsers} />
+        </Route>
+        {/* Signed-in users hitting /login etc. just land on the dashboard. */}
+        <Route path="/login">
+          <Redirect to="/" />
+        </Route>
+        <Route path="/account-status">
+          <Redirect to="/" />
+        </Route>
+        <Route component={NotFound} />
+      </Switch>
+    </AppLayout>
+  );
+}
+
+function RootRouter() {
+  const { status } = useAuth();
+
+  if (status === "checking") {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-muted-foreground">
+        Loading…
+      </div>
+    );
+  }
+
+  return status === "signed-in" ? <AuthenticatedRouter /> : <PublicRouter />;
+}
+
+function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
+          <AuthProvider>
+            <RootRouter />
+          </AuthProvider>
+        </WouterRouter>
+        <Toaster />
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+}
+
+export default App;

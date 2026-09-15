@@ -1,0 +1,1083 @@
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Mono:wght@400;700&family=Barlow+Condensed:wght@600;700;800&display=swap');
+@import "tailwindcss";
+@import "tw-animate-css";
+@plugin "@tailwindcss/typography";
+
+@custom-variant dark (&:is(.dark *));
+@custom-variant hover (&:hover);
+
+@theme inline {
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+  --color-card-border: hsl(var(--card-border));
+  /* One step above `card`, for things that sit on top of a card: segmented
+     controls, sticky table headers, hovered rows. Light mode steps *down*
+     into grey and dark mode steps *up* into light, so "elevated" is a single
+     idea rather than two opposite ones the components have to know about. */
+  --color-surface-raised: hsl(var(--surface-raised));
+  --color-surface-sunken: hsl(var(--surface-sunken));
+
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-popover-border: hsl(var(--popover-border));
+
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-primary-border: var(--primary-border);
+
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-secondary-border: var(--secondary-border);
+
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-muted-border: var(--muted-border);
+
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-accent-border: var(--accent-border);
+
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-destructive-border: var(--destructive-border);
+
+  --color-chart-1: hsl(var(--chart-1));
+  --color-chart-2: hsl(var(--chart-2));
+  --color-chart-3: hsl(var(--chart-3));
+  --color-chart-4: hsl(var(--chart-4));
+  --color-chart-5: hsl(var(--chart-5));
+
+  --color-sidebar: hsl(var(--sidebar));
+  --color-sidebar-foreground: hsl(var(--sidebar-foreground));
+  --color-sidebar-border: hsl(var(--sidebar-border));
+  --color-sidebar-primary: hsl(var(--sidebar-primary));
+  --color-sidebar-primary-foreground: hsl(var(--sidebar-primary-foreground));
+  --color-sidebar-primary-border: var(--sidebar-primary-border);
+  --color-sidebar-accent: hsl(var(--sidebar-accent));
+  --color-sidebar-accent-foreground: hsl(var(--sidebar-accent-foreground));
+  --color-sidebar-accent-border: var(--sidebar-accent-border);
+  --color-sidebar-ring: hsl(var(--sidebar-ring));
+
+  --font-sans: var(--app-font-sans);
+  --font-serif: var(--app-font-serif);
+  --font-mono: var(--app-font-mono);
+  /* Condensed display face for dashboard headings and big figures. Narrow
+     enough that a six-up KPI row keeps its numbers on one line. */
+  --font-display: 'Barlow Condensed', var(--app-font-sans);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+/* LIGHT MODE */
+:root {
+  --button-outline: rgba(0,0,0, .10);
+  --badge-outline: rgba(0,0,0, .05);
+
+  --opaque-button-border-intensity: -8;
+
+  --elevate-1: rgba(0,0,0, .03);
+  --elevate-2: rgba(0,0,0, .08);
+
+  --background: 220 16% 96%;
+  --foreground: 220 15% 18%;
+  --border: 220 13% 90%;
+  --card: 0 0% 100%;
+  /* Light mode: the page is grey, cards are white, so "raised" reads as a
+     faint grey inset rather than as more white. */
+  --surface-raised: 220 14% 97%;
+  --surface-sunken: 220 16% 94%;
+  --card-foreground: 220 15% 18%;
+  --card-border: 220 13% 90%;
+  --sidebar: 166 85% 12%;
+  --sidebar-foreground: 0 0% 100%;
+  --sidebar-border: 166 70% 18%;
+  --sidebar-primary: 166 85% 18%;
+  --sidebar-primary-foreground: 0 0% 100%;
+  --sidebar-accent: 166 70% 18%;
+  --sidebar-accent-foreground: 0 0% 100%;
+  --sidebar-ring: 166 70% 45%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 220 15% 18%;
+  --popover-border: 220 13% 90%;
+  --primary: 166 85% 22%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 220 13% 96%;
+  --secondary-foreground: 220 15% 25%;
+  --muted: 220 13% 96%;
+  --muted-foreground: 220 9% 46%;
+  --accent: 166 60% 94%;
+  --accent-foreground: 166 70% 18%;
+  --destructive: 0 84.2% 60.2%;
+  --destructive-foreground: 210 40% 98%;
+  --input: 220 13% 90%;
+  --ring: 166 85% 28%;
+
+  --chart-1: 210 80% 45%;
+  --chart-2: 340 75% 55%;
+  --chart-3: 45 90% 50%;
+  --chart-4: 160 70% 40%;
+  --chart-5: 280 65% 55%;
+
+  color-scheme: light;
+  --app-font-sans: 'Plus Jakarta Sans', sans-serif;
+  --app-font-serif: Georgia, serif;
+  --app-font-mono: 'Space Mono', monospace;
+  --radius: 0.5rem;
+  --spacing: 0.25rem;
+
+  --sidebar-primary-border: hsl(var(--sidebar-primary));
+  --sidebar-accent-border: hsl(var(--sidebar-accent));
+  --primary-border: hsl(var(--primary));
+  --secondary-border: hsl(var(--secondary));
+  --muted-border: hsl(var(--muted));
+  --accent-border: hsl(var(--accent));
+  --destructive-border: hsl(var(--destructive));
+}
+
+.dark {
+  --button-outline: rgba(255,255,255, .10);
+  --badge-outline: rgba(255,255,255, .05);
+
+  --opaque-button-border-intensity: 9;
+
+  --elevate-1: rgba(255,255,255, .04);
+  --elevate-2: rgba(255,255,255, .09);
+
+  --background: 220 18% 7%;
+  --foreground: 220 10% 96%;
+  --border: 220 15% 16%;
+  --card: 220 16% 10%;
+  /* Dark mode layers upward: canvas 7% → card 10% → raised 14%. Each step is
+     large enough to separate the surfaces without any of them reading as a
+     lighter *colour*. */
+  --surface-raised: 220 15% 14%;
+  --surface-sunken: 220 18% 5%;
+  --card-foreground: 220 10% 96%;
+  --card-border: 220 15% 16%;
+  --sidebar: 166 55% 8%;
+  --sidebar-foreground: 0 0% 100%;
+  --sidebar-border: 166 50% 14%;
+  --sidebar-primary: 166 65% 12%;
+  --sidebar-primary-foreground: 0 0% 100%;
+  --sidebar-accent: 166 55% 12%;
+  --sidebar-accent-foreground: 0 0% 100%;
+  --sidebar-ring: 166 70% 50%;
+  --popover: 220 15% 9%;
+  --popover-foreground: 220 10% 96%;
+  --popover-border: 220 15% 16%;
+  --primary: 166 85% 32%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 220 15% 14%;
+  --secondary-foreground: 220 10% 96%;
+  --muted: 220 15% 14%;
+  --muted-foreground: 220 10% 65%;
+  --accent: 166 50% 16%;
+  --accent-foreground: 0 0% 100%;
+  --destructive: 0 62.8% 30.6%;
+  --destructive-foreground: 210 40% 98%;
+  --input: 220 15% 16%;
+  --ring: 166 85% 38%;
+
+  --chart-1: 210 80% 55%;
+  --chart-2: 340 75% 65%;
+  --chart-3: 45 90% 60%;
+  --chart-4: 160 70% 50%;
+  --chart-5: 280 65% 65%;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply font-sans antialiased bg-background text-foreground;
+  }
+
+  /* Subtle dot-grid texture for the main app canvas. Uses the theme's own
+     --foreground variable at low opacity rather than a fixed color, so it
+     automatically stays correctly subtle in both light and dark mode
+     without needing a separate value for each — the same reasoning as
+     every other themed color in this file. */
+  .dot-grid-bg {
+    background-image: radial-gradient(
+      hsl(var(--foreground) / 0.08) 1px,
+      transparent 1px
+    );
+    background-size: 22px 22px;
+  }
+
+}
+
+/* Deliberately outside @layer base: Tailwind v4 ranks the `utilities`
+   layer above `base`, so a layered rule loses to the `h-8` utility on these
+   buttons no matter how specific it is. Unlayered CSS outranks every layer. */
+/* Sidebar labels wrap onto a second line instead of being cut off.
+   Long module names — "Manpower Entry Monitoring", "UAUC Submission
+   Record", "Quotation Running Number" — were all losing their tail.
+
+   Written as plain CSS rather than utility classes on purpose: the
+   SidebarMenuButton base carries `[&>span:last-child]:truncate`, which
+   compiles to a higher specificity than any class set on the span
+   itself, so a utility override there would silently lose. Matching on
+   the data attributes outranks it deterministically. Rows also need
+   their fixed h-8 relaxed to a minimum, or the second line just
+   overflows the box it was given. */
+[data-sidebar="sidebar"] [data-sidebar="menu-button"] > span:last-child,
+[data-sidebar="sidebar"] [data-sidebar="menu-sub-button"] > span:last-child {
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+  overflow-wrap: break-word;
+  line-height: 1.25;
+}
+[data-sidebar="sidebar"] [data-sidebar="menu-button"],
+[data-sidebar="sidebar"] [data-sidebar="menu-sub-button"] {
+  height: auto;
+  min-height: 2rem;
+  padding-top: 0.3rem;
+  padding-bottom: 0.3rem;
+}
+/* The icon-only collapsed rail keeps its exact square buttons. */
+[data-collapsible="icon"] [data-sidebar="menu-button"] {
+  height: 2rem;
+  min-height: 2rem;
+}
+
+
+@media print {
+  @page { margin: 0.5in; }
+  body { background: white !important; color: black !important; }
+  body * { visibility: hidden !important; }
+  /* Stage 5 of an SRF mounts the CWC certificate, the Quotation, and the MCS
+     timesheet all on the same page at once. Without scoping each print-area's
+     visibility to a body class set by the button that was actually clicked,
+     printing ANY one of them made ALL of them visible simultaneously — see
+     PrintButton in print-utils.tsx, which sets/clears these classes. */
+  body.printing-cwc .cwc-print-area, body.printing-cwc .cwc-print-area * { visibility: visible !important; }
+  body.printing-jct .jct-print-area, body.printing-jct .jct-print-area * { visibility: visible !important; }
+  body.printing-quotation .quotation-print-area, body.printing-quotation .quotation-print-area * { visibility: visible !important; }
+  body.printing-invoice .invoice-print-area, body.printing-invoice .invoice-print-area * { visibility: visible !important; }
+  body.printing-mcs .mcs-print-area, body.printing-mcs .mcs-print-area * { visibility: visible !important; }
+  body.printing-transmittal .transmittal-print-area, body.printing-transmittal .transmittal-print-area * { visibility: visible !important; }
+  body.printing-contract-report .contract-report-print-area, body.printing-contract-report .contract-report-print-area * { visibility: visible !important; }
+  body.printing-initial-quotation .initial-quotation-print-area, body.printing-initial-quotation .initial-quotation-print-area * { visibility: visible !important; }
+  body.printing-manpower-timesheet .manpower-timesheet-print-area, body.printing-manpower-timesheet .manpower-timesheet-print-area * { visibility: visible !important; }
+  body.printing-leave-application .leave-application-print-area, body.printing-leave-application .leave-application-print-area * { visibility: visible !important; }
+  body.printing-overtime-request .overtime-request-print-area, body.printing-overtime-request .overtime-request-print-area * { visibility: visible !important; }
+  body.printing-expense-claim .expense-claim-print-area, body.printing-expense-claim .expense-claim-print-area * { visibility: visible !important; }
+  body.printing-contract-dashboard .contract-dashboard-print-area, body.printing-contract-dashboard .contract-dashboard-print-area * { visibility: visible !important; }
+  body.printing-commercial-dashboard .commercial-dashboard-print-area, body.printing-commercial-dashboard .commercial-dashboard-print-area * { visibility: visible !important; }
+  body.printing-commercial-dark .commercial-dark-print-area, body.printing-commercial-dark .commercial-dark-print-area * { visibility: visible !important; }
+  body.printing-hse-dashboard .hse-dashboard-print-area, body.printing-hse-dashboard .hse-dashboard-print-area * { visibility: visible !important; }
+  body.printing-hrms-dashboard .hrms-dashboard-print-area, body.printing-hrms-dashboard .hrms-dashboard-print-area * { visibility: visible !important; }
+  body.printing-toolbox-meeting .toolbox-meeting-print-area, body.printing-toolbox-meeting .toolbox-meeting-print-area * { visibility: visible !important; }
+  body.printing-meeting-report .meeting-report-print-area, body.printing-meeting-report .meeting-report-print-area * { visibility: visible !important; }
+  body.printing-scheduled-waste .scheduled-waste-print-area, body.printing-scheduled-waste .scheduled-waste-print-area * { visibility: visible !important; }
+  body.printing-ppe-inspection .ppe-inspection-print-area, body.printing-ppe-inspection .ppe-inspection-print-area * { visibility: visible !important; }
+  body.printing-site-inspection .site-inspection-print-area, body.printing-site-inspection .site-inspection-print-area * { visibility: visible !important; }
+  body.printing-payroll-summary .payroll-summary-print-area, body.printing-payroll-summary .payroll-summary-print-area * { visibility: visible !important; }
+  body.printing-offer-letter .offer-letter-print-area, body.printing-offer-letter .offer-letter-print-area * { visibility: visible !important; }
+  body.printing-capa-report .capa-report-print-area, body.printing-capa-report .capa-report-print-area * { visibility: visible !important; }
+
+  /* Recharts keeps one tooltip wrapper per chart mounted at all times and
+     hides it with an inline `visibility: hidden`, moving it into view only
+     while the pointer is over the plot. The blanket
+     `.<kind>-print-area * { visibility: visible }` rule above overrides that
+     inline style, so every chart on a printed dashboard came out with a small
+     floating data label — the last tooltip, or an empty box — pinned over the
+     plot. Tooltips are a hover affordance and never belong on paper, so they
+     are removed from the flow outright rather than merely re-hidden. */
+  .recharts-tooltip-wrapper,
+  .recharts-tooltip-cursor {
+    display: none !important;
+    visibility: hidden !important;
+  }
+  /* The CWC is a fixed-layout, single-sheet form, so it prints as an exact
+     A4 page rather than relying on the browser's shrink-to-fit.
+
+     Two things used to force the operator to punch in a manual scale (148%)
+     in the print dialog. First, the rest of the app was only
+     `visibility: hidden` — hidden boxes still take up layout, so the
+     document stayed as wide as the sidebar + contract form and Chrome
+     shrank the WHOLE page to fit the paper, the certificate along with it.
+     Siblings are therefore removed with `display: none` (which works
+     because the certificate is portalled to be a direct child of <body>,
+     same as the toolbox/PPE forms below).
+
+     Second, the sheet's own width is wider than A4's printable area, so it
+     is laid out at a width that is chosen by measuring the real DOM just
+     before printing (see handlePrint in CWCCertificate) and then scaled with
+     `zoom` onto the page box. Both come in as custom properties, because the
+     width that makes the sheet fill an A4 page in BOTH directions depends on
+     how much the text wraps, which only the browser can tell us. The values
+     below are the fallbacks used if that measurement never ran. */
+  body.printing-cwc > *:not(.cwc-print-area) {
+    display: none !important;
+  }
+  .cwc-print-area {
+    page: cwc-a4;
+    position: static !important;
+    opacity: 1 !important;
+    z-index: auto !important;
+    pointer-events: auto !important;
+    width: var(--cwc-print-width, 820px) !important;
+    margin: 0 auto !important;
+    zoom: var(--cwc-print-zoom, 0.875);
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  @page cwc-a4 {
+    size: A4 portrait;
+    margin: 8mm;
+  }
+  /* The Job Completion Ticket replaces the CWC on Direct SoR contracts and
+     is the same shape of document — one fixed-layout A4 sheet portalled to
+     the body — so it gets the identical treatment: siblings removed from
+     layout outright, then laid out at a measured width and scaled onto the
+     page. See handlePrint in JCTTicket for how the two custom properties
+     below are chosen; these values are the fallbacks if it never ran. */
+  body.printing-jct > *:not(.jct-print-area) {
+    display: none !important;
+  }
+  .jct-print-area {
+    page: jct-a4;
+    position: static !important;
+    opacity: 1 !important;
+    z-index: auto !important;
+    pointer-events: auto !important;
+    width: var(--jct-print-width, 820px) !important;
+    margin: 0 auto !important;
+    zoom: var(--jct-print-zoom, 0.875);
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  @page jct-a4 {
+    size: A4 portrait;
+    margin: 8mm;
+  }
+  /* ContractWorkspace opens an SRF over the top of its table rather than
+     navigating to it, so every print area inside the form now sits under a
+     fixed, scrolling element. Left alone that clips printed output to a
+     single viewport-sized page, and re-parents the `position: absolute`
+     areas below onto the overlay instead of the page box. Flattening it
+     here keeps printing from inside the overlay identical to printing from
+     the standalone /contracts/:id/edit page. */
+  .srf-record-overlay {
+    position: static !important;
+    inset: auto !important;
+    overflow: visible !important;
+    z-index: auto !important;
+    background: transparent !important;
+  }
+  .quotation-print-area {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .invoice-print-area {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  /* The transmittal is one fixed-layout sheet that must come out as exactly
+     ONE landscape page.
+
+     It used to print like the quotation and invoice — absolutely positioned
+     and stretched to `width: 100%` — which left the page size to whatever the
+     browser defaulted to (portrait) and the scale to whatever the operator
+     typed into the print dialog. A 1050px-wide sheet of twenty rows does not
+     fit a portrait A4, so it either came out shrunken into the top half of
+     the page or spilled onto a second sheet.
+
+     It now follows the CWC/JCT pattern instead: siblings removed from the
+     layout outright, the sheet laid out at its natural width, then scaled
+     onto a landscape page with `zoom`. The scale is measured from the real
+     DOM in printTransmittal() rather than hard-coded, so adding a row or
+     changing the letterhead cannot silently push it onto a second page — see
+     the note there. The fallback below is only used if that never ran. */
+  body.printing-transmittal > *:not(.transmittal-print-area) {
+    display: none !important;
+  }
+  .transmittal-print-area {
+    page: transmittal-a4;
+    position: static !important;
+    opacity: 1 !important;
+    z-index: auto !important;
+    pointer-events: auto !important;
+    width: var(--transmittal-print-width, 1050px) !important;
+    margin: 0 auto !important;
+    zoom: var(--transmittal-print-zoom, 0.92);
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  /* One page means one page: never let the grid or the signature block break. */
+  .transmittal-print-area table,
+  .transmittal-print-area tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+  @page transmittal-a4 {
+    size: A4 landscape;
+    margin: 5mm;
+  }
+  .contract-report-print-area {
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100% !important;
+    opacity: 1 !important;
+    z-index: 9999 !important;
+    pointer-events: auto !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  /* The toolbox form is two pages, so it cannot use the absolute-positioning
+     trick every other print area above uses: an absolutely positioned box is
+     never fragmented across printed pages, and everything after the first was
+     being silently dropped — which is why the whole form came out as one
+     page. It prints in normal flow instead.
+
+     Its siblings are removed with display:none rather than left merely
+     hidden, because a hidden element still occupies its space and would push
+     the form down onto later sheets behind blank ones. This works because the
+     document is portalled to be a direct child of <body>. */
+  body.printing-toolbox-meeting > *:not(.toolbox-meeting-print-area) {
+    display: none !important;
+  }
+  .toolbox-meeting-print-area {
+    position: static !important;
+    opacity: 1 !important;
+    z-index: auto !important;
+    pointer-events: auto !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  /* The HSE meeting report, same arrangement as the toolbox form above: it is
+     portalled to <body>, so siblings are removed rather than hidden to keep
+     the sheet on page one. */
+  body.printing-meeting-report > *:not(.meeting-report-print-area) {
+    display: none !important;
+  }
+  .meeting-report-print-area {
+    position: static !important;
+    opacity: 1 !important;
+    z-index: auto !important;
+    pointer-events: auto !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  /* Same treatment as the toolbox form above, and for the same reason: the
+     document is portalled to <body>, and siblings are removed rather than
+     hidden so they do not push the sheet onto a later page behind blanks. */
+  body.printing-scheduled-waste > *:not(.scheduled-waste-print-area) {
+    display: none !important;
+  }
+  .scheduled-waste-print-area {
+    position: static !important;
+    opacity: 1 !important;
+    z-index: auto !important;
+    pointer-events: auto !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  /* Same treatment as the toolbox form, and for the same reason: an
+     absolutely positioned print area is never fragmented across printed
+     pages, and a PPE inspection of several people always runs past one. */
+  body.printing-ppe-inspection > *:not(.ppe-inspection-print-area) {
+    display: none !important;
+  }
+  .ppe-inspection-print-area {
+    position: static !important;
+    opacity: 1 !important;
+    z-index: auto !important;
+    pointer-events: auto !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body.printing-site-inspection > *:not(.site-inspection-print-area) {
+    display: none !important;
+  }
+  .site-inspection-print-area {
+    position: static !important;
+    opacity: 1 !important;
+    z-index: auto !important;
+    pointer-events: auto !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  /* The offer letter is a controlled legal document that paginates itself:
+     each sheet is a 210mm box carrying its own letterhead and "Page N of M"
+     footer, so the page box takes no margin of its own — the margins are the
+     sheet's padding. It prints in normal flow (an absolutely positioned box
+     is never fragmented, and every sheet after the first would be dropped),
+     with siblings removed from layout so Chrome doesn't shrink-to-fit the
+     whole app around it. */
+  body.printing-offer-letter > *:not(.offer-letter-print-area) {
+    display: none !important;
+  }
+  body.printing-capa-report > *:not(.capa-report-print-area) {
+    display: none !important;
+  }
+  .capa-report-print-area {
+    page: offer-letter-a4;
+    position: static !important;
+    opacity: 1 !important;
+    z-index: auto !important;
+    pointer-events: auto !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .offer-letter-print-area {
+    page: offer-letter-a4;
+    position: static !important;
+    opacity: 1 !important;
+    z-index: auto !important;
+    pointer-events: auto !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  @page offer-letter-a4 {
+    size: A4 portrait;
+    margin: 0;
+  }
+  .contract-dashboard-print-area {
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 100% !important;
+    opacity: 1 !important;
+    z-index: 9999 !important;
+    pointer-events: auto !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* ── HSE / HRMS dashboards → PDF ────────────────────────────────────
+     These are not purpose-built documents like everything else in this
+     file: they are the live dashboard, and the print has to reproduce the
+     desktop composition rather than re-flow it for paper. The export pins
+     the area to a fixed desktop canvas and `zoom`s that canvas onto the
+     sheet — the same technique the CWC certificate uses — so what comes out
+     is the same geometry at a smaller size. The canvas width, the page size
+     and the zoom are injected together by DashboardPdfButton.
+
+     The column rules that stop it re-flowing are NOT in here: they have to
+     apply during the on-screen preparation pass too, so they sit with
+     `.dashboard-print-prep` below. */
+  .hse-dashboard-print-area,
+  .hrms-dashboard-print-area,
+  .commercial-dashboard-print-area {
+    position: static !important;
+    margin: 0 auto !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* The presentation export: one dark landscape sheet, laid out at exactly the
+   * printable area so it prints 1:1. `print-color-adjust` is not optional here
+   * — without it the black ground drops out and the sheet comes back as teal
+   * text on white paper. */
+  .commercial-dark-print-area {
+    /* The orientation is forced by an unnamed @page injected for the duration
+       of the print (see printSheet in commercial-dark-report.tsx); this named
+       rule is the fallback for engines that honour it. The sheet is laid out
+       at exactly the printable area, so there is nothing to scale — no zoom,
+       no transform, no shrink-to-fit. */
+    page: commercial-dark-a4;
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    opacity: 1 !important;
+    z-index: 9999 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body.printing-commercial-dark {
+    background: #0a0e0f !important;
+  }
+  /* One sheet per page. Each is laid out at exactly the printable area, so
+     the break is all that is needed — nothing has to be measured or scaled. */
+  .commercial-dark-print-area .dark-sheet + .dark-sheet {
+    break-before: page;
+    page-break-before: always;
+  }
+  body.printing-commercial-dark > *:not(.commercial-dark-print-area) {
+    display: none !important;
+  }
+  @page commercial-dark-a4 {
+    size: A4 landscape;
+    margin: 5mm;
+  }
+
+  /* Where the commercial dashboard's sheets divide: one per tab, the same
+   * rule the HSE and HRMS dashboards break on. Adjacent-sibling rather than
+   * every panel, so the first tab keeps the header and the filter summary
+   * company on page 1 instead of being pushed onto page 2 behind a break.
+   * A card is never split down the middle either way. */
+  .commercial-dashboard-print-area [role="tabpanel"] + [role="tabpanel"] {
+    break-before: page;
+    page-break-before: always;
+  }
+  .commercial-dashboard-print-area .report-surface {
+    break-inside: avoid;
+  }
+  /* One tab per page. Adjacent-sibling rather than a plain rule on every
+     panel, so the first tab keeps the header, filters and tab strip company
+     on page 1 instead of being pushed onto page 2 behind a break. */
+  .hse-dashboard-print-area [role="tabpanel"] + [role="tabpanel"],
+  .hrms-dashboard-print-area [role="tabpanel"] + [role="tabpanel"] {
+    break-before: page;
+  }
+  .hse-dashboard-print-area .report-surface,
+  .hrms-dashboard-print-area .report-surface {
+    break-inside: avoid;
+  }
+  .initial-quotation-print-area {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .manpower-timesheet-print-area {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .leave-application-print-area {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .overtime-request-print-area {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .expense-claim-print-area {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  /* This document is wide (31 day columns), so it prints landscape
+     regardless of the portrait page CWC/Quotation use. Falls back to the
+     default @page rule (portrait) in browsers that don't support the CSS
+     `page` property — still usable, just not landscape.
+
+     It prints in normal flow rather than absolutely positioned, because it
+     is one printed sheet per six workers and an absolutely positioned box is
+     never fragmented across pages — everything after the first sheet was
+     being silently dropped. Its siblings can't be removed by a CSS rule the
+     way the portalled forms below do it (this area is the live editor, deep
+     inside the app, and duplicating it into a portal would mean a second
+     copy of every input on the grid), so printArea("mcs", {isolate: true})
+     clears them from the DOM instead — see isolateForPrint in print-utils.
+
+     MAGNIFICATION: the sheet is always laid out at 1/scale of the page width
+     and scaled by `zoom`, so it lands at exactly the page width whatever the
+     scale is. What --mcs-print-scale actually controls is how big everything
+     on it comes out: at 0.86 the sheet is laid out at ~1260px wide and
+     everything prints at 86% of its CSS px size.
+
+     It is the one dial to turn if the sheet stops fitting, and it has been
+     calibrated against real prints: 1.29 (the scale operators used to type
+     into the print dialog by hand) ran about a fifth of a page past the
+     bottom once the sheet was allowed to paginate properly — it was
+     previously absolutely positioned, which silently clipped the overflow
+     rather than showing it — and 1.04 was still over, by less. 0.86 is that
+     second measurement carried through: printed height scales close to
+     linearly with this number, so a sheet running N% over needs it divided
+     by 1 + N/100. Raise it to print larger, lower it to fit more on. */
+  .mcs-print-area {
+    page: mcs-a4;
+    position: static !important;
+    --mcs-print-scale: 0.86;
+    /* 286mm, not the full 287mm page box, so rounding can never overflow
+       the width and trigger the browser's shrink-to-fit after all. */
+    width: calc(286mm / var(--mcs-print-scale)) !important;
+    zoom: var(--mcs-print-scale);
+    margin: 0 auto !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  @page mcs-a4 {
+    size: A4 landscape;
+    margin: 5mm;
+  }
+  /* The Payroll Summary is a wide grid of a variable number of workers, so it
+     prints like the MCS rather than like the one-sheet forms above: normal
+     flow (an absolutely positioned box is never fragmented, and everything
+     past page one would be dropped), landscape, and siblings taken out of the
+     layout by isolateForPrint so the browser doesn't shrink the whole app
+     page to fit the paper. No forced width or zoom — the table's own column
+     minimums fit inside a landscape page box, and letting the browser lay it
+     out avoids a magic scale that would need recalibrating whenever a column
+     is added or removed. */
+  .payroll-summary-print-area {
+    page: payroll-a4;
+    position: static !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  /* Keep one worker's block on one sheet wherever it will fit. */
+  .payroll-summary-print-area tbody { break-inside: avoid; }
+  @page payroll-a4 {
+    size: A4 landscape;
+    margin: 5mm;
+  }
+  .print\:hidden { display: none !important; }
+  .print-only { display: block !important; }
+}
+/* ── Exporting a dashboard to PDF ──────────────────────────────────────
+   Set on the dashboard only while an export is running, and gone the moment
+   the print dialog closes — so none of this touches the dashboard as anyone
+   normally sees it.
+
+   It does three jobs, and all of them have to apply on screen as well as
+   on paper.
+
+   1. UNHIDE EVERY TAB. Radix leaves the panels you are not looking at
+      `hidden`; the export force-mounts them all. A hidden box has no width,
+      and Recharts sizes each plot from its container's measured width — a
+      panel that has never been laid out draws nothing at all.
+
+   2. PIN THE COLUMNS. Tailwind's responsive grids are min-width media
+      queries against the viewport, and neither pass can be trusted to be
+      wide enough: an A4 landscape page is ~1077px and the operator's window
+      may be narrower still, both under `xl` (1280px). Left alone a four-up
+      KPI row printed three-up, the analytics stacked, and the Safety Index
+      dropped out of its right-hand column onto a page of its own.
+
+      Every column run these dashboards use is restated here, in ascending
+      order — sm, md, lg, xl — so an element carrying several ends on the
+      widest, exactly as a desktop viewport resolves it. And because these
+      are plain rules rather than print-only ones, the on-screen preparation
+      pass lays out identically to the print: the charts measure themselves
+      at the width they will be printed at. */
+.dashboard-print-prep [role="tabpanel"][hidden] {
+  display: block !important;
+}
+.dashboard-print-prep .sm\:grid-cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+}
+.dashboard-print-prep .sm\:grid-cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+}
+.dashboard-print-prep .md\:grid-cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+}
+.dashboard-print-prep .lg\:grid-cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+}
+.dashboard-print-prep .lg\:grid-cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+}
+.dashboard-print-prep .lg\:grid-cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+}
+.dashboard-print-prep .lg\:grid-cols-12 {
+  grid-template-columns: repeat(12, minmax(0, 1fr)) !important;
+}
+.dashboard-print-prep .lg\:grid-cols-\[auto_1fr\] {
+  grid-template-columns: auto 1fr !important;
+}
+.dashboard-print-prep .xl\:grid-cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+}
+.dashboard-print-prep .xl\:grid-cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+}
+.dashboard-print-prep .xl\:grid-cols-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+}
+.dashboard-print-prep .xl\:grid-cols-6 {
+  grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+}
+/* The Overview's own two regions: main area, then the Safety Index. This is
+   the rule that keeps the index a right-hand column instead of dropping it
+   under the charts or onto its own page. */
+.dashboard-print-prep .xl\:grid-cols-\[minmax\(0\,1fr\)_320px\] {
+  grid-template-columns: minmax(0, 1fr) 320px !important;
+}
+
+/* The commercial dashboard's own two regions: the counts and status bars on
+   the left, the job-type treemap on the right. Unpinned it collapses to one
+   column whenever the preparing window is under `lg`, and the treemap then
+   measures itself at a width the printed sheet does not use. */
+.dashboard-print-prep
+  .lg\:grid-cols-\[minmax\(0\,2fr\)_minmax\(0\,1fr\)\] {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) !important;
+}
+
+/* The UAUC tab's composition column beside its location treemap. A quarter to
+   the two stacked bars, three quarters to the treemap — unpinned it collapses
+   to one column whenever the preparing window is under `lg`, and the charts
+   then measure themselves at a width the printed sheet does not use. */
+.dashboard-print-prep
+  .lg\:grid-cols-\[minmax\(0\,1fr\)_minmax\(0\,3fr\)\] {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) !important;
+}
+
+/* 3. PIN THE SPANS. Same problem as the columns, and it has to be fixed in
+      the same breath: pinning `lg:grid-cols-3` to three columns while
+      `lg:col-span-2` is still a media query leaves a card that should be
+      two-thirds wide sitting in one third of the row, with the card beside
+      it stranded in the middle and the last column empty. That is what put
+      the Safe Manhour tab's "Monthly Manhour Distribution by Location" in a
+      narrow box and stopped "Manhours by Workforce Type" reaching the right
+      edge. Every span the dashboards use is restated here. */
+.dashboard-print-prep .sm\:col-span-2,
+.dashboard-print-prep .lg\:col-span-2 {
+  grid-column: span 2 / span 2 !important;
+}
+.dashboard-print-prep .lg\:col-span-4 {
+  grid-column: span 4 / span 4 !important;
+}
+.dashboard-print-prep .lg\:col-span-6 {
+  grid-column: span 6 / span 6 !important;
+}
+.dashboard-print-prep .lg\:col-span-8 {
+  grid-column: span 8 / span 8 !important;
+}
+
+/* ── Fitting the Incidents page onto one sheet ─────────────────────────
+ * The incidents tab is the one composition that does not fit an A4 sheet on
+ * its own: a KPI row, the risk-matrix / timeline row, and then the Incident
+ * Register table under both. The register is what loses — it starts so far
+ * down the page that barely a row of it lands before the break.
+ *
+ * The two elements with slack are the matrix and the timeline beside it. The
+ * matrix is a fixed 5x5 of 38px cells with its bands listed one per line, and
+ * neither the cell size nor the stacked legend earns that height on paper;
+ * 26px cells and a single wrapped legend row give back roughly 100px without
+ * costing a cell its count. The timeline is `height="fill"` and takes the
+ * height of the column beside it, so it follows the matrix down on its own —
+ * only its floor has to come with it.
+ *
+ * Export-only, in both passes and in a plain Ctrl+P: on screen there is no
+ * page to fit and the full-size matrix is the better read. Because these
+ * apply during the on-screen preparation pass too, Recharts measures the
+ * timeline at the height it will be printed at. */
+.dashboard-print-prep .risk-matrix-grid {
+  grid-template-columns: auto repeat(5, 26px) !important;
+}
+.dashboard-print-prep .risk-matrix-cell {
+  width: 26px !important;
+  height: 26px !important;
+}
+.dashboard-print-prep .risk-matrix-legend {
+  flex-direction: row !important;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+}
+.dashboard-print-prep .dashboard-export-short {
+  min-height: 230px !important;
+}
+
+/* The composition change that actually buys the page.
+ *
+ * On screen the three incident cards are a 2-up: the breakdown and the matrix
+ * stacked in the left column, the timeline full-height beside them. Stacked,
+ * those two cost the row the sum of their heights — around 530px of a 945px
+ * canvas page, before the register has had a line.
+ *
+ * On paper they go 3-up, so the row costs the height of the tallest card
+ * rather than the sum of two, and the register gets roughly 230px back. The
+ * stack is dissolved with `display: contents`, which lifts its two cards into
+ * the outer grid as items of their own — no wrapper to fight, and no second
+ * grid to keep in step with this one.
+ *
+ * This is the one place the export re-flows rather than scales, and it is
+ * deliberate: the alternative is a register that is cut off mid-table or a
+ * second sheet carrying four rows. */
+.dashboard-print-prep .dashboard-export-3up {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+}
+.dashboard-print-prep .dashboard-export-3up > .dashboard-export-unwrap {
+  display: contents !important;
+}
+
+/* Ranked share bars, tightened. 14 incident types at the on-screen rhythm are
+   taller than the matrix beside them, and in a 3-up row the tallest card sets
+   the height of all three. */
+.dashboard-print-prep .share-bars {
+  gap: 3px !important;
+}
+
+/* Register rows at print rhythm. ~40px rows are sized for a pointer and a
+   scrollbar; on paper they are the difference between twelve cases on the
+   sheet and seven. */
+.dashboard-print-prep .dashboard-export-tight-rows th,
+.dashboard-print-prep .dashboard-export-tight-rows td {
+  padding-top: 0.3rem !important;
+  padding-bottom: 0.3rem !important;
+}
+
+@media print {
+  .dashboard-export-3up {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  }
+  .dashboard-export-3up > .dashboard-export-unwrap {
+    display: contents !important;
+  }
+  .share-bars {
+    gap: 3px !important;
+  }
+  .dashboard-export-tight-rows th,
+  .dashboard-export-tight-rows td {
+    padding-top: 0.3rem !important;
+    padding-bottom: 0.3rem !important;
+  }
+}
+
+@media print {
+  .risk-matrix-grid {
+    grid-template-columns: auto repeat(5, 26px) !important;
+  }
+  .risk-matrix-cell {
+    width: 26px !important;
+    height: 26px !important;
+  }
+  .risk-matrix-legend {
+    flex-direction: row !important;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.75rem;
+  }
+  .dashboard-export-short {
+    min-height: 230px !important;
+  }
+}
+
+/* A card body that scrolls on screen has to stop scrolling on paper.
+ *
+ * The registers are capped boxes with their own scrollbar — a sensible card on
+ * a dashboard, and a silent truncation in a PDF: a print keeps only what the
+ * box shows, so every row past the cap is simply not in the file. Uncapped,
+ * the table runs as far as it needs and the browser breaks it across sheets,
+ * which is what a register is for. */
+.dashboard-print-prep .dashboard-export-expand {
+  max-height: none !important;
+  overflow: visible !important;
+}
+@media print {
+  .dashboard-export-expand {
+    max-height: none !important;
+    overflow: visible !important;
+  }
+}
+
+/* Anything the export should leave behind.
+ *
+ * Filters are the obvious case: a year/location/project dropdown is how the
+ * reader narrows the dashboard on screen, and on paper it is a control nobody
+ * can operate.
+ *
+ * Hidden in both passes, not just the print. The on-screen preparation pass is
+ * where Recharts measures every plot, so a bar that is on screen and gone on
+ * paper would leave the charts laid out against a height the sheet does not
+ * have. The plain print rule beside it covers a straight Ctrl+P, which never
+ * sets `.dashboard-print-prep` at all.
+ *
+ * Opt-in by class: a dashboard that wants its filter bar on the page simply
+ * does not carry it. */
+.dashboard-print-prep .dashboard-export-hide {
+  display: none !important;
+}
+@media print {
+  .dashboard-export-hide {
+    display: none !important;
+  }
+}
+
+/* The company mark on a printed sheet. 370x120 at source, so 92px wide comes
+ * out a touch under 30px tall — the height of the section-header line it sits
+ * on, which is what keeps it from costing the page anything to speak of. It is
+ * `dashboard-export-only`, so this sizing only ever applies on paper. */
+.sheet-logo {
+  width: 92px;
+  height: auto;
+  object-fit: contain;
+}
+
+/* The mirror of the rule above: content the export needs and the screen does
+ * not.
+ *
+ * There is one case, and it is the reason the pair exists. The filter bar is
+ * dropped from the PDF, so a printed Safety Index would otherwise not say
+ * which year or which sites its figures cover — on screen the filters are
+ * right there and saying it again is noise. Same two passes as the hide rule,
+ * and for the same reason. */
+.dashboard-export-only {
+  display: none;
+}
+.dashboard-print-prep .dashboard-export-only {
+  display: block !important;
+}
+@media print {
+  .dashboard-export-only {
+    display: block !important;
+  }
+}
+
+/* Removes the up/down spinner arrows specifically on the SRF list's
+   currency inputs (Quotation/PO/Invoice/Cost Value columns) — scoped to
+   .no-spinner only, doesn't affect any other number input in the app. */
+.no-spinner::-webkit-inner-spin-button,
+.no-spinner::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.no-spinner {
+  -moz-appearance: textfield;
+}
+/* Drag-to-resize grips on the SRF list's column headers. The handle is a
+   pseudo-element rather than a real node so the ~50 hand-written <th>s in
+   srf-list.tsx don't each need one; the drag itself is delegated from the
+   <thead> (see useColumnResize there). */
+.srf-resizable thead th {
+  position: relative;
+}
+.srf-resizable thead th::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 5px;
+  height: 100%;
+  cursor: col-resize;
+  background: transparent;
+  transition: background-color 120ms;
+}
+.srf-resizable thead th:hover::after {
+  background: hsl(var(--primary) / 0.35);
+}

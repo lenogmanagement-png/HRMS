@@ -1,0 +1,17 @@
+companies
+employee_employment_history
+employees
+hrms_courses
+hrms_departments
+hrms_grades
+hrms_recruitment_requests
+hrms_sub_departments
+hrms_survey_responses
+hrms_survey_rounds
+hrms_training_records
+hrms_training_sessions
+hrms_training_targets
+login_logs
+sso_identities
+sub_departments
+users

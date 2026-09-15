@@ -1,0 +1,150 @@
+import {
+  pgTable,
+  serial,
+  text,
+  integer,
+  numeric,
+  date,
+  timestamp,
+  index,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
+import { createInsertSchema } from "drizzle-zod";
+import { z } from "zod/v4";
+import { employeesTable } from "./employees";
+import { hrmsDepartmentsTable } from "./hrmsReference";
+
+/**
+ * A survey campaign. The prototype's trend chart was a bare list of period
+ * labels ("Dec 20", "Jun 22", "Sep 25") with hardcoded scores; each of those
+ * points becomes a round here, with its scores computed from real responses.
+ */
+export const hrmsSurveyRoundsTable = pgTable("hrms_survey_rounds", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  // Short label used on the trend axis, e.g. "Sep 25".
+  periodLabel: text("period_label").notNull(),
+  startDate: date("start_date"),
+  endDate: date("end_date"),
+  status: text("status").notNull().default("draft"), // draft | open | closed
+  notes: text("notes"),
+
+  /**
+   * Historical rounds that predate this system have a published ENP/ESI but
+   * no surviving individual responses. Recording the aggregate here keeps
+   * the trend line intact without inventing responses to attribute to real
+   * people. Live rounds leave these NULL and compute from actual responses —
+   * reads must prefer computed values and only fall back to these.
+   */
+  recordedNps: integer("recorded_nps"),
+  recordedEsi: numeric("recorded_esi", { precision: 3, scale: 2 }),
+  recordedRespondents: integer("recorded_respondents"),
+
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+/**
+ * One response per employee per round.
+ *
+ * `employeeId` is nullable so a round can accept genuinely anonymous
+ * responses. Because of that — and because people change department between
+ * rounds — `departmentId` is captured here as a snapshot rather than read
+ * through the employee. That is deliberate denormalisation: it is the one
+ * place in HRMS where joining to the person is either impossible or
+ * undesirable, and a historical breakdown must reflect where someone sat at
+ * the time they answered, not where they sit now.
+ */
+export const hrmsSurveyResponsesTable = pgTable(
+  "hrms_survey_responses",
+  {
+    id: serial("id").primaryKey(),
+    roundId: integer("round_id")
+      .notNull()
+      .references(() => hrmsSurveyRoundsTable.id, { onDelete: "cascade" }),
+    employeeId: integer("employee_id").references(() => employeesTable.id, {
+      onDelete: "set null",
+    }),
+    departmentId: integer("department_id").references(() => hrmsDepartmentsTable.id),
+
+    // Standard NPS question, 0–10. Promoter 9–10, passive 7–8, detractor 0–6.
+    npsScore: integer("nps_score"),
+    // Satisfaction index, 1.00–5.00.
+    esiScore: numeric("esi_score", { precision: 3, scale: 2 }),
+    comment: text("comment"),
+
+    submittedAt: timestamp("submitted_at").notNull().defaultNow(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => ({
+    roundIdx: index("hrms_survey_round_idx").on(t.roundId),
+    // One response per person per round. Anonymous rows (NULL employeeId)
+    // are exempt, since NULLs do not collide in a unique index.
+    onePerEmployee: uniqueIndex("hrms_survey_round_employee_idx").on(
+      t.roundId,
+      t.employeeId,
+    ),
+  }),
+);
+
+export const SURVEY_STATUSES = ["draft", "open", "closed"] as const;
+
+/**
+ * Minimum responses before a department breakdown is reported. Below this a
+ * "by department" score can identify individuals — with two responses in a
+ * three-person department, the scores are effectively attributable. Callers
+ * must suppress groups under this threshold rather than round them.
+ */
+export const MIN_REPORTABLE_RESPONSES = 4;
+
+/** Promoters − detractors, as a percentage of all scored responses. */
+export function calculateNps(scores: number[]): number | null {
+  const valid = scores.filter((s) => Number.isFinite(s) && s >= 0 && s <= 10);
+  if (valid.length === 0) return null;
+  const promoters = valid.filter((s) => s >= 9).length;
+  const detractors = valid.filter((s) => s <= 6).length;
+  return Math.round(((promoters - detractors) / valid.length) * 100);
+}
+
+export function classifyNps(score: number): "promoter" | "passive" | "detractor" {
+  if (score >= 9) return "promoter";
+  if (score >= 7) return "passive";
+  return "detractor";
+}
+
+export const insertHrmsSurveyRoundSchema = createInsertSchema(
+  hrmsSurveyRoundsTable,
+  {
+    name: z.string().min(1, "Name is required"),
+    periodLabel: z.string().min(1, "Period label is required"),
+    status: z.enum(SURVEY_STATUSES),
+  },
+)
+  .omit({ id: true, createdAt: true, updatedAt: true })
+  .partial({
+    startDate: true,
+    endDate: true,
+    notes: true,
+    recordedNps: true,
+    recordedEsi: true,
+    recordedRespondents: true,
+  });
+
+export const insertHrmsSurveyResponseSchema = createInsertSchema(
+  hrmsSurveyResponsesTable,
+  {
+    npsScore: z.number().int().min(0).max(10).nullable(),
+    esiScore: z.union([z.string(), z.number()]).nullable(),
+  },
+)
+  .omit({ id: true, createdAt: true, submittedAt: true })
+  .partial({
+    employeeId: true,
+    departmentId: true,
+    npsScore: true,
+    esiScore: true,
+    comment: true,
+  });
+
+export type HrmsSurveyRound = typeof hrmsSurveyRoundsTable.$inferSelect;
+export type HrmsSurveyResponse = typeof hrmsSurveyResponsesTable.$inferSelect;
