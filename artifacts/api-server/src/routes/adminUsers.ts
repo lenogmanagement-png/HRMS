@@ -102,9 +102,9 @@ router.patch("/admin/users/:id/reject", async (req, res): Promise<void> => {
 });
 
 // Set which modules a user can access. Passing an empty array explicitly
-// restricts them to none of the three grantable modules; this is also the
-// action that "activates" management for a user whose moduleAccess was
-// previously null (full access by default, unmanaged).
+// removes HRMS; this is also the action that "activates" management for a
+// user whose moduleAccess was previously null (full access by default,
+// unmanaged).
 router.patch(
   "/admin/users/:id/module-access",
   async (req, res): Promise<void> => {
@@ -180,11 +180,8 @@ router.patch(
   },
 );
 
-// Set a user's role: "user", "hr_super_admin" (HRMS control plus salary-band
-// visibility), "hse_super_admin" (HSE control plus deleting UAUC reports),
-// "dc_super_admin" (Contract Management, with every super-admin action inside
-// it) or "super_admin". No departmental role reaches outside its own module —
-// see USER_ROLES.
+// Set a user's role: "user", "hr_super_admin" (HRMS with edit access, plus
+// salary bands, import and permanent delete) or "super_admin". See USER_ROLES.
 // Self-demotion is blocked so a super admin can't accidentally lock everyone
 // (including themselves) out of the Admin module.
 router.patch("/admin/users/:id/role", async (req, res): Promise<void> => {
@@ -219,9 +216,7 @@ router.patch("/admin/users/:id/role", async (req, res): Promise<void> => {
 
   // Promoting to super admin means full access to every module by
   // definition — clear any prior module-access restriction so it doesn't
-  // linger, unused, in case they're ever demoted back later. Deliberately not
-  // done for dc_super_admin: that role owns Contract Management and nothing
-  // else, so whatever else they were granted still has to be honoured.
+  // linger, unused, in case they're ever demoted back later.
   const [updated] = await db
     .update(usersTable)
     .set({
@@ -268,10 +263,10 @@ router.patch("/admin/users/:id/position", async (req, res): Promise<void> => {
   res.json(toPublicUser(updated));
 });
 
-// Deletes the user entirely, not just marks them rejected. This is the
-// only way to free up their email for a fresh registration attempt —
-// email has a unique constraint, so a rejected-but-not-deleted row still
-// blocks that same address from registering again.
+// Deletes the user entirely, not just marks them rejected. Their Lenog link
+// goes with it, so if Lenog still grants them this system, their next sign-in
+// starts a fresh account (HRMS view-only). To keep someone out, reject them
+// instead, or remove their access in Lenog.
 router.delete("/admin/users/:id", async (req, res): Promise<void> => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) {

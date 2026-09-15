@@ -60,31 +60,20 @@ import {
 const ROLE_LABELS: Record<UserRole, string> = {
   user: "User",
   hr_super_admin: "HR Super Admin",
-  hse_super_admin: "HSE Super Admin",
-  dc_super_admin: "DC Super Admin",
   super_admin: "Super Admin",
 };
 
 const ROLE_CONFIRM: Record<UserRole, (name: string) => string> = {
   user: (n) => `Make ${n} a regular user? They lose any role-based access.`,
   hr_super_admin: (n) =>
-    `Make ${n} an HR super admin? They'll get the HRMS module and can see grade salary bands. No access outside HRMS.`,
-  hse_super_admin: (n) =>
-    `Make ${n} an HSE super admin? They'll get the HSE module and can delete UAUC reports. No access outside HSE.`,
-  dc_super_admin: (n) =>
-    `Make ${n} a DC super admin? They'll get the Contract Management module with full super admin powers inside it — approving MCS sheets and claims, Discard All, deleting transmittals and archived revisions, and overriding the record lock. No access outside Contract Management, and not the Users page.`,
+    `Make ${n} an HR super admin? They'll get HRMS with edit access and can see grade salary bands, import employees and delete them permanently. Not this Users page.`,
   super_admin: (n) =>
-    `Make ${n} a super admin? They'll get full access to every module, including this Users page.`,
+    `Make ${n} a super admin? They'll get full access to everything, including this Users page.`,
 };
 
+// HRMS is the only module this system has (MODULE_KEYS in the API).
 const MODULES: { key: ModuleKey; label: string }[] = [
-  { key: "contract_management", label: "Contract Management" },
-  { key: "hse", label: "HSE MS" },
-  { key: "system", label: "System" },
-  { key: "hr_administration", label: "HR Administration" },
   { key: "hrms", label: "HRMS" },
-  { key: "oebt", label: "OEBT" },
-  { key: "facility_management", label: "Facility Management" },
 ];
 
 const DEPARTMENTS = [
@@ -237,7 +226,7 @@ function ManagementPanel({ user }: { user: PublicUser }) {
         </p>
         <div className="flex items-center gap-2 flex-wrap">
           <Badge variant={user.role === "super_admin" ? "default" : "outline"}>
-            {ROLE_LABELS[user.role]}
+            {ROLE_LABELS[user.role] ?? user.role}
           </Badge>
           <Select
             value={user.role}
@@ -255,16 +244,14 @@ function ManagementPanel({ user }: { user: PublicUser }) {
             <SelectContent>
               <SelectItem value="user">User</SelectItem>
               <SelectItem value="hr_super_admin">HR Super Admin</SelectItem>
-              <SelectItem value="hse_super_admin">HSE Super Admin</SelectItem>
-              <SelectItem value="dc_super_admin">DC Super Admin</SelectItem>
               <SelectItem value="super_admin">Super Admin</SelectItem>
             </SelectContent>
           </Select>
         </div>
         <p className="text-xs text-muted-foreground">
-          An HR super admin gets the HRMS module and is the only role besides
-          super admin that can see grade salary bands. It grants nothing
-          outside HRMS — other modules still follow the grants below.
+          An HR super admin always has HRMS with edit access, and is the only
+          role besides super admin that can see grade salary bands, import
+          employees or delete them permanently. It can't open this Users page.
         </p>
         {user.role === "super_admin" && isSelf && (
           <p className="text-xs text-muted-foreground">
@@ -280,7 +267,7 @@ function ManagementPanel({ user }: { user: PublicUser }) {
           </p>
           <p className="text-xs text-muted-foreground">
             {user.moduleAccess == null
-              ? "Not yet managed — this user currently has full access to every module."
+              ? "Not yet managed (e.g. imported from ODOS) — this user currently has full HRMS access."
               : "Only the checked modules below are accessible to this user."}
           </p>
           {/* Two columns rather than one: access and edit rights are separate
@@ -327,8 +314,6 @@ function ManagementPanel({ user }: { user: PublicUser }) {
             delete. It is enforced on the server, so it holds regardless of
             what the interface shows.
             {user.role === "hr_super_admin" && " HR super admins always keep edit access to HRMS."}
-            {user.role === "hse_super_admin" && " HSE super admins always keep edit access to HSE."}
-            {user.role === "dc_super_admin" && " DC super admins always keep edit access to Contract Management."}
           </p>
         </div>
       )}
@@ -401,7 +386,7 @@ function UserAdminActions({ user }: { user: PublicUser }) {
           onClick={() => {
             if (
               confirm(
-                `Permanently delete ${user.firstName} ${user.lastName} (${user.email})? This can't be undone, and their email will become available for a new registration.`,
+                `Permanently delete ${user.firstName} ${user.lastName} (${user.email})? This can't be undone. If Lenog still gives them access, their next sign-in creates a new view-only account — to keep them out, reject them instead.`,
               )
             ) {
               remove.mutate();
@@ -936,7 +921,7 @@ export default function AdminUsers() {
         <div>
           <h1 className="text-2xl font-semibold">Users</h1>
           <p className="text-muted-foreground">
-            Review registration requests and manage existing users.
+            People arrive through Lenog and start with HRMS view-only. Give edit access or a role here, or reject someone to block them.
           </p>
         </div>
         <Button

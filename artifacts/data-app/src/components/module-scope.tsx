@@ -40,10 +40,7 @@ export function ModuleScope({
     // server's copy is the one that matters — this only decides what is drawn.
     const exempt =
       user.role === "super_admin" ||
-      (user.role === "hr_super_admin" && moduleKey === "hrms") ||
-      (user.role === "hse_super_admin" && moduleKey === "hse") ||
-      (user.role === "dc_super_admin" &&
-        moduleKey === "contract_management");
+      (user.role === "hr_super_admin" && moduleKey === "hrms");
     const viewOnly =
       !exempt && (user.moduleViewOnly?.includes(moduleKey) ?? false);
     return { moduleKey, canWrite: !viewOnly };

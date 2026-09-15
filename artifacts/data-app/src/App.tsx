@@ -27,15 +27,23 @@ const queryClient = new QueryClient({
   },
 });
 
+// Where a signed-out visitor was headed, so Lenog brings them back there.
+// The full browser path, base included, because the server redirects to it
+// as-is once sign-in completes.
+function currentReturnTo(): string {
+  const path = `${window.location.pathname}${window.location.search}`;
+  return path === import.meta.env.BASE_URL ? "" : `?returnTo=${encodeURIComponent(path)}`;
+}
+
 // Routes reachable without a signed-in session. Sign-in is only through
-// Lenog, so /login is a "Sign in with Lenog" button.
+// Lenog, so /login hands straight over to it.
 function PublicRouter() {
   return (
     <Switch>
       <Route path="/login" component={Login} />
       <Route path="/account-status" component={AccountStatus} />
       <Route>
-        <Redirect to="/login" />
+        <Redirect to={`/login${currentReturnTo()}`} />
       </Route>
     </Switch>
   );

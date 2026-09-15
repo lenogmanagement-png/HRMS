@@ -10,16 +10,17 @@ import hrmsTrainingRouter from "./hrmsTraining";
 import hrmsRecruitmentRouter from "./hrmsRecruitment";
 import hrmsSurveyRouter from "./hrmsSurvey";
 import hrmsDashboardRouter from "./hrmsDashboard";
-import { requireAuth, enforceViewOnly } from "../middlewares/auth";
+import { requireAuth } from "../middlewares/auth";
 
 const router: IRouter = Router();
-// Public — no session required. Sign-in is only through Lenog (ssoAuth).
+// Public — no session required. Sign-in and sign-out are only through Lenog
+// (ssoAuth).
 router.use(healthRouter);
 router.use(authRouter);
 router.use(ssoAuthRouter);
-// Everything below requires an approved, authenticated user.
+// Everything below requires an approved, authenticated user. View-only is
+// enforced by each HRMS router's requireModule("hrms") gate.
 router.use(requireAuth);
-router.use(enforceViewOnly);
 router.use(adminUsersRouter);
 router.use(companiesRouter);
 router.use(subDepartmentsRouter);

@@ -1,17 +1,12 @@
 import { Router, type IRouter } from "express";
 import { eq, gte, desc } from "drizzle-orm";
-import {
-  db,
-  usersTable,
-  loginLogsTable,
-  destroySession,
-} from "@workspace/db";
+import { db, usersTable, loginLogsTable } from "@workspace/db";
 import { SESSION_COOKIE_NAME, requireSuperAdmin } from "../middlewares/auth";
 
-/* Sign-in happens only through Lenog (routes/ssoAuth.ts). Password login,
-   self-registration and self-service password reset were removed: this
-   router now only issues/clears the session cookie that SSO hands out and
-   answers who is signed in. */
+/* Sign-in and sign-out happen only through Lenog (routes/ssoAuth.ts).
+   Password login, self-registration and self-service password reset were
+   removed: this router only issues the session cookie that SSO hands out,
+   answers who is signed in, and serves Login Monitoring. */
 
 const router: IRouter = Router();
 
@@ -32,17 +27,6 @@ export function setSessionCookie(
     path: "/",
   });
 }
-
-function clearSessionCookie(res: import("express").Response): void {
-  res.clearCookie(SESSION_COOKIE_NAME, { path: "/" });
-}
-
-router.post("/auth/logout", async (req, res): Promise<void> => {
-  const token = req.cookies?.[SESSION_COOKIE_NAME];
-  if (token) await destroySession(token);
-  clearSessionCookie(res);
-  res.status(200).json({ ok: true });
-});
 
 router.get("/auth/me", async (req, res): Promise<void> => {
   if (!req.user) {

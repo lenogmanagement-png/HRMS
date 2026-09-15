@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useSearch } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -12,7 +13,7 @@ import { fetchSsoConfig, ssoStartUrl } from "@/lib/auth-api";
 import logoUrl from "@assets/logo_lenog_1783142058982.jpeg";
 
 // Why a Lenog sign-in bounced back here — the `sso_error` values the server's
-// /auth/sso/callback redirects with.
+// /auth/sso/start and /auth/sso/callback redirect with.
 const SSO_ERRORS: Record<string, string> = {
   expired: "Sign-in took too long to complete. Try again.",
   failed: "Sign-in through Lenog didn't complete. Try again.",
@@ -27,40 +28,64 @@ const SSO_ERRORS: Record<string, string> = {
 
 /**
  * Sign-in is only through Lenog: there is no password here. The person's
- * Lenog email picks their account in this system, and that account's role
- * and module access decide what they see.
+ * Lenog account picks their account in this system, and that account's role
+ * and HRMS access decide what they see.
  *
- * Deliberately a button rather than an automatic redirect. Signing out lands
- * here, and Lenog signs an already-signed-in person straight back in — an
- * automatic redirect would make signing out impossible.
+ * Hands straight over to Lenog on arrival — people normally come here already
+ * signed in to Lenog, so it's an invisible round trip that ends on the page
+ * they asked for. Not after signing out (`signed_out=1`), after a failed
+ * attempt (`sso_error`), or when asked not to (`auto=0`): there it shows the
+ * button instead, or Lenog would sign the person straight back in, or loop.
  */
 export default function Login() {
-  const search = useSearch();
-  const ssoErrorKey = new URLSearchParams(search).get("sso_error");
+  const params = new URLSearchParams(useSearch());
+  const ssoErrorKey = params.get("sso_error");
   const ssoError = ssoErrorKey ? (SSO_ERRORS[ssoErrorKey] ?? SSO_ERRORS.failed) : null;
+  const signedOut = params.get("signed_out") === "1";
+  const returnTo = params.get("returnTo") ?? "/";
   const { data: sso, isLoading } = useQuery({
     queryKey: ["sso-config"],
     queryFn: fetchSsoConfig,
     staleTime: Infinity,
   });
 
+  const autoStart =
+    !!sso?.enabled && !ssoErrorKey && !signedOut && params.get("auto") !== "0";
+  const started = useRef(false);
+  useEffect(() => {
+    if (!autoStart || started.current) return;
+    started.current = true;
+    window.location.assign(ssoStartUrl(returnTo));
+  }, [autoStart, returnTo]);
+
   return (
     <div className="min-h-screen flex items-center justify-center bg-muted/30 p-4">
       <Card className="w-full max-w-sm">
         <CardHeader className="items-center text-center">
           <img src={logoUrl} alt="Lenog" className="h-10 mb-2 object-contain" />
-          <CardTitle>Sign in</CardTitle>
-          <CardDescription>Lenog Operation Department System</CardDescription>
+          <CardTitle>Lenog HRMS</CardTitle>
+          <CardDescription>Human Resource Management System</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          {isLoading ? null : sso?.enabled ? (
-            <Button
-              type="button"
-              className="w-full"
-              onClick={() => window.location.assign(ssoStartUrl())}
-            >
-              Sign in with Lenog
-            </Button>
+          {isLoading || autoStart ? (
+            <p className="text-sm text-center text-muted-foreground">
+              Signing you in with Lenog…
+            </p>
+          ) : sso?.enabled ? (
+            <>
+              {signedOut && (
+                <p className="text-sm text-center text-muted-foreground">
+                  You've signed out.
+                </p>
+              )}
+              <Button
+                type="button"
+                className="w-full"
+                onClick={() => window.location.assign(ssoStartUrl(returnTo))}
+              >
+                Sign in with Lenog
+              </Button>
+            </>
           ) : (
             <p className="text-sm text-destructive">
               Lenog sign-in isn't configured on this server, so nobody can sign
@@ -68,7 +93,7 @@ export default function Login() {
             </p>
           )}
           {ssoError && <p className="text-sm text-destructive">{ssoError}</p>}
-          {sso?.portalUrl && (
+          {sso?.portalUrl && !autoStart && (
             <Button asChild variant="outline" className="w-full">
               <a href={sso.portalUrl}>Go to Lenog</a>
             </Button>

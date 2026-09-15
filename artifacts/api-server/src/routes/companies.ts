@@ -13,21 +13,17 @@ const router: IRouter = Router();
 /**
  * The company register — the group's legal entities.
  *
- * Reads and writes are gated differently on purpose. Managing the list is a
- * System job and carries that module's gate. **Reading** it is not: the list
- * is a picker on forms owned by other modules — recruitment today, contracts
- * and offer letters next — and gating the read on `system` would leave an HR
- * user with an empty Company dropdown and no way to tell that from "no
- * companies registered". A list of entity names is not sensitive; being unable
- * to fill in a form is a real failure.
- *
- * Writes still pass `enforceViewOnly` from the router root, so a view-only
- * System holder can read the register and not change it.
+ * Reads and writes are gated differently on purpose. Managing the list needs
+ * HRMS with edit access — ODOS kept it under a System module this project
+ * doesn't have — and requireModule refuses writes from a view-only holder.
+ * **Reading** it needs only a signed-in user: the list is a picker on
+ * recruitment forms, gating it would leave an empty Company dropdown that
+ * looks like "no companies registered", and entity names are not sensitive.
  */
 router.use("/companies", (req, res, next) =>
   req.method === "GET" || req.method === "HEAD"
     ? next()
-    : requireModule("system")(req, res, next),
+    : requireModule("hrms")(req, res, next),
 );
 
 /**

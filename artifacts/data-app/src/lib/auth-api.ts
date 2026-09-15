@@ -6,46 +6,14 @@ export type Department =
   | "Sales"
   | "Technical"
   | "Human Resource";
-// Mirrors USER_ROLES in the API. The first two departmental super admins are
-// not scoped-down super admins: "hr_super_admin" confers HRMS access and
-// salary-band visibility, "hse_super_admin" confers HSE access and the right
-// to delete UAUC reports. Nothing beyond that in either case.
-//
-// "dc_super_admin" (Document Control) is the one that genuinely is scoped
-// down: it holds Contract Management and every super-admin action inside it,
-// and nothing outside it. Gate contract-side UI on `isContractSuperAdmin`
-// below rather than on `role === "super_admin"`, or the role will be able to
-// call an endpoint the interface never offers it.
-export type UserRole =
-  | "super_admin"
-  | "hr_super_admin"
-  | "hse_super_admin"
-  | "dc_super_admin"
-  | "user";
+// Mirrors USER_ROLES in the API. "hr_super_admin" is not a scoped-down super
+// admin: it confers HRMS with edit access, salary-band visibility, import and
+// permanent delete, and nothing beyond that — not the Users page.
+export type UserRole = "super_admin" | "hr_super_admin" | "user";
 
-/**
- * Mirror of `canAdministerContracts` on the server — may this user perform the
- * super-admin-only actions inside Contract Management (approve an MCS or a
- * claim, Discard All, delete an archived revision or a transmittal, remove
- * someone else's signature, override the editing lock)?
- *
- * The server is the boundary; this only decides what gets drawn. Anything
- * outside Contract Management keeps checking `role === "super_admin"`.
- */
-export function isContractSuperAdmin(
-  user?: { role?: string } | null,
-): boolean {
-  return user?.role === "super_admin" || user?.role === "dc_super_admin";
-}
 export type UserStatus = "pending" | "approved" | "rejected";
-export type ModuleKey =
-  | "contract_management"
-  | "hse"
-  | "system"
-  | "hr_administration"
-  | "hrms"
-  | "oebt"
-  | "facility_management";
+// Mirrors MODULE_KEYS in the API: HRMS is the only module this system has.
+export type ModuleKey = "hrms";
 
 export interface SubDepartment {
   id: number;
@@ -76,8 +44,8 @@ export interface PublicUser {
   approvedBy: number | null;
   approvedAt: string | null;
   createdAt: string;
-  // null = the account was self-registered, which is how every account is
-  // made today; the profile page renders that rather than a blank.
+  // null = not created by an admin: the account arrived with the ODOS import
+  // or was made at the person's first Lenog sign-in.
   createdBy: number | null;
   updatedAt: string;
   updatedBy: number | null;
@@ -110,15 +78,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+/**
+ * Ends the session here. `redirectTo` is Lenog's sign-out page when Lenog
+ * supports signing out from a connected system, so the Lenog session ends
+ * too; null when it doesn't.
+ */
 export function logoutUser() {
-  return request<{ ok: true }>("/api/auth/logout", { method: "POST" });
+  return request<{ ok: true; redirectTo: string | null }>("/api/auth/logout", {
+    method: "POST",
+  });
 }
 
 export function fetchCurrentUser() {
   return request<{ user: PublicUser }>("/api/auth/me");
 }
 
-// ─── Company portal single sign-on (public) ────────────────────────────
+// ─── Lenog single sign-on (public) ─────────────────────────────────────
 // `enabled` is false until the server has the SSO_* secrets; `portalUrl` is
 // where the Home button goes and may be set on its own.
 export interface SsoConfig {
@@ -153,9 +128,9 @@ export function adminRejectUser(id: number) {
   });
 }
 
-// Deletes the user entirely — the only way to free up their email for a
-// fresh registration attempt. Rejecting alone changes status but leaves
-// the row (and its unique email) in place.
+// Deletes the user entirely, Lenog link included. If Lenog still grants them
+// this system, their next sign-in starts a fresh account; to keep someone
+// out, reject them instead.
 export function adminDeleteUser(id: number) {
   return request<void>(`/api/admin/users/${id}`, {
     method: "DELETE",

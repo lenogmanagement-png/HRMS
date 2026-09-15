@@ -58,6 +58,23 @@ fi
 echo "Adding any tables/columns the code has that the dump lacks ..."
 (cd "$HERE/.." && pnpm --filter @workspace/db run push)
 
+# HRMS has one module and three roles. ODOS's HSE and DC super admins become
+# plain users, and grants for modules that don't exist here are dropped. NULL
+# module_access (never managed = full access) is left NULL on purpose.
+if [ "$(psql "$URL" -Atc "select to_regclass('public.users') is not null")" = "t" ]; then
+  echo "Mapping ODOS-only roles and module grants to HRMS ..."
+  psql "$URL" -v ON_ERROR_STOP=1 -q <<'SQL'
+update public.users set role = 'user'
+  where role in ('hse_super_admin', 'dc_super_admin');
+update public.users
+  set module_access = array(select m from unnest(module_access) m where m = 'hrms')
+  where module_access is not null;
+update public.users
+  set module_view_only = array(select m from unnest(module_view_only) m where m = 'hrms')
+  where module_view_only is not null;
+SQL
+fi
+
 echo "Row counts after import:"
 while read -r t; do
   [ -z "$t" ] && continue

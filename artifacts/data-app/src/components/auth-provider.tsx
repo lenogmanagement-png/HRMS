@@ -36,10 +36,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     refresh();
   }, [refresh]);
 
+  // Sign-out leaves by a full page load: to Lenog's sign-out when the server
+  // hands one back, so the Lenog session ends too, or else to the sign-in
+  // page marked signed_out, which stops it sending the person straight back
+  // into Lenog.
   const logout = useCallback(async () => {
-    await logoutUser();
-    setUser(null);
-    setStatus("signed-out");
+    let redirectTo: string | null = null;
+    try {
+      ({ redirectTo } = await logoutUser());
+    } catch (err) {
+      console.error("Sign-out request failed", err);
+    }
+    window.location.assign(
+      redirectTo ?? `${import.meta.env.BASE_URL}login?signed_out=1`,
+    );
   }, []);
 
   return (
