@@ -486,6 +486,82 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
   );
 
   /**
+   * Successful hires per year — completed requisitions, counted in heads.
+   *
+   * Heads rather than requisitions: one request may cover three positions, and
+   * "we hired 3" is the answer HR wants from a hiring chart, not "we closed 1
+   * requisition". `requests` carries the requisition count alongside, so the
+   * table can show both and neither figure has to be inferred from the other.
+   *
+   * This is the *pipeline's* view of hiring and deliberately not the same
+   * series as `hiresByYear` under Headcount, which counts employee join dates.
+   * The two differ legitimately: a request filled in December by someone who
+   * starts in January lands in different years, and a hire made without a
+   * requisition appears only in the headcount series. Neither is wrong.
+   *
+   * Dated by `closed_date` — the day the position was actually filled —
+   * falling back to `requested_date` for rows that predate the close-date
+   * stamp. Completing a request now stamps the close date automatically, so
+   * the fallback only reaches imported history.
+   *
+   * Every year in the span is emitted, including the empty ones: grouping the
+   * dates alone silently drops a year with no hires, which closes the gap up
+   * and draws a straight line through a year in which nothing happened.
+   */
+  const completedByYear = rowsOf(
+    await db.execute(sql`
+      WITH filled AS (
+        SELECT EXTRACT(YEAR FROM COALESCE(r.closed_date, r.requested_date))::int AS yr,
+               r.headcount
+        FROM hrms_recruitment_requests r
+        WHERE r.status = 'completed'
+          AND COALESCE(r.closed_date, r.requested_date) IS NOT NULL
+          ${deptFilter("r")}
+      ),
+      years AS (
+        SELECT generate_series(
+          COALESCE((SELECT MIN(yr) FROM filled), EXTRACT(YEAR FROM CURRENT_DATE)::int),
+          -- Always run to this year, so the axis ends at "now" even when the
+          -- last successful hire was a while ago.
+          GREATEST(
+            COALESCE((SELECT MAX(yr) FROM filled), EXTRACT(YEAR FROM CURRENT_DATE)::int),
+            EXTRACT(YEAR FROM CURRENT_DATE)::int
+          )
+        ) AS yr
+      )
+      SELECT y.yr::int                          AS year,
+             COALESCE(SUM(f.headcount), 0)::int AS hires,
+             count(f.yr)::int                   AS requests
+      FROM years y
+      LEFT JOIN filled f ON f.yr = y.yr
+      -- Nothing filled at all means no series, rather than a lone zero point
+      -- for this year: the client shows "nothing completed yet", which is the
+      -- honest reading, instead of drawing a chart of one nothing.
+      WHERE EXISTS (SELECT 1 FROM filled)
+      GROUP BY y.yr ORDER BY y.yr
+    `),
+  );
+
+  /**
+   * Completed requisitions carrying neither a close nor a requested date.
+   *
+   * They cannot be placed on a year axis, so they are absent from the chart
+   * above — which would otherwise quietly disagree with the Completed KPI
+   * beside it. Returned so the client can say so rather than leaving the
+   * reader to find the discrepancy.
+   */
+  const [{ undated: completedUndated = 0 } = {}] = rowsOf(
+    await db.execute(sql`
+      SELECT count(*)::int AS undated
+      FROM hrms_recruitment_requests r
+      WHERE r.status = 'completed'
+        AND r.closed_date IS NULL
+        AND r.requested_date IS NULL
+        ${deptFilter("r")}
+    `),
+  );
+
+  /**
    * Every requisition that is not completed — what is still on HR's desk.
    *
    * The charts above count requisitions by status and department; a count does
@@ -866,6 +942,8 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
     hiring: {
       byStatus: recruitmentByStatus,
       byDepartment: recruitmentByDepartment,
+      completedByYear,
+      completedUndated,
       openRequisitions,
     },
     training: {

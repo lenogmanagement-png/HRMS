@@ -94,6 +94,7 @@ const CH_SM = 192;
 const COL_4 = "lg:col-span-4";
 const COL_6 = "lg:col-span-6";
 const COL_8 = "lg:col-span-8";
+const COL_12 = "lg:col-span-12";
 
 /**
  * One row of analytics cards: a 12-column grid on desktop that collapses to a
@@ -192,6 +193,14 @@ interface DashboardData {
   hiring: {
     byStatus: { name: string; value: number }[];
     byDepartment: { name: string; value: number }[];
+    /**
+     * Successful hires per year from the pipeline: completed requisitions,
+     * `hires` in heads and `requests` in requisitions. Every year in the span
+     * is present, zeros included.
+     */
+    completedByYear?: { year: number; hires: number; requests: number }[];
+    /** Completed requisitions with no date, so absent from the series above. */
+    completedUndated?: number;
     openRequisitions?: {
       rrf_no: string;
       position: string;
@@ -543,6 +552,16 @@ export default function HrmsDashboardPage() {
       return row;
     });
   }, [data]);
+
+  /**
+   * Successful hires per year. Already a complete, ordered, zero-filled series
+   * from the server — this only unwraps the optional, so a cached response
+   * from before the field existed renders the empty state instead of throwing.
+   */
+  const completedByYear = useMemo(
+    () => data?.hiring.completedByYear ?? [],
+    [data],
+  );
 
   const satTrend = useMemo(
     () =>
@@ -1439,6 +1458,93 @@ export default function HrmsDashboardPage() {
               <CategoryBar data={data.hiring.byDepartment} color={palette[2]} />
             </ChartCard>
           </Row>
+
+          {/* Successful hires per year — the pipeline's own outcome over time,
+              where the two charts above are a snapshot of where requisitions
+              stand today. Full width and on its own row: a trend line reads by
+              its shape, and half a row of years compresses the x-axis to the
+              point where the shape is the chart's least legible feature. */}
+          <Row>
+            <ChartCard
+              className={COL_12}
+              title="Successful Hires per Year"
+              height={CH_LG}
+              table={
+                <DataTable
+                  cols={["Year", "Hires", "Requisitions Completed"]}
+                  rows={completedByYear.map((r) => [
+                    r.year,
+                    r.hires,
+                    r.requests,
+                  ])}
+                />
+              }
+            >
+              {completedByYear.length === 0 ? (
+                <EmptyPlot>
+                  No requisition has been completed yet — this fills in as
+                  requests are closed on the Recruitment page.
+                </EmptyPlot>
+              ) : (
+                <ResponsiveContainer>
+                  <LineChart
+                    data={completedByYear}
+                    margin={{ top: 10, right: 12, left: -20, bottom: 0 }}
+                  >
+                    <CartesianGrid {...gridStyle} vertical={false} />
+                    {/* interval 0: every year is labelled. The series is a
+                        handful of points, so recharts' automatic thinning
+                        would drop labels it has no need to. */}
+                    <XAxis dataKey="year" tick={axisTick} interval={0} />
+                    <YAxis tick={axisTick} allowDecimals={false} />
+                    <RTooltip
+                      contentStyle={tooltipStyle}
+                      formatter={(value: number, name: string) => [
+                        value,
+                        name === "hires" ? "Hires" : "Requisitions",
+                      ]}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="hires"
+                      stroke={palette[0]}
+                      strokeWidth={2}
+                      // A dot per year: the points are the data here, not just
+                      // vertices of a shape — there are few enough of them that
+                      // marking each one costs nothing and makes a single-year
+                      // series visible at all.
+                      dot={{ r: 4 }}
+                    >
+                      <LabelList
+                        dataKey="hires"
+                        position="top"
+                        style={{
+                          fontSize: 10,
+                          fill: "hsl(var(--muted-foreground))",
+                        }}
+                      />
+                    </Line>
+                  </LineChart>
+                </ResponsiveContainer>
+              )}
+            </ChartCard>
+          </Row>
+
+          {/* The chart counts only what can be placed on a year: a completed
+              requisition with neither a close nor a requested date has no year
+              to sit in, and would make the line disagree with the Completed
+              KPI above with no explanation. */}
+          {(data.hiring.completedUndated ?? 0) > 0 && (
+            <p className="text-[10px] text-muted-foreground">
+              {data.hiring.completedUndated} completed{" "}
+              {data.hiring.completedUndated === 1
+                ? "requisition carries"
+                : "requisitions carry"}{" "}
+              no close or requested date, so {data.hiring.completedUndated === 1 ? "it is" : "they are"}{" "}
+              not on this chart. Setting a close date on the Recruitment page
+              brings {data.hiring.completedUndated === 1 ? "it" : "them"} in.
+            </p>
+          )}
 
           {/* The charts above count requisitions; a count is not actionable
               until you know which ones. Everything not completed is listed

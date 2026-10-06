@@ -65,6 +65,39 @@ calculations, record linking to manpower/HSE.
   propagation, so removing someone's access in Lenog takes effect here within
   a day.
 
+## Made-up data for the preview
+
+`scripts/seed-dev-data.sh [--replace]` fills this project's database with an
+invented workforce, so every screen and chart has something to show. Use it
+instead of copying live data into the preview — the live tables carry NRIC
+numbers and salary figures, and the preview is reachable by anyone who has the
+URL and the dev login code.
+
+Everything it writes is generated: names are assembled from two word lists,
+emails end in `@example.test` (a reserved TLD that cannot receive mail), and the
+NRIC numbers carry `88` where a real one carries its birth-state code, so none
+of them can collide with a real identity number.
+
+What you get: 4 companies (one retired), the 6 departments, 6 teams, 8 grades
+with salary bands, 78 employees joined across 2018–today with exits and
+contract terms, employment history, 34 recruitment requests spanning four years
+in every status (Delayed and a dateless one included), 10 courses, 22 training
+sessions, ~450 training records, targets for two years, and 4 survey rounds —
+three closed plus one still collecting.
+
+It runs under a fixed random seed, so the same workforce comes back every time:
+a figure you noticed yesterday is still there today.
+
+**Guards.** It refuses to run with `NODE_ENV=production`, prints the database
+name and host before writing, and will not touch a database that already holds
+employee rows unless `--replace` is given — which TRUNCATEs the HRMS tables
+listed at the top of the script. `users`, `sso_identities` and `sessions` are
+never cleared, so your own sign-in survives a reseed.
+
+It also adds three demo accounts, insert-only, for dev login's **Sign in as**:
+`hr.super@example.test` (sees salary bands), `editor@example.test` (HRMS edit)
+and `viewer@example.test` (HRMS view-only).
+
 ## The company register
 
 The group's legal entities live in the `companies` table, managed on
