@@ -1,6 +1,6 @@
 import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Settings2, Upload } from "lucide-react";
+import { Settings2, Upload, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -34,6 +34,12 @@ import {
   updateGrade,
   GRADE_LEVELS,
 } from "@/lib/hrms-api";
+import {
+  listCompanies,
+  createCompany,
+  updateCompany,
+  deleteCompany,
+} from "@/lib/companies-api";
 
 /**
  * Departments, sub-departments and grades — the HRMS reference lists.
@@ -54,6 +60,11 @@ export default function HrmsReferencePage() {
   const [newGradeLevel, setNewGradeLevel] = useState("");
   const [newSubDeptName, setNewSubDeptName] = useState("");
   const [newSubDeptParent, setNewSubDeptParent] = useState("");
+  const [newCompany, setNewCompany] = useState({
+    name: "",
+    code: "",
+    registrationNo: "",
+  });
   const [importOpen, setImportOpen] = useState<
     null | "departments" | "subDepartments" | "grades"
   >(null);
@@ -70,6 +81,14 @@ export default function HrmsReferencePage() {
     queryKey: ["hrms-grades"],
     queryFn: listGrades,
   });
+  // Retired entities included: this is the screen that has to show one in
+  // order to bring it back. Its own key, since the pickers elsewhere cache
+  // the active-only list under ["companies"] — and invalidating that prefix
+  // refreshes both.
+  const { data: companies } = useQuery({
+    queryKey: ["companies", "all"],
+    queryFn: () => listCompanies(true),
+  });
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["hrms-departments"] });
@@ -77,6 +96,10 @@ export default function HrmsReferencePage() {
     qc.invalidateQueries({ queryKey: ["hrms-grades"] });
     // Employee rows carry the joined department, team and grade names.
     qc.invalidateQueries({ queryKey: ["hrms-employees"] });
+    qc.invalidateQueries({ queryKey: ["companies"] });
+    // Recruitment rows carry the joined company name and code, so a rename
+    // here has to reach the list that displays it.
+    qc.invalidateQueries({ queryKey: ["hrms-rrf"] });
   };
 
   const deptLookup = useMemo(
@@ -148,11 +171,46 @@ export default function HrmsReferencePage() {
     onError: fail,
   });
 
+  const addCompany = useMutation({
+    mutationFn: () =>
+      createCompany({
+        name: newCompany.name.trim(),
+        // Empty boxes are absent values, not empty strings — `companyLabel`
+        // falls back to the name on a null code, and would print "" for one.
+        code: newCompany.code.trim() || null,
+        registrationNo: newCompany.registrationNo.trim() || null,
+        sortOrder: (companies?.length ?? 0) + 1,
+      }),
+    onSuccess: () => {
+      setNewCompany({ name: "", code: "", registrationNo: "" });
+      refresh();
+    },
+    onError: fail,
+  });
+  const editCompany = useMutation({
+    mutationFn: ({ id, input }: { id: number; input: Record<string, unknown> }) =>
+      updateCompany(id, input),
+    onSuccess: refresh,
+    onError: fail,
+  });
+  // Only ever succeeds for a company nothing references; the server answers
+  // 409 naming the records in the way, and that message is the useful one.
+  const removeCompany = useMutation({
+    mutationFn: (id: number) => deleteCompany(id),
+    onSuccess: refresh,
+    onError: (e: Error) =>
+      toast({
+        title: "Could not delete",
+        description: e.message,
+        variant: "destructive",
+      }),
+  });
+
   return (
     <div className="p-6 space-y-5 max-w-[1100px] mx-auto">
       <div className="flex items-center gap-2">
         <Settings2 className="w-5 h-5 text-primary" />
-        <h1 className="text-lg font-semibold">Departments &amp; Grades</h1>
+        <h1 className="text-lg font-semibold">Reference Lists</h1>
         <Badge variant="outline" className="text-[10px]">
           HRMS
         </Badge>
@@ -167,6 +225,9 @@ export default function HrmsReferencePage() {
 
       <Tabs defaultValue="departments">
           <TabsList className="h-8">
+            <TabsTrigger value="companies" className="text-xs">
+              Companies
+            </TabsTrigger>
             <TabsTrigger value="departments" className="text-xs">
               Departments
             </TabsTrigger>
@@ -177,6 +238,138 @@ export default function HrmsReferencePage() {
               Grades
             </TabsTrigger>
           </TabsList>
+
+          {/* The company register — the group's legal entities, and the only
+              list here that is not an HRMS one: a recruitment request is
+              simply the first record to name a company, and contracts, offer
+              letters and payroll all point at the same rows. It lives on this
+              screen because this project has no System module (that stayed in
+              ODOS), and the API gates writes on HRMS edit access. */}
+          <TabsContent value="companies" className="mt-3 space-y-3">
+            <div className="flex gap-2">
+              <Input
+                className="h-9"
+                placeholder="Registered legal name"
+                value={newCompany.name}
+                onChange={(e) =>
+                  setNewCompany({ ...newCompany, name: e.target.value })
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && newCompany.name.trim())
+                    addCompany.mutate();
+                }}
+              />
+              <Input
+                className="h-9 w-28"
+                placeholder="Code"
+                value={newCompany.code}
+                onChange={(e) =>
+                  setNewCompany({ ...newCompany, code: e.target.value })
+                }
+              />
+              <Input
+                className="h-9 w-40"
+                placeholder="Registration no."
+                value={newCompany.registrationNo}
+                onChange={(e) =>
+                  setNewCompany({
+                    ...newCompany,
+                    registrationNo: e.target.value,
+                  })
+                }
+              />
+              <Button
+                size="sm"
+                disabled={!newCompany.name.trim() || addCompany.isPending}
+                onClick={() => addCompany.mutate()}
+              >
+                Add
+              </Button>
+            </div>
+            <div className="border rounded-lg divide-y">
+              {(companies ?? []).length === 0 && (
+                <p className="text-xs text-muted-foreground text-center py-6">
+                  No companies registered yet. Add each legal entity the group
+                  hires through — the Company dropdown on a recruitment request
+                  can only offer what is listed here.
+                </p>
+              )}
+              {(companies ?? []).map((c) => (
+                <div key={c.id} className="flex items-center gap-2 p-2">
+                  <Input
+                    className="h-8 text-xs"
+                    defaultValue={c.name}
+                    onBlur={(e) => {
+                      const name = e.target.value.trim();
+                      if (name && name !== c.name)
+                        editCompany.mutate({ id: c.id, input: { name } });
+                    }}
+                  />
+                  <Input
+                    className="h-8 text-xs w-28 shrink-0"
+                    placeholder="Code"
+                    defaultValue={c.code ?? ""}
+                    onBlur={(e) => {
+                      const code = e.target.value.trim() || null;
+                      if (code !== c.code)
+                        editCompany.mutate({ id: c.id, input: { code } });
+                    }}
+                  />
+                  <Input
+                    className="h-8 text-xs w-40 shrink-0"
+                    placeholder="Registration no."
+                    defaultValue={c.registrationNo ?? ""}
+                    onBlur={(e) => {
+                      const registrationNo = e.target.value.trim() || null;
+                      if (registrationNo !== c.registrationNo)
+                        editCompany.mutate({
+                          id: c.id,
+                          input: { registrationNo },
+                        });
+                    }}
+                  />
+                  <Button
+                    size="sm"
+                    variant={c.active ? "outline" : "secondary"}
+                    className="h-8 text-[10px] shrink-0 w-24"
+                    onClick={() =>
+                      editCompany.mutate({
+                        id: c.id,
+                        input: { active: c.active ? 0 : 1 },
+                      })
+                    }
+                  >
+                    {c.active ? "Active" : "Retired"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-8 w-8 p-0 shrink-0 text-muted-foreground hover:text-destructive"
+                    aria-label={`Delete ${c.name}`}
+                    disabled={removeCompany.isPending}
+                    onClick={() => {
+                      if (
+                        confirm(
+                          `Delete ${c.name}? This only works while no record names it — otherwise set it Retired instead.`,
+                        )
+                      )
+                        removeCompany.mutate(c.id);
+                    }}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+            <p className="text-[10px] text-muted-foreground">
+              The code is the short form used where the legal name doesn't fit —
+              a table cell or a chart axis — and readers fall back to the name
+              without one. Retiring a company keeps it on the records that
+              already name it and drops it out of the picker for new ones;
+              deleting is only for one registered by mistake, before anything
+              has used it.
+            </p>
+          </TabsContent>
 
           <TabsContent value="departments" className="mt-3 space-y-3">
             <div className="flex gap-2">

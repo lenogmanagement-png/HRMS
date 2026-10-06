@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useSearch } from "wouter";
+import { useSearch, Link } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import {
   Card,
@@ -9,7 +9,7 @@ import {
   CardContent,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { fetchSsoConfig, ssoStartUrl } from "@/lib/auth-api";
+import { fetchSsoConfig, fetchDevLoginConfig, ssoStartUrl } from "@/lib/auth-api";
 import logoUrl from "@assets/logo_lenog_1783142058982.jpeg";
 
 // Why a Lenog sign-in bounced back here — the `sso_error` values the server's
@@ -34,8 +34,10 @@ const SSO_ERRORS: Record<string, string> = {
  * Hands straight over to Lenog on arrival — people normally come here already
  * signed in to Lenog, so it's an invisible round trip that ends on the page
  * they asked for. Not after signing out (`signed_out=1`), after a failed
- * attempt (`sso_error`), or when asked not to (`auto=0`): there it shows the
- * button instead, or Lenog would sign the person straight back in, or loop.
+ * attempt (`sso_error`), when asked not to (`auto=0`), or in the development
+ * preview where dev login is on: there it shows the button instead, or Lenog
+ * would sign the person straight back in, or loop, or leave the dev way in
+ * unreachable.
  */
 export default function Login() {
   const params = new URLSearchParams(useSearch());
@@ -48,9 +50,28 @@ export default function Login() {
     queryFn: fetchSsoConfig,
     staleTime: Infinity,
   });
+  // Only the development preview's server answers `enabled: true` here, so
+  // this link simply isn't there on the published site.
+  const { data: dev, isLoading: devLoading } = useQuery({
+    queryKey: ["dev-login-config"],
+    queryFn: fetchDevLoginConfig,
+    staleTime: Infinity,
+  });
 
+  // Both answers are needed before deciding, or the hand-over would fire on
+  // the first render and the dev choice would never appear.
+  const configLoading = isLoading || devLoading;
   const autoStart =
-    !!sso?.enabled && !ssoErrorKey && !signedOut && params.get("auto") !== "0";
+    !configLoading &&
+    !!sso?.enabled &&
+    // Where dev login is on — the development preview, and nowhere else —
+    // show the choice instead of handing over. Lenog is still one click
+    // away, and otherwise this page would bounce off to it before the dev
+    // way in could be reached at all.
+    !dev?.enabled &&
+    !ssoErrorKey &&
+    !signedOut &&
+    params.get("auto") !== "0";
   const started = useRef(false);
   useEffect(() => {
     if (!autoStart || started.current) return;
@@ -67,7 +88,7 @@ export default function Login() {
           <CardDescription>Human Resource Management System</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          {isLoading || autoStart ? (
+          {configLoading || autoStart ? (
             <p className="text-sm text-center text-muted-foreground">
               Signing you in with Lenog…
             </p>
@@ -96,6 +117,15 @@ export default function Login() {
           {sso?.portalUrl && !autoStart && (
             <Button asChild variant="outline" className="w-full">
               <a href={sso.portalUrl}>Go to Lenog</a>
+            </Button>
+          )}
+          {dev?.enabled && !autoStart && (
+            <Button asChild variant="ghost" size="sm" className="w-full">
+              <Link
+                href={`/dev-login?returnTo=${encodeURIComponent(returnTo)}`}
+              >
+                Dev login (development only)
+              </Link>
             </Button>
           )}
         </CardContent>

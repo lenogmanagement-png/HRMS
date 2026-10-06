@@ -8,6 +8,7 @@ import { AuthProvider, useAuth } from "@/components/auth-provider";
 import { ModuleScope } from "@/components/module-scope";
 import type { ModuleKey } from "@/lib/auth-api";
 import Login from "@/pages/login";
+import DevLogin from "@/pages/dev-login";
 import AccountStatus from "@/pages/account-status";
 import AdminUsers from "@/pages/admin-users";
 import HrmsEmployees from "@/pages/hrms-employees";
@@ -36,11 +37,14 @@ function currentReturnTo(): string {
 }
 
 // Routes reachable without a signed-in session. Sign-in is only through
-// Lenog, so /login hands straight over to it.
+// Lenog, so /login hands straight over to it. /dev-login is the development
+// preview's code-based way in — the server refuses it in production, so on
+// the published site the page only says so.
 function PublicRouter() {
   return (
     <Switch>
       <Route path="/login" component={Login} />
+      <Route path="/dev-login" component={DevLogin} />
       <Route path="/account-status" component={AccountStatus} />
       <Route>
         <Redirect to={`/login${currentReturnTo()}`} />
@@ -120,6 +124,9 @@ function AuthenticatedRouter() {
         </Route>
         {/* Signed-in users hitting /login etc. just land on the dashboard. */}
         <Route path="/login">
+          <Redirect to="/" />
+        </Route>
+        <Route path="/dev-login">
           <Redirect to="/" />
         </Route>
         <Route path="/account-status">

@@ -47,8 +47,25 @@ export const companiesTable = pgTable("companies", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
+/**
+ * An optional text box: trimmed, and an empty one means "not set" rather than
+ * an empty string. `companyLabel` falls back to the name on a null code, and a
+ * stored "" would make a cleared box read as a code that renders as nothing.
+ */
+const optionalText = z
+  .string()
+  .trim()
+  .transform((value) => value || null)
+  .nullish();
+
 export const insertCompanySchema = createInsertSchema(companiesTable, {
-  name: z.string().min(1, "Company name is required"),
+  // Trimmed before the length check, so "   " is rejected rather than stored
+  // as a nameless row that shows up blank in every picker. Trimming also
+  // stops "Acme" and "Acme " registering as two entities — the unique
+  // constraint compares the stored text, and would not catch that pair.
+  name: z.string().trim().min(1, "Company name is required"),
+  code: optionalText,
+  registrationNo: optionalText,
 })
   .omit({ id: true, createdAt: true, updatedAt: true })
   .partial({

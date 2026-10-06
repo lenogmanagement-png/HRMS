@@ -916,7 +916,7 @@ export default function HrmsEmployeesPage() {
                   departmentsError
                     ? "Could not load the department list — see the message above"
                     : (departments ?? []).length === 0
-                      ? "No departments set up yet — add them under Departments & Grades"
+                      ? "No departments set up yet — add them under Reference Lists"
                       : undefined
                 }
               >
@@ -948,7 +948,7 @@ export default function HrmsEmployeesPage() {
                   !watchedDept
                     ? "Pick a department first — teams belong to one"
                     : subDeptOptions.length === 0
-                      ? "This department has no sub-departments; add them under Departments & Grades"
+                      ? "This department has no sub-departments; add them under Reference Lists"
                       : "Optional — leave blank for departments that aren't divided"
                 }
               >
@@ -977,7 +977,7 @@ export default function HrmsEmployeesPage() {
                   gradesError
                     ? "Could not load the grade list — see the message above"
                     : (grades ?? []).length === 0
-                      ? "No grades set up yet — add them under Departments & Grades"
+                      ? "No grades set up yet — add them under Reference Lists"
                       : "Drives the payroll band"
                 }
               >

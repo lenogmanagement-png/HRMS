@@ -125,7 +125,7 @@ router.delete("/companies/:id", async (req, res): Promise<void> => {
   if (count > 0) {
     res.status(409).json({
       error:
-        `${count} recruitment request${count === 1 ? "" : "s"} name this company, so it cannot be deleted. ` +
+        `${count} recruitment ${count === 1 ? "request names" : "requests name"} this company, so it cannot be deleted. ` +
         `Set it inactive instead — it stays on those records and drops out of the picker for new ones.`,
     });
     return;

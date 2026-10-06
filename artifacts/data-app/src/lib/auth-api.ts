@@ -110,6 +110,29 @@ export function ssoStartUrl(returnTo = "/") {
   return `/api/auth/sso/start?returnTo=${encodeURIComponent(returnTo)}`;
 }
 
+// ─── Dev-preview login (public) ─────────────────────────────────────────
+// A code-based way in that the server only serves outside production, for
+// working in the Replit workspace where Lenog sign-in isn't configured.
+// `enabled` false means the server isn't offering it, so the page says so
+// rather than pretending there's a way in.
+export interface DevLoginConfig {
+  enabled: boolean;
+  /** The dev super admin account a code-only sign-in lands on. */
+  defaultEmail: string | null;
+}
+
+export function fetchDevLoginConfig() {
+  return request<DevLoginConfig>("/api/auth/dev/config");
+}
+
+/** `email` signs in as that existing approved account instead of the dev one. */
+export function devLogin(code: string, email?: string) {
+  return request<{ user: PublicUser }>("/api/auth/dev/login", {
+    method: "POST",
+    body: JSON.stringify({ code, ...(email ? { email } : {}) }),
+  });
+}
+
 export function adminListUsers(status?: UserStatus | "all") {
   const qs =
     status && status !== "all" ? `?status=${encodeURIComponent(status)}` : "";

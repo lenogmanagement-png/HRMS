@@ -8,8 +8,8 @@ copies of their data.
 ## What's in it
 
 - **HRMS:** Dashboard, Employee Directory, Resigned & Attrition, End of Contract,
-  Departments & Grades, Training & Competency, Recruitment Requests, Employee
-  Satisfaction.
+  Reference Lists (companies, departments, sub-departments, grades), Training &
+  Competency, Recruitment Requests, Employee Satisfaction.
 - **Admin:** Users (role, and HRMS edit or view-only), for super admins.
 - **Sign-in:** only through Lenog (OpenID Connect). No passwords.
 
@@ -64,6 +64,68 @@ calculations, record linking to manpower/HSE.
 - **Sessions last at most 1 day** (12 hours idle). Lenog has no logout
   propagation, so removing someone's access in Lenog takes effect here within
   a day.
+
+## The company register
+
+The group's legal entities live in the `companies` table, managed on
+**Reference Lists → Companies**. A recruitment request names one by id
+(`hrms_recruitment_requests.company_id`), so a rename reaches every record that
+points at it rather than leaving stale copies behind.
+
+Each entity has a legal name (unique), an optional short **code** for the
+places the name doesn't fit — a table cell, a chart axis — and an optional
+registration number. Readers fall back to the name when there is no code.
+
+The register is *not* an HRMS list, which is why the schema comment calls it
+workspace-level: contracts, offer letters and payroll all name a company too.
+ODOS kept it under a System module this project doesn't have, so it sits with
+the HRMS reference lists and the API gates writes on HRMS edit access while
+letting any signed-in user read it — a gated read would leave an empty Company
+dropdown that looks like "no companies registered".
+
+**Retire, don't delete.** Setting a company inactive keeps it on the records
+that already name it and drops it out of the picker for new ones. Deleting is
+allowed only while nothing references it — for one registered by mistake — and
+the API answers 409 naming the records in the way rather than surfacing a
+foreign-key error.
+
+## Dev login (development preview only)
+
+Lenog sign-in is normally not configured in the workspace — and can't easily
+be, since Lenog's redirect URI points at the published domain. So the preview
+has a second way in: **`/dev-login`**, a code and nothing else.
+
+It is served only when `NODE_ENV` isn't `production`. The published site always
+runs with `NODE_ENV=production`, so it has no way in but Lenog, whatever its
+Secrets say — there is no flag that turns this on there.
+
+1. Set `DEV_LOGIN_CODE` in Secrets to whatever you like. Leave it unset and the
+   API server generates one at startup and prints it to the workflow console
+   (`Dev login is on with a generated code: …`) — usable with no setup, but it
+   changes every time the server restarts, which the dev workflow does on every
+   code change.
+2. Open `/dev-login`, enter the code, sign in.
+
+While dev login is on, `/login` stops handing straight over to Lenog and shows
+the choice instead — "Sign in with Lenog" plus a dev login link — since
+otherwise it would bounce off to Lenog before the dev way in could be reached.
+The published site never has dev login on, so it still hands over as always.
+
+**Sign in as** is optional. Blank signs you in as a `Dev Login` super admin
+account (`dev-login@localhost`, or `DEV_LOGIN_EMAIL`), created on first use — a
+real `users` row, so writes work, and it appears on the Users page and in Login
+Monitoring like any other account. Give an existing approved account's email
+instead to see the app with that person's role and access — the way to check
+view-only or `hr_super_admin`.
+
+Dev sessions last 12 hours. Ten wrong codes from one IP blocks that IP for 15
+minutes (a workspace preview URL is reachable by anyone who learns it);
+restarting the API server clears it.
+
+Unrelated to `PREVIEW_OPEN_ACCESS` (see `middlewares/auth.ts`), which skips
+login entirely with a guest that isn't a `users` row — reads work, writes that
+record who made them fail. Dev login is the one to use when you need the app to
+actually work.
 
 ## Importing data from ODOS
 

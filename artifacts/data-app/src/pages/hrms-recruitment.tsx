@@ -596,17 +596,17 @@ export default function HrmsRecruitmentPage() {
                   ))}
                 </SelectContent>
               </Select>
-              {/* The register is shared and managed under System, so an empty
-                  dropdown is a setup gap rather than a fault in this form —
-                  unless the request failed, which looks identical and is not. */}
+              {/* The register is shared, so an empty dropdown is a setup gap
+                  rather than a fault in this form — unless the request
+                  failed, which looks identical and is not. */}
               {companiesError ? (
                 <p className="text-[10px] text-destructive">
                   Could not load companies: {companiesError.message}
                 </p>
               ) : (companies ?? []).length === 0 ? (
                 <p className="text-[10px] text-amber-600 dark:text-amber-400">
-                  No companies registered yet — add them under System → Company
-                  Register.
+                  No companies registered yet — add them under Reference Lists
+                  → Companies.
                 </p>
               ) : editing && editing.companyId == null ? (
                 <p className="text-[10px] text-muted-foreground">

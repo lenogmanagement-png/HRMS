@@ -153,11 +153,6 @@ const HRMS_ITEMS: NavItem[] = [
     ],
   },
   {
-    href: "/hrms/reference",
-    label: "Departments & Grades",
-    icon: Settings2,
-  },
-  {
     href: "/hrms/training",
     label: "Training & Competency",
     icon: GraduationCap,
@@ -171,6 +166,17 @@ const HRMS_ITEMS: NavItem[] = [
     href: "/hrms/satisfaction",
     label: "Employee Satisfaction",
     icon: Star,
+  },
+  // Last, below the working screens. Companies, departments, sub-departments
+  // and grades — named for what the screen is rather than listing its tabs,
+  // which stopped fitting once the company register joined them. It is set-up
+  // rather than day-to-day work: needed once before the people are keyed in,
+  // and rarely opened after, so it sits out of the way of the screens that are
+  // used daily.
+  {
+    href: "/hrms/reference",
+    label: "Reference Lists",
+    icon: Settings2,
   },
 ];
 
