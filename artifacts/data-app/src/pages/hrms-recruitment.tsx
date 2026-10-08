@@ -74,7 +74,7 @@ const STATUSES: RecruitmentStatus[] = [
 /**
  * What the filter offers. "Delayed" is derived from the deadline rather than
  * stored, so it can be filtered and shown but never chosen on the form — the
- * request is still Open or On Hold underneath.
+ * request is still Open underneath. On Hold always keeps its selected status.
  */
 const FILTER_STATUSES: RecruitmentDisplayStatus[] = [...STATUSES, "delayed"];
 
@@ -488,9 +488,8 @@ export default function HrmsRecruitmentPage() {
                   )}
                 </TableCell>
                 <TableCell className="text-center">
-                  {/* The derived status, not the stored one: a request past
-                      its deadline reads as Delayed while still being saved as
-                      Open or On Hold underneath. */}
+                  {/* Open requests past their deadline read as Delayed.
+                      On Hold and other selected statuses take precedence. */}
                   <span
                     className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium ${STATUS_STYLE[r.displayStatus]}`}
                     title={

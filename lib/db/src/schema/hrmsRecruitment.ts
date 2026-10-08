@@ -77,7 +77,7 @@ export const hrmsRecruitmentRequestsTable = pgTable(
      * would be the same promise for a driver and for a department head.
      *
      * It is what makes the derived "Delayed" state possible: a request past
-     * this date and still unfilled is late, and that is a different thing
+     * this date and still open is late, and that is a different thing
      * from merely being open. Nullable, so requests raised before the field
      * existed (and any raised without a committed date) simply never go
      * delayed rather than going delayed immediately.
@@ -180,11 +180,10 @@ export type InsertHrmsRecruitmentRequest = z.infer<
 >;
 
 /**
- * Statuses that mean "still to be filled". Only these can go Delayed — a
- * completed request was filled, and a cancelled or abandoned one is not
- * waiting on anybody, so a passed deadline says nothing about either.
+ * Only active, open requests can go Delayed. On-hold requests are paused and
+ * must keep their selected status even after the deadline has passed.
  */
-export const RECRUITMENT_OPEN_STATUSES = ["open", "on_hold"] as const;
+export const RECRUITMENT_OPEN_STATUSES = ["open"] as const;
 
 /**
  * Whether a request has run past the date it was meant to be filled by.
@@ -208,10 +207,9 @@ export function isRecruitmentDelayed(
 }
 
 /**
- * What to show as the status: "Delayed" displaces the stored one when the
- * deadline has passed. `delayed` is a *display* status and is never written
- * back — the request is still open or on hold underneath, and that is what
- * the next edit has to preserve.
+ * What to show as the status: an open request becomes "Delayed" when its
+ * deadline has passed. All other selected statuses take precedence.
+ * `delayed` is a display status and is never written back.
  */
 export function recruitmentDisplayStatus(
   deadline: string | null,

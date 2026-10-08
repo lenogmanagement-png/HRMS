@@ -457,14 +457,14 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
   /**
    * Grouped on the DISPLAYED status, so a request past its deadline counts as
    * Delayed instead of being buried in Open. "Delayed" is derived here rather
-   * than stored — the request is still open or on hold underneath — which is
-   * why it is a CASE and not a column. Same expression as the one the
+   * than stored — the request is still open underneath. On-hold requests keep
+   * their selected status. Same expression as the one the
    * recruitment API applies row by row, so the chart and the table agree.
    */
   const recruitmentByStatus = rowsOf(
     await db.execute(sql`
       SELECT CASE
-               WHEN r.status IN ('open','on_hold')
+               WHEN r.status = 'open'
                 AND r.deadline IS NOT NULL
                 AND r.deadline < CURRENT_DATE THEN 'delayed'
                ELSE r.status
@@ -592,10 +592,10 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
              -- Who is down to fill it: the linked employee record if there is
              -- one, else the name typed at offer stage.
              COALESCE(e.full_name, r.filled_name) AS filled_by,
-             (r.status IN ('open','on_hold')
+             (r.status = 'open'
               AND r.deadline IS NOT NULL
               AND r.deadline < CURRENT_DATE)      AS delayed,
-             CASE WHEN r.status IN ('open','on_hold')
+             CASE WHEN r.status = 'open'
                    AND r.deadline IS NOT NULL
                    AND r.deadline < CURRENT_DATE
                   THEN (CURRENT_DATE - r.deadline)::int
@@ -613,7 +613,7 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
         -- Late first — a request that has blown its deadline is the one to
         -- read before any of the merely-open ones — then still-moving, held,
         -- and the closed-unfilled ones; oldest first inside each group.
-        CASE WHEN r.status IN ('open','on_hold')
+        CASE WHEN r.status = 'open'
               AND r.deadline IS NOT NULL
               AND r.deadline < CURRENT_DATE THEN 0 ELSE 1 END,
         CASE r.status WHEN 'open' THEN 0 WHEN 'on_hold' THEN 1

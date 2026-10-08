@@ -219,7 +219,7 @@ interface DashboardData {
       requested_by: string | null;
       /** Linked employee name, else the name typed at offer stage. */
       filled_by: string | null;
-      /** Derived server-side: past the deadline and still unfilled. */
+      /** Derived server-side: past the deadline and still open. */
       delayed: boolean;
       days_late: number | null;
       remark: string | null;
@@ -289,7 +289,7 @@ const STATUS_LABEL: Record<string, string> = {
   on_hold: "On Hold",
   not_completed: "Not Completed",
   cancelled: "Cancelled",
-  // Derived, not stored: an open or on-hold request past the date it was meant
+  // Derived, not stored: an open request past the date it was meant
   // to be filled by. The server groups on the same expression, so this bucket
   // is a real slice of the total rather than an overlay on Open.
   delayed: "Delayed",

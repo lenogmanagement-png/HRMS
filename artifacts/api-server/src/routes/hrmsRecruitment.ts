@@ -107,12 +107,12 @@ function shape(r: Row) {
      */
     companyLabel: r.companyCode || r.companyName || null,
     /**
-     * Late: past the date it was meant to be filled by, and still unfilled.
+     * Late: past the date it was meant to be filled by, and still open.
      *
      * Derived per read, never stored — nothing would ever set a stored flag,
      * and it would be wrong from the midnight after it was written. The stored
      * `status` is left untouched alongside it: a delayed request is still open
-     * or on hold underneath, and that is what the next edit has to save back.
+     * underneath. On-hold requests keep their selected status.
      */
     delayed: isRecruitmentDelayed(r.deadline, r.status),
     /** What to show as the status — "delayed" displaces the stored value. */
@@ -266,7 +266,7 @@ router.get("/hrms/recruitment/summary", async (_req, res): Promise<void> => {
   // Open. The same CASE the shape() helper applies row by row.
   const byStatus = await db.execute(sql`
     SELECT CASE
-             WHEN status IN ('open','on_hold')
+             WHEN status = 'open'
               AND deadline IS NOT NULL
               AND deadline < CURRENT_DATE THEN 'delayed'
              ELSE status
@@ -293,7 +293,7 @@ router.get("/hrms/recruitment/summary", async (_req, res): Promise<void> => {
   const delayed = await db.execute(sql`
     SELECT count(*)::int AS count
     FROM hrms_recruitment_requests
-    WHERE status IN ('open','on_hold')
+    WHERE status = 'open'
       AND deadline IS NOT NULL AND deadline < CURRENT_DATE
   `);
   res.json({

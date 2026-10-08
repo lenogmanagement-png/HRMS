@@ -761,8 +761,8 @@ export type RecruitmentStatus =
 
 /**
  * The status a request is SHOWN as. "Delayed" is not one of the stored values
- * — it is derived from the deadline on every read and displaces whatever the
- * request is stored as, so it can never be written back by mistake.
+ * — it is derived for open requests past their deadline. All other selected
+ * statuses take precedence, and "delayed" is never written back.
  */
 export type RecruitmentDisplayStatus = RecruitmentStatus | "delayed";
 
@@ -827,7 +827,7 @@ export interface RecruitmentRequest {
   remark: string | null;
   /** Derived server-side from requestedDate → closedDate. */
   daysToFill: number | null;
-  /** Derived server-side: past its deadline and still unfilled. */
+  /** Derived server-side: past its deadline and still open. */
   delayed: boolean;
   /** Derived server-side: "delayed" when late, else the stored status. */
   displayStatus: RecruitmentDisplayStatus;
@@ -876,7 +876,7 @@ export function getRecruitmentSummary(): Promise<{
   byDepartment: { department: string | null; count: number }[];
   byLevel: { level: string | null; count: number }[];
   avgDaysToFill: number | null;
-  /** Open or on-hold requests past their deadline. */
+  /** Open requests past their deadline; on-hold requests are excluded. */
   delayed: number;
 }> {
   return request("/api/hrms/recruitment/summary");
