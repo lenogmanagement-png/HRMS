@@ -139,16 +139,18 @@ router.get("/hrms/recruitment/requests", async (req, res): Promise<void> => {
     ...recruitmentReferenceOrder(
       hrmsRecruitmentRequestsTable.rrfNo,
       hrmsRecruitmentRequestsTable.id,
+      hrmsRecruitmentRequestsTable.status,
     ),
   );
   const status = req.query["status"];
   const shaped = rows.map((r) => shape(r as Row));
-  // Filters on the *displayed* status, so asking for "delayed" returns the
-  // late ones rather than nothing, and asking for "open" no longer returns
-  // the ones the table is showing as Delayed.
+  // Open includes overdue requests: Delayed is a display state, not a closure.
+  // The Delayed filter still narrows to just the requests displayed as late.
   res.json(
     typeof status === "string" && status
-      ? shaped.filter((r) => r.displayStatus === status)
+      ? shaped.filter((r) =>
+          status === "open" ? r.status === "open" : r.displayStatus === status,
+        )
       : shaped,
   );
 });
@@ -264,6 +266,7 @@ router.get("/hrms/recruitment/unlinked", async (_req, res): Promise<void> => {
       ...recruitmentReferenceOrder(
         hrmsRecruitmentRequestsTable.rrfNo,
         hrmsRecruitmentRequestsTable.id,
+        hrmsRecruitmentRequestsTable.status,
       ),
     );
   res.json({ completedWithoutEmployee: requests });

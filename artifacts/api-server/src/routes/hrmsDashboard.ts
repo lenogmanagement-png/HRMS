@@ -611,7 +611,7 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       LEFT JOIN employees e        ON e.id = r.filled_employee_id
       WHERE r.status <> 'completed' ${deptFilter("r")}
       ORDER BY ${sql.join(
-        recruitmentReferenceOrder(sql`r.rrf_no`, sql`r.id`),
+        recruitmentReferenceOrder(sql`r.rrf_no`, sql`r.id`, sql`r.status`),
         sql`, `,
       )}
     `),

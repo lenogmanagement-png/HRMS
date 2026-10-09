@@ -836,8 +836,8 @@ export interface RecruitmentRequest {
 }
 
 /**
- * `status` filters on the *displayed* status, so "delayed" is a valid value
- * here even though it is never stored.
+ * Open includes every stored Open request, including those displayed as Delayed.
+ * Other filters use the displayed status; Delayed narrows to overdue requests.
  */
 export function listRequests(
   status?: RecruitmentDisplayStatus,

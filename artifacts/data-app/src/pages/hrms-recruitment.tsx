@@ -266,12 +266,16 @@ export default function HrmsRecruitmentPage() {
 
   const rows = useMemo(() => {
     const all = requests ?? [];
-    // Filters on the displayed status so "Delayed" narrows to the late ones,
-    // and "Open" no longer returns rows the table is showing as Delayed.
+    // Delayed requests remain Open underneath and belong in the Open filter.
+    // Choosing Delayed still narrows to only the overdue requests.
     let list =
       statusFilter === "__all__"
         ? all
-        : all.filter((r) => r.displayStatus === statusFilter);
+        : all.filter((r) =>
+            statusFilter === "open"
+              ? r.status === "open"
+              : r.displayStatus === statusFilter,
+          );
     if (companyFilter !== "__all__")
       list = list.filter((r) =>
         // "__none__" is requests raised before the register existed, which is

@@ -1548,8 +1548,8 @@ export default function HrmsDashboardPage() {
 
           {/* The charts above count requisitions; a count is not actionable
               until you know which ones. Everything not completed is listed
-              here in ascending numerical RRF reference order, matching the
-              recruitment register even when department filters are applied. */}
+              here with Open/Delayed first, then RET before standard references
+              within each group, ordered numerically including suffixes. */}
           {/* Adaptive: a compact card when there is nothing outstanding, a
               full data card when there is. An empty state has no reason to
               occupy the height its populated form would. */}
