@@ -1577,7 +1577,6 @@ export default function HrmsDashboardPage() {
                     "Deadline",
                     "Age",
                     "Status",
-                    "Filled By",
                   ]}
                   rows={(data.hiring.openRequisitions ?? []).map((r) => [
                     r.rrf_no,
@@ -1600,7 +1599,6 @@ export default function HrmsDashboardPage() {
                     r.delayed
                       ? `Delayed ${r.days_late != null ? `${r.days_late}d` : ""}`.trim()
                       : statusLabel(r.status),
-                    r.filled_by ?? "—",
                   ])}
                 />
               </div>
