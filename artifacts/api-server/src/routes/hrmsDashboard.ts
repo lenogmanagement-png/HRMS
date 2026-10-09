@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { requireModule } from "../middlewares/auth";
+import { recruitmentReferenceOrder } from "../lib/recruitment-order";
 
 const router: IRouter = Router();
 
@@ -609,16 +610,10 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       LEFT JOIN companies co       ON co.id = r.company_id
       LEFT JOIN employees e        ON e.id = r.filled_employee_id
       WHERE r.status <> 'completed' ${deptFilter("r")}
-      ORDER BY
-        -- Late first — a request that has blown its deadline is the one to
-        -- read before any of the merely-open ones — then still-moving, held,
-        -- and the closed-unfilled ones; oldest first inside each group.
-        CASE WHEN r.status = 'open'
-              AND r.deadline IS NOT NULL
-              AND r.deadline < CURRENT_DATE THEN 0 ELSE 1 END,
-        CASE r.status WHEN 'open' THEN 0 WHEN 'on_hold' THEN 1
-                      WHEN 'not_completed' THEN 2 ELSE 3 END,
-        r.requested_date NULLS LAST
+      ORDER BY ${sql.join(
+        recruitmentReferenceOrder(sql`r.rrf_no`, sql`r.id`),
+        sql`, `,
+      )}
     `),
   );
 

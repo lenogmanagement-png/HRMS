@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, desc, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import {
   db,
   hrmsRecruitmentRequestsTable,
@@ -13,6 +13,7 @@ import {
   daysToFill,
 } from "@workspace/db";
 import { requireModule } from "../middlewares/auth";
+import { recruitmentReferenceOrder } from "../lib/recruitment-order";
 
 const router: IRouter = Router();
 
@@ -135,7 +136,10 @@ function shape(r: Row) {
 
 router.get("/hrms/recruitment/requests", async (req, res): Promise<void> => {
   const rows = await baseQuery().orderBy(
-    desc(hrmsRecruitmentRequestsTable.requestedDate),
+    ...recruitmentReferenceOrder(
+      hrmsRecruitmentRequestsTable.rrfNo,
+      hrmsRecruitmentRequestsTable.id,
+    ),
   );
   const status = req.query["status"];
   const shaped = rows.map((r) => shape(r as Row));
@@ -255,6 +259,12 @@ router.get("/hrms/recruitment/unlinked", async (_req, res): Promise<void> => {
     .where(
       sql`${hrmsRecruitmentRequestsTable.status} = 'completed'
           AND ${hrmsRecruitmentRequestsTable.filledEmployeeId} IS NULL`,
+    )
+    .orderBy(
+      ...recruitmentReferenceOrder(
+        hrmsRecruitmentRequestsTable.rrfNo,
+        hrmsRecruitmentRequestsTable.id,
+      ),
     );
   res.json({ completedWithoutEmployee: requests });
 });

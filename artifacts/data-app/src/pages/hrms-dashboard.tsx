@@ -1548,8 +1548,8 @@ export default function HrmsDashboardPage() {
 
           {/* The charts above count requisitions; a count is not actionable
               until you know which ones. Everything not completed is listed
-              here, still-moving first and oldest within each group, so the
-              request that has been sitting longest is at the top. */}
+              here in ascending numerical RRF reference order, matching the
+              recruitment register even when department filters are applied. */}
           {/* Adaptive: a compact card when there is nothing outstanding, a
               full data card when there is. An empty state has no reason to
               occupy the height its populated form would. */}
@@ -1575,7 +1575,7 @@ export default function HrmsDashboardPage() {
                     "Requested By",
                     "Requested",
                     "Deadline",
-                    "Age",
+                    "Days Open",
                     "Status",
                   ]}
                   rows={(data.hiring.openRequisitions ?? []).map((r) => [
