@@ -62,6 +62,7 @@ import {
   type RecruitmentDisplayStatus,
 } from "@/lib/hrms-api";
 import { listCompanies, companyLabel } from "@/lib/companies-api";
+import { compareRecruitmentReferences } from "@/lib/recruitment-order";
 
 /** The statuses a request can be SAVED as — "delayed" is not one of them. */
 const STATUSES: RecruitmentStatus[] = [
@@ -274,7 +275,8 @@ export default function HrmsRecruitmentPage() {
           ? r.companyId == null
           : String(r.companyId) === companyFilter,
       );
-    return list;
+    // Sort a copy on every fetch/filter change; never mutate the query cache.
+    return [...list].sort(compareRecruitmentReferences);
   }, [requests, statusFilter, timingFilter, companyFilter]);
 
   const counts = useMemo(() => {

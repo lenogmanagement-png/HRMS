@@ -11,11 +11,16 @@ export function recruitmentReferenceOrder(
   reference: SQLWrapper,
   id: SQLWrapper,
 ) {
-  // Imported references can carry tabs, line breaks, non-breaking spaces or
-  // invisible copy/paste characters at their edges. PostgreSQL trim() only
-  // removes ordinary spaces, leaving an otherwise numbered reference unmatched.
-  // Normalize the sort key only; keep the stored reference and tie-breakers.
-  const sortReference = sql`btrim(${reference}, ${" \t\n\r\f\v\u00a0\u200b\ufeff"})`;
+  // Normalize formatting throughout the sort key, not just at the edges:
+  // an embedded invisible space or a Unicode hyphen also breaks group/suffix
+  // matching. Keep this consistent with the listing's client-side comparator.
+  // Stored references and the original-reference/id tie-breakers stay intact.
+  const whitespace = " \t\n\r\f\v\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\u00ad\u200b\u200c\u200d\u200e\u200f\u2060\ufeff";
+  const hyphens = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d";
+  const sortReference = sql`translate(
+    translate(${reference}, ${whitespace}, ''),
+    ${hyphens}, ${"-".repeat(hyphens.length)}
+  )`;
   return [
     sql`CASE
       WHEN upper(${sortReference}) ~ '^HR-RRF-RET(-|$)' THEN 0
