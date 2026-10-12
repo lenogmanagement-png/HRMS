@@ -290,10 +290,6 @@ const STATUS_LABEL: Record<string, string> = {
   on_hold: "On Hold",
   not_completed: "Not Completed",
   cancelled: "Cancelled",
-  // Derived, not stored: an open request past the date it was meant
-  // to be filled by. The server groups on the same expression, so this bucket
-  // is a real slice of the total rather than an overlay on Open.
-  delayed: "Delayed",
 };
 const statusLabel = (s: string) => STATUS_LABEL[s] ?? s;
 
@@ -1393,6 +1389,12 @@ export default function HrmsDashboardPage() {
                 accent={ACCENT_CYCLE[(i + 1) % ACCENT_CYCLE.length]}
               />
             ))}
+            <KpiTile
+              label="Overdue"
+              value={(data.hiring.openRequisitions ?? []).filter((r) => r.delayed).length}
+              sub="Included in Open requests"
+              accent="red"
+            />
           </KpiRow>
 
           <Row>
@@ -1631,6 +1633,7 @@ export default function HrmsDashboardPage() {
                     "Deadline",
                     "Days Open",
                     "Status",
+                    "Overdue",
                   ]}
                   rows={(data.hiring.openRequisitions ?? []).map((r) => [
                     r.rrf_no,
@@ -1648,12 +1651,10 @@ export default function HrmsDashboardPage() {
                     // Days open for anything still moving; days it took to
                     // stop for anything that already has.
                     r.age_days != null ? `${r.age_days}d` : "—",
-                    // Delayed displaces the stored status, and says by how
-                    // much — "Delayed" alone does not tell you whether it is a
-                    // week or a quarter late.
+                    statusLabel(r.status),
                     r.delayed
-                      ? `Delayed ${r.days_late != null ? `${r.days_late}d` : ""}`.trim()
-                      : statusLabel(r.status),
+                      ? `Overdue ${r.days_late != null ? `${r.days_late}d` : ""}`.trim()
+                      : "—",
                   ])}
                 />
               </div>

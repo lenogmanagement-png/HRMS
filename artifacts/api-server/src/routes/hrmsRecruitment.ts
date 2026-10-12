@@ -10,6 +10,7 @@ import {
   insertHrmsRecruitmentRequestSchema,
   isRecruitmentDelayed,
   recruitmentDisplayStatus,
+  recruitmentDaysOverdue,
   daysToFill,
 } from "@workspace/db";
 import { requireModule } from "../middlewares/auth";
@@ -85,6 +86,7 @@ type Row = {
 
 /** Time-to-fill is derived on read so it can never disagree with the dates. */
 function shape(r: Row) {
+  const today = new Date().toISOString().slice(0, 10);
   return {
     ...r,
     daysToFill: daysToFill(r.requestedDate, r.closedDate),
@@ -113,25 +115,17 @@ function shape(r: Row) {
      *
      * Derived per read, never stored — nothing would ever set a stored flag,
      * and it would be wrong from the midnight after it was written. The stored
-     * `status` is left untouched alongside it: a delayed request is still open
-     * underneath. On-hold requests keep their selected status.
+     * `status` stays Open when overdue. On-hold requests keep their status.
+     * The legacy `delayed` field is an overdue indicator, never a status.
      */
-    delayed: isRecruitmentDelayed(r.deadline, r.status),
-    /** What to show as the status — "delayed" displaces the stored value. */
+    delayed: isRecruitmentDelayed(r.deadline, r.status, today),
+    /** Deadline timing does not change the displayed status. */
     displayStatus: recruitmentDisplayStatus(r.deadline, r.status),
     /**
      * Whole days past the deadline; null when it has not been passed. Signed
      * the way `daysToFill` is, so a table can sort on lateness directly.
      */
-    daysLate: (() => {
-      const due = r.deadline;
-      if (!due || !isRecruitmentDelayed(due, r.status)) return null;
-      const dueMs = new Date(due + "T00:00:00").getTime();
-      const todayMs = new Date(
-        new Date().toISOString().slice(0, 10) + "T00:00:00",
-      ).getTime();
-      return Math.round((todayMs - dueMs) / 86400000);
-    })(),
+    daysLate: recruitmentDaysOverdue(r.deadline, r.status, today),
   };
 }
 
@@ -143,6 +137,7 @@ router.get("/hrms/recruitment/requests", async (req, res): Promise<void> => {
     ),
   );
   const status = req.query["status"];
+  const overdue = req.query["overdue"];
   const workLocation = req.query["workLocation"];
   const shaped = rows
     .filter((r) =>
@@ -151,14 +146,19 @@ router.get("/hrms/recruitment/requests", async (req, res): Promise<void> => {
         : true,
     )
     .map((r) => shape(r as Row));
-  // Open includes overdue requests: Delayed is a display state, not a closure.
-  // The Delayed filter still narrows to just the requests displayed as late.
+  // Status and overdue timing are independent. Keep the legacy delayed query
+  // as an overdue-only shortcut for existing API consumers.
   res.json(
-    typeof status === "string" && status
-      ? shaped.filter((r) =>
-          status === "open" ? r.status === "open" : r.displayStatus === status,
-        )
-      : shaped,
+    shaped.filter((r) => {
+      if (status === "delayed" && !r.delayed) return false;
+      if (
+        typeof status === "string" && status && status !== "delayed" &&
+        r.status !== status
+      ) return false;
+      if (overdue === "true" && !r.delayed) return false;
+      if (overdue === "false" && r.delayed) return false;
+      return true;
+    }),
   );
 });
 
@@ -280,17 +280,9 @@ router.get("/hrms/recruitment/unlinked", async (_req, res): Promise<void> => {
 
 /** KPI + chart aggregates for the Hiring tab. */
 router.get("/hrms/recruitment/summary", async (_req, res): Promise<void> => {
-  // Grouped on the displayed status, so "Delayed" is its own bucket and the
-  // tiles add up to the total instead of double-counting the late ones under
-  // Open. The same CASE the shape() helper applies row by row.
+  // Overdue is a subset of Open, not a separate status bucket.
   const byStatus = await db.execute(sql`
-    SELECT CASE
-             WHEN status = 'open'
-              AND deadline IS NOT NULL
-              AND deadline < CURRENT_DATE THEN 'delayed'
-             ELSE status
-           END AS status,
-           count(*)::int AS count
+    SELECT status, count(*)::int AS count
     FROM hrms_recruitment_requests
     GROUP BY 1
   `);

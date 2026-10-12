@@ -454,7 +454,7 @@ export const RECRUITMENT_IMPORT_COLUMNS: readonly ImportColumn[] = [
     parse: parseDate,
   },
   // The date the position is meant to be filled by. A request past this and
-  // still open shows as Delayed — derived on read, so importing the date
+  // still open has an Overdue indicator — derived on read, so importing the date
   // is all it takes.
   {
     key: "deadline",

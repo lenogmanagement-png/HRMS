@@ -268,7 +268,7 @@ WHERE e.id % 5 = 0
 
 -- ── Recruitment requests ─────────────────────────────────────────────────
 -- 2022 to today, so "Successful Hires per Year" has several years to draw and
--- the status chart has every state in it, Delayed included.
+-- the status chart has every state, with overdue requests included in Open.
 INSERT INTO hrms_recruitment_requests (
   rrf_no, position, company_id, department_id, grade_id, employment_type,
   headcount, requested_date, deadline, status, closed_date, filled_name,
@@ -302,7 +302,7 @@ CROSS JOIN LATERAL (SELECT
 CROSS JOIN LATERAL (SELECT
   CASE
     -- Everything older than a year is settled; recent ones are still moving,
-    -- and a couple sit past their deadline so Delayed is reachable.
+    -- and a couple sit past their deadline to exercise the overdue indicator.
     WHEN req < CURRENT_DATE - interval '12 months' THEN
       CASE WHEN s % 9 = 4 THEN 'cancelled' ELSE 'completed' END
     WHEN s % 5 = 1 THEN 'on_hold'

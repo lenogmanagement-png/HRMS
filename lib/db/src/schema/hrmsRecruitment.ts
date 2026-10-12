@@ -78,11 +78,8 @@ export const hrmsRecruitmentRequestsTable = pgTable(
      * not derived from the requested date plus a fixed service level, which
      * would be the same promise for a driver and for a department head.
      *
-     * It is what makes the derived "Delayed" state possible: a request past
-     * this date and still open is late, and that is a different thing
-     * from merely being open. Nullable, so requests raised before the field
-     * existed (and any raised without a committed date) simply never go
-     * delayed rather than going delayed immediately.
+     * Open requests past this date have a separate overdue indicator; their
+     * status stays Open. Requests without a deadline are never overdue.
      */
     deadline: date("deadline"),
     status: text("status").notNull().default("open"),
@@ -184,7 +181,7 @@ export type InsertHrmsRecruitmentRequest = z.infer<
 >;
 
 /**
- * Only active, open requests can go Delayed. On-hold requests are paused and
+ * Only active, open requests can be overdue. On-hold requests are paused and
  * must keep their selected status even after the deadline has passed.
  */
 export const RECRUITMENT_OPEN_STATUSES = ["open"] as const;
@@ -211,16 +208,27 @@ export function isRecruitmentDelayed(
 }
 
 /**
- * What to show as the status: an open request becomes "Delayed" when its
- * deadline has passed. All other selected statuses take precedence.
- * `delayed` is a display status and is never written back.
+ * Deadline timing never changes the selected recruitment status.
  */
 export function recruitmentDisplayStatus(
+  _deadline: string | null,
+  status: string,
+  _today?: string,
+): string {
+  return status;
+}
+
+/** Whole calendar days overdue, independent of local timezone and DST. */
+export function recruitmentDaysOverdue(
   deadline: string | null,
   status: string,
-  today?: string,
-): string {
-  return isRecruitmentDelayed(deadline, status, today) ? "delayed" : status;
+  today: string = new Date().toISOString().slice(0, 10),
+): number | null {
+  if (!deadline || !isRecruitmentDelayed(deadline, status, today)) return null;
+  const days =
+    (Date.parse(today + "T00:00:00Z") - Date.parse(deadline + "T00:00:00Z")) /
+    86400000;
+  return Number.isFinite(days) ? days : null;
 }
 
 /** Whole days between request and close; null while still open. */

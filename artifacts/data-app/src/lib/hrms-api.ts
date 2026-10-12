@@ -760,11 +760,9 @@ export type RecruitmentStatus =
   | "cancelled";
 
 /**
- * The status a request is SHOWN as. "Delayed" is not one of the stored values
- * — it is derived for open requests past their deadline. All other selected
- * statuses take precedence, and "delayed" is never written back.
+ * Displayed status matches the selected status, regardless of deadline.
  */
-export type RecruitmentDisplayStatus = RecruitmentStatus | "delayed";
+export type RecruitmentDisplayStatus = RecruitmentStatus;
 
 /** Display labels; the DB stores the underscored form. */
 export const RECRUITMENT_STATUS_LABEL: Record<RecruitmentDisplayStatus, string> = {
@@ -773,7 +771,6 @@ export const RECRUITMENT_STATUS_LABEL: Record<RecruitmentDisplayStatus, string> 
   on_hold: "On Hold",
   not_completed: "Not Completed",
   cancelled: "Cancelled",
-  delayed: "Delayed",
 };
 
 export const RECRUITMENT_LEVELS = [
@@ -813,7 +810,7 @@ export interface RecruitmentRequest {
   requestedDate: string | null;
   /** The date the position is meant to be filled by; null when none was set. */
   deadline: string | null;
-  /** The stored status — never "delayed"; that is `displayStatus`. */
+  /** The selected status, independent of deadline timing. */
   status: RecruitmentStatus;
   closedDate: string | null;
   filledEmployeeId: number | null;
@@ -829,24 +826,25 @@ export interface RecruitmentRequest {
   remark: string | null;
   /** Derived server-side from requestedDate → closedDate. */
   daysToFill: number | null;
-  /** Derived server-side: past its deadline and still open. */
+  /** Legacy field name for the overdue indicator: past its deadline and open. */
   delayed: boolean;
-  /** Derived server-side: "delayed" when late, else the stored status. */
+  /** Matches the selected status, even when overdue. */
   displayStatus: RecruitmentDisplayStatus;
   /** Derived server-side: whole days past the deadline, null when not late. */
   daysLate: number | null;
 }
 
 /**
- * Open includes every stored Open request, including those displayed as Delayed.
- * Other filters use the displayed status; Delayed narrows to overdue requests.
+ * Status filters include all requests with that status. Overdue is independent.
  */
 export function listRequests(
   status?: RecruitmentDisplayStatus,
   workLocation?: string,
+  overdue?: boolean,
 ): Promise<RecruitmentRequest[]> {
   const params = new URLSearchParams();
   if (status) params.set("status", status);
+  if (overdue !== undefined) params.set("overdue", String(overdue));
   if (workLocation !== undefined) params.set("workLocation", workLocation);
   return request<RecruitmentRequest[]>(
     `/api/hrms/recruitment/requests${params.size ? `?${params}` : ""}`,
@@ -877,7 +875,7 @@ export function deleteRequest(id: number): Promise<{ ok: boolean }> {
 }
 
 export function getRecruitmentSummary(): Promise<{
-  /** Counted on the displayed status, so "delayed" is one of the buckets. */
+  /** Counted by selected status; overdue requests are included in Open. */
   byStatus: { status: RecruitmentDisplayStatus; count: number }[];
   byDepartment: { department: string | null; count: number }[];
   byLevel: { level: string | null; count: number }[];

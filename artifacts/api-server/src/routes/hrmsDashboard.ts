@@ -456,21 +456,12 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
 
   // ── Hiring ───────────────────────────────────────────────────────────
   /**
-   * Grouped on the DISPLAYED status, so a request past its deadline counts as
-   * Delayed instead of being buried in Open. "Delayed" is derived here rather
-   * than stored — the request is still open underneath. On-hold requests keep
-   * their selected status. Same expression as the one the
-   * recruitment API applies row by row, so the chart and the table agree.
+   * Grouped on the selected status. Overdue requests remain in Open; timing
+   * is reported separately in the requisition listing and overdue counter.
    */
   const recruitmentByStatus = rowsOf(
     await db.execute(sql`
-      SELECT CASE
-               WHEN r.status = 'open'
-                AND r.deadline IS NOT NULL
-                AND r.deadline < CURRENT_DATE THEN 'delayed'
-               ELSE r.status
-             END AS name,
-             count(*)::int AS value
+      SELECT r.status AS name, count(*)::int AS value
       FROM hrms_recruitment_requests r
       WHERE true ${deptFilter("r")}
       GROUP BY 1

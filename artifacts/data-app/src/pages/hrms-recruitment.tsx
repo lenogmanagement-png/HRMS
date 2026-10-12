@@ -72,23 +72,12 @@ const STATUSES: RecruitmentStatus[] = [
   "cancelled",
 ];
 
-/**
- * What the filter offers. "Delayed" is derived from the deadline rather than
- * stored, so it can be filtered and shown but never chosen on the form — the
- * request is still Open underneath. On Hold always keeps its selected status.
- */
-const FILTER_STATUSES: RecruitmentDisplayStatus[] = [...STATUSES, "delayed"];
-
 const STATUS_STYLE: Record<RecruitmentDisplayStatus, string> = {
   completed: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
   open: "bg-blue-500/15 text-blue-700 dark:text-blue-400",
   on_hold: "bg-amber-500/15 text-amber-700 dark:text-amber-400",
   not_completed: "bg-rose-500/15 text-rose-700 dark:text-rose-400",
   cancelled: "bg-muted text-muted-foreground",
-  // Deliberately the loudest of the set: it is the only status that means
-  // something has gone wrong against a commitment, rather than describing
-  // where a request has got to.
-  delayed: "bg-red-600/20 text-red-700 dark:text-red-300 font-semibold",
 };
 
 const EMPTY = {
@@ -136,6 +125,7 @@ export default function HrmsRecruitmentPage() {
   const [editing, setEditing] = useState<RecruitmentRequest | null>(null);
   const [form, setForm] = useState({ ...EMPTY });
   const [statusFilter, setStatusFilter] = useState("__all__");
+  const [timingFilter, setTimingFilter] = useState("__all__");
   const [companyFilter, setCompanyFilter] = useState("__all__");
   const [importOpen, setImportOpen] = useState(false);
   const { user } = useAuth();
@@ -271,16 +261,11 @@ export default function HrmsRecruitmentPage() {
 
   const rows = useMemo(() => {
     const all = requests ?? [];
-    // Delayed requests remain Open underneath and belong in the Open filter.
-    // Choosing Delayed still narrows to only the overdue requests.
     let list =
       statusFilter === "__all__"
         ? all
-        : all.filter((r) =>
-            statusFilter === "open"
-              ? r.status === "open"
-              : r.displayStatus === statusFilter,
-          );
+        : all.filter((r) => r.status === statusFilter);
+    if (timingFilter === "overdue") list = list.filter((r) => r.delayed);
     if (companyFilter !== "__all__")
       list = list.filter((r) =>
         // "__none__" is requests raised before the register existed, which is
@@ -291,7 +276,7 @@ export default function HrmsRecruitmentPage() {
           : String(r.companyId) === companyFilter,
       );
     return list;
-  }, [requests, statusFilter, companyFilter]);
+  }, [requests, statusFilter, timingFilter, companyFilter]);
 
   const counts = useMemo(() => {
     const m: Record<string, number> = {};
@@ -361,8 +346,8 @@ export default function HrmsRecruitmentPage() {
         <Tile label="On Hold" value={counts.on_hold ?? 0} tone="text-amber-600" />
         <Tile label="Not Completed" value={counts.not_completed ?? 0} tone="text-rose-600" />
         <Tile
-          label="Delayed"
-          value={summary?.delayed ?? counts.delayed ?? 0}
+          label="Overdue (Open)"
+          value={summary?.delayed ?? 0}
           tone="text-red-600"
         />
         <Tile
@@ -403,11 +388,20 @@ export default function HrmsRecruitmentPage() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="__all__">All statuses</SelectItem>
-            {FILTER_STATUSES.map((s) => (
+            {STATUSES.map((s) => (
               <SelectItem key={s} value={s}>
                 {RECRUITMENT_STATUS_LABEL[s]}
               </SelectItem>
             ))}
+          </SelectContent>
+        </Select>
+        <Select value={timingFilter} onValueChange={setTimingFilter}>
+          <SelectTrigger className="h-9 w-48">
+            <SelectValue placeholder="All deadline timings" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="__all__">All deadline timings</SelectItem>
+            <SelectItem value="overdue">Overdue</SelectItem>
           </SelectContent>
         </Select>
         <Select value={companyFilter} onValueChange={setCompanyFilter}>
@@ -497,20 +491,20 @@ export default function HrmsRecruitmentPage() {
                   )}
                 </TableCell>
                 <TableCell className="text-center">
-                  {/* Open requests past their deadline read as Delayed.
-                      On Hold and other selected statuses take precedence. */}
                   <span
                     className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium ${STATUS_STYLE[r.displayStatus]}`}
-                    title={
-                      r.delayed
-                        ? `${RECRUITMENT_STATUS_LABEL[r.status]} — ${r.daysLate}d past the ${r.deadline} deadline`
-                        : undefined
-                    }
                   >
-                    {r.delayed && <AlarmClock className="w-3 h-3" />}
                     {RECRUITMENT_STATUS_LABEL[r.displayStatus]}
-                    {r.delayed && r.daysLate != null ? ` ${r.daysLate}d` : ""}
                   </span>
+                  {r.delayed && (
+                    <span
+                      className="ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-red-600/20 text-red-700 dark:text-red-300 whitespace-nowrap"
+                      title={`${r.daysLate} days past the ${r.deadline} deadline`}
+                    >
+                      <AlarmClock className="w-3 h-3" />
+                      Overdue {r.daysLate}d
+                    </span>
+                  )}
                 </TableCell>
                 <TableCell className="text-xs text-center">
                   {r.filledByName ? (
@@ -743,7 +737,7 @@ export default function HrmsRecruitmentPage() {
               />
               <p className="text-[10px] text-muted-foreground">
                 The date this should be filled by. Past it and still open, the
-                request shows as Delayed — nothing to set by hand.
+                request stays Open with an Overdue indicator.
               </p>
             </div>
             <div className="space-y-1.5">
