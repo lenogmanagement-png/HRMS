@@ -204,6 +204,7 @@ interface DashboardData {
     openRequisitions?: {
       rrf_no: string;
       position: string;
+      work_location: string | null;
       /** The company's short code, else its name; null when unattributed. */
       company: string | null;
       department: string;
@@ -1468,7 +1469,8 @@ export default function HrmsDashboardPage() {
             <ChartCard
               className={COL_12}
               title="Successful Hires per Year"
-              height={CH_LG}
+              subtitle="Completed recruitment requests, counted in hires."
+              height={320}
               table={
                 <DataTable
                   cols={["Year", "Hires", "Requisitions Completed"]}
@@ -1486,46 +1488,97 @@ export default function HrmsDashboardPage() {
                   requests are closed on the Recruitment page.
                 </EmptyPlot>
               ) : (
-                <ResponsiveContainer>
-                  <LineChart
-                    data={completedByYear}
-                    margin={{ top: 10, right: 12, left: -20, bottom: 0 }}
-                  >
-                    <CartesianGrid {...gridStyle} vertical={false} />
-                    {/* interval 0: every year is labelled. The series is a
-                        handful of points, so recharts' automatic thinning
-                        would drop labels it has no need to. */}
-                    <XAxis dataKey="year" tick={axisTick} interval={0} />
-                    <YAxis tick={axisTick} allowDecimals={false} />
-                    <RTooltip
-                      contentStyle={tooltipStyle}
-                      formatter={(value: number, name: string) => [
-                        value,
-                        name === "hires" ? "Hires" : "Requisitions",
-                      ]}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="hires"
-                      stroke={palette[0]}
-                      strokeWidth={2}
-                      // A dot per year: the points are the data here, not just
-                      // vertices of a shape — there are few enough of them that
-                      // marking each one costs nothing and makes a single-year
-                      // series visible at all.
-                      dot={{ r: 4 }}
+                <div className="h-full rounded-lg border border-card-border bg-surface-raised/50 p-2 sm:p-3">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart
+                      data={completedByYear}
+                      accessibilityLayer
+                      margin={{ top: 32, right: 24, left: 8, bottom: 8 }}
                     >
-                      <LabelList
-                        dataKey="hires"
-                        position="top"
-                        style={{
-                          fontSize: 10,
-                          fill: "hsl(var(--muted-foreground))",
+                      <CartesianGrid
+                        vertical={false}
+                        stroke="hsl(var(--foreground) / 0.16)"
+                        strokeDasharray="4 4"
+                      />
+                      {/* Keep year labels readable on narrow screens while
+                          retaining every point in the plotted series. */}
+                      <XAxis
+                        dataKey="year"
+                        tick={{ ...axisTick, fontSize: 12 }}
+                        tickLine={false}
+                        axisLine={{ stroke: "hsl(var(--foreground) / 0.25)" }}
+                        tickMargin={10}
+                        interval="preserveStartEnd"
+                        minTickGap={24}
+                        padding={{ left: 16, right: 16 }}
+                        height={44}
+                        label={{
+                          value: "Year",
+                          position: "insideBottom",
+                          offset: -2,
+                          ...axisTick,
+                          fontSize: 12,
                         }}
                       />
-                    </Line>
-                  </LineChart>
-                </ResponsiveContainer>
+                      <YAxis
+                        tick={{ ...axisTick, fontSize: 12 }}
+                        allowDecimals={false}
+                        domain={[0, "auto"]}
+                        tickLine={false}
+                        axisLine={false}
+                        tickMargin={10}
+                        width={52}
+                        label={{
+                          value: "Hires",
+                          angle: -90,
+                          position: "insideLeft",
+                          ...axisTick,
+                          fontSize: 12,
+                        }}
+                      />
+                      <RTooltip
+                        contentStyle={{ ...tooltipStyle, fontSize: 12, padding: "10px 14px" }}
+                        labelStyle={{ fontWeight: 600, marginBottom: 4 }}
+                        labelFormatter={(year) => `Year ${year}`}
+                        cursor={{
+                          stroke: "hsl(var(--foreground) / 0.3)",
+                          strokeDasharray: "4 4",
+                        }}
+                        formatter={(value: number) => [value, "Hires"]}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="hires"
+                        stroke={palette[0]}
+                        strokeWidth={2.5}
+                        strokeLinecap="round"
+                        dot={{
+                          r: 4.5,
+                          fill: "hsl(var(--card))",
+                          stroke: palette[0],
+                          strokeWidth: 2,
+                        }}
+                        activeDot={{
+                          r: 6,
+                          fill: palette[0],
+                          stroke: "hsl(var(--card))",
+                          strokeWidth: 2,
+                        }}
+                      >
+                        <LabelList
+                          dataKey="hires"
+                          position="top"
+                          offset={12}
+                          style={{
+                            fontSize: 12,
+                            fontWeight: 600,
+                            fill: "hsl(var(--foreground))",
+                          }}
+                        />
+                      </Line>
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
               )}
             </ChartCard>
           </Row>
@@ -1548,8 +1601,8 @@ export default function HrmsDashboardPage() {
 
           {/* The charts above count requisitions; a count is not actionable
               until you know which ones. Everything not completed is listed
-              here with Open/Delayed first, then RET before standard references
-              within each group, ordered numerically including suffixes. */}
+              here with RET before standard references, ordered numerically
+              including suffixes regardless of status. */}
           {/* Adaptive: a compact card when there is nothing outstanding, a
               full data card when there is. An empty state has no reason to
               occupy the height its populated form would. */}
@@ -1569,6 +1622,7 @@ export default function HrmsDashboardPage() {
                     "RRF No",
                     "Company",
                     "Position",
+                    "Work Location",
                     "Department",
                     "Grade",
                     "Heads",
@@ -1582,6 +1636,7 @@ export default function HrmsDashboardPage() {
                     r.rrf_no,
                     r.company ?? "—",
                     r.position,
+                    r.work_location ?? "",
                     r.department,
                     // The linked grade code, falling back to the legacy band
                     // for requests raised before grades reached this form.

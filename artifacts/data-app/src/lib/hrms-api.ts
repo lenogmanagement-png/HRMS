@@ -791,6 +791,8 @@ export interface RecruitmentRequest {
   id: number;
   rrfNo: string;
   position: string;
+  /** Intended work location; null until supplied for an existing request. */
+  workLocation: string | null;
   /** The legal entity the head is raised for; null on pre-register requests. */
   companyId: number | null;
   companyName: string | null;
@@ -841,9 +843,13 @@ export interface RecruitmentRequest {
  */
 export function listRequests(
   status?: RecruitmentDisplayStatus,
+  workLocation?: string,
 ): Promise<RecruitmentRequest[]> {
+  const params = new URLSearchParams();
+  if (status) params.set("status", status);
+  if (workLocation !== undefined) params.set("workLocation", workLocation);
   return request<RecruitmentRequest[]>(
-    `/api/hrms/recruitment/requests${status ? `?status=${status}` : ""}`,
+    `/api/hrms/recruitment/requests${params.size ? `?${params}` : ""}`,
   );
 }
 

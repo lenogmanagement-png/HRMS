@@ -23,6 +23,7 @@ const selectShape = {
   id: hrmsRecruitmentRequestsTable.id,
   rrfNo: hrmsRecruitmentRequestsTable.rrfNo,
   position: hrmsRecruitmentRequestsTable.position,
+  workLocation: hrmsRecruitmentRequestsTable.workLocation,
   companyId: hrmsRecruitmentRequestsTable.companyId,
   companyName: companiesTable.name,
   companyCode: companiesTable.code,
@@ -139,11 +140,17 @@ router.get("/hrms/recruitment/requests", async (req, res): Promise<void> => {
     ...recruitmentReferenceOrder(
       hrmsRecruitmentRequestsTable.rrfNo,
       hrmsRecruitmentRequestsTable.id,
-      hrmsRecruitmentRequestsTable.status,
     ),
   );
   const status = req.query["status"];
-  const shaped = rows.map((r) => shape(r as Row));
+  const workLocation = req.query["workLocation"];
+  const shaped = rows
+    .filter((r) =>
+      typeof workLocation === "string"
+        ? (r.workLocation ?? "") === workLocation.trim()
+        : true,
+    )
+    .map((r) => shape(r as Row));
   // Open includes overdue requests: Delayed is a display state, not a closure.
   // The Delayed filter still narrows to just the requests displayed as late.
   res.json(
@@ -266,7 +273,6 @@ router.get("/hrms/recruitment/unlinked", async (_req, res): Promise<void> => {
       ...recruitmentReferenceOrder(
         hrmsRecruitmentRequestsTable.rrfNo,
         hrmsRecruitmentRequestsTable.id,
-        hrmsRecruitmentRequestsTable.status,
       ),
     );
   res.json({ completedWithoutEmployee: requests });

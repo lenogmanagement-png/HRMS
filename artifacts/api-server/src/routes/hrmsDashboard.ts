@@ -578,7 +578,7 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
    */
   const openRequisitions = rowsOf(
     await db.execute(sql`
-      SELECT r.rrf_no, r.position, r.level, r.headcount, r.status,
+      SELECT r.rrf_no, r.position, r.work_location, r.level, r.headcount, r.status,
              r.requested_date, r.deadline, r.closed_date, r.requested_by,
              r.remark,
              COALESCE(d.name, 'Unassigned') AS department,
@@ -611,7 +611,7 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       LEFT JOIN employees e        ON e.id = r.filled_employee_id
       WHERE r.status <> 'completed' ${deptFilter("r")}
       ORDER BY ${sql.join(
-        recruitmentReferenceOrder(sql`r.rrf_no`, sql`r.id`, sql`r.status`),
+        recruitmentReferenceOrder(sql`r.rrf_no`, sql`r.id`),
         sql`, `,
       )}
     `),

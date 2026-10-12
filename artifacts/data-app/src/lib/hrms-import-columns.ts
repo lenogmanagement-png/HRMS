@@ -422,6 +422,7 @@ export const EXIT_IMPORT_COLUMNS: readonly ImportColumn[] = [
 
 export const RECRUITMENT_IMPORT_COLUMNS: readonly ImportColumn[] = [
   { key: "rrfNo", label: "RRF Number*", example: "HR-RRF-027", required: true },
+  { key: "workLocation", label: "Work Location", example: "W.P. Labuan" },
   {
     key: "position",
     label: "Position*",

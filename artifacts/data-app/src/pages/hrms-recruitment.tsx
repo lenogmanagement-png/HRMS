@@ -56,6 +56,7 @@ import {
   listEmployees,
   RECRUITMENT_STATUS_LABEL,
   RECRUITMENT_EMPLOYMENT_TYPES,
+  MALAYSIAN_STATES,
   type RecruitmentRequest,
   type RecruitmentStatus,
   type RecruitmentDisplayStatus,
@@ -93,6 +94,7 @@ const STATUS_STYLE: Record<RecruitmentDisplayStatus, string> = {
 const EMPTY = {
   rrfNo: "",
   position: "",
+  workLocation: "",
   companyId: "",
   departmentId: "",
   gradeId: "",
@@ -173,12 +175,14 @@ export default function HrmsRecruitmentPage() {
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ["hrms-rrf"] });
     qc.invalidateQueries({ queryKey: ["hrms-rrf-summary"] });
+    qc.invalidateQueries({ queryKey: ["hrms-dashboard"] });
   };
 
   function payload() {
     return {
       rrfNo: form.rrfNo,
       position: form.position,
+      workLocation: form.workLocation.trim() || null,
       companyId: form.companyId ? Number(form.companyId) : null,
       departmentId: form.departmentId ? Number(form.departmentId) : null,
       gradeId: form.gradeId ? Number(form.gradeId) : null,
@@ -230,6 +234,7 @@ export default function HrmsRecruitmentPage() {
     setForm({
       rrfNo: r.rrfNo,
       position: r.position,
+      workLocation: r.workLocation ?? "",
       companyId: r.companyId ? String(r.companyId) : "",
       departmentId: r.departmentId ? String(r.departmentId) : "",
       gradeId: r.gradeId ? String(r.gradeId) : "",
@@ -580,6 +585,25 @@ export default function HrmsRecruitmentPage() {
                 value={form.position}
                 onChange={(e) => setForm({ ...form, position: e.target.value })}
               />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="rrf-work-location" className="text-xs">Work Location</Label>
+              <Input
+                id="rrf-work-location"
+                className="h-9"
+                list="rrf-work-location-options"
+                placeholder="Select or enter a work location"
+                value={form.workLocation}
+                onChange={(e) => setForm({ ...form, workLocation: e.target.value })}
+              />
+              <datalist id="rrf-work-location-options">
+                {Array.from(new Set([
+                  ...MALAYSIAN_STATES,
+                  ...(requests ?? []).flatMap((r) => r.workLocation ? [r.workLocation] : []),
+                ])).sort().map((location) => (
+                  <option key={location} value={location} />
+                ))}
+              </datalist>
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs">Company</Label>

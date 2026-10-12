@@ -28,6 +28,8 @@ export const hrmsRecruitmentRequestsTable = pgTable(
     id: serial("id").primaryKey(),
     rrfNo: text("rrf_no").notNull(),
     position: text("position").notNull(),
+    /** Intended work location. Existing requests stay unassigned until edited. */
+    workLocation: text("work_location"),
     /**
      * Which legal entity the head is being raised for. The group hires through
      * more than one, and a request that does not say which one it belongs to
@@ -153,6 +155,7 @@ export const insertHrmsRecruitmentRequestSchema = createInsertSchema(
   {
     rrfNo: z.string().min(1, "RRF number is required"),
     position: z.string().min(1, "Position is required"),
+    workLocation: z.string().trim().transform((value) => value || null).nullish(),
     status: z.enum(RECRUITMENT_STATUSES),
     headcount: z.number().int().min(1).max(999),
   },
@@ -160,6 +163,7 @@ export const insertHrmsRecruitmentRequestSchema = createInsertSchema(
   .omit({ id: true, createdAt: true, updatedAt: true })
   .partial({
     companyId: true,
+    workLocation: true,
     departmentId: true,
     gradeId: true,
     level: true,

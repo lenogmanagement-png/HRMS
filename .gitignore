@@ -53,6 +53,8 @@ Thumbs.db
 # Never commit one; keep backups outside the repo.
 *.sql
 production_backup_*.sql
+# Schema-only migrations are source files, not database dumps.
+!lib/db/migrations/*.sql
 
 # Staff export for Lenog's user import — carries emails and password hashes.
 odos-users-export.json
