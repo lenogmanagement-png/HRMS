@@ -1472,7 +1472,7 @@ export default function HrmsDashboardPage() {
               className={COL_12}
               title="Successful Hires per Year"
               subtitle="Completed recruitment requests, counted in hires."
-              height={320}
+              height={CH_LG}
               table={
                 <DataTable
                   cols={["Year", "Hires", "Requisitions Completed"]}
@@ -1490,97 +1490,96 @@ export default function HrmsDashboardPage() {
                   requests are closed on the Recruitment page.
                 </EmptyPlot>
               ) : (
-                <div className="h-full rounded-lg border border-card-border bg-surface-raised/50 p-2 sm:p-3">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart
-                      data={completedByYear}
-                      accessibilityLayer
-                      margin={{ top: 32, right: 24, left: 8, bottom: 8 }}
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart
+                    data={completedByYear}
+                    accessibilityLayer
+                    margin={{ top: 28, right: 20, left: 4, bottom: 8 }}
+                  >
+                    <CartesianGrid {...gridStyle} vertical={false} />
+                    {/* Keep year labels readable on narrow screens while
+                        retaining every point in the plotted series. */}
+                    <XAxis
+                      dataKey="year"
+                      tick={{ ...axisTick, fontSize: 12 }}
+                      tickLine={false}
+                      axisLine={{ stroke: "hsl(var(--foreground) / 0.18)" }}
+                      tickMargin={10}
+                      interval="preserveStartEnd"
+                      minTickGap={24}
+                      padding={{ left: 12, right: 12 }}
+                      height={44}
+                      label={{
+                        value: "Year",
+                        position: "insideBottom",
+                        offset: -2,
+                        ...axisTick,
+                        fontSize: 12,
+                      }}
+                    />
+                    <YAxis
+                      tick={{ ...axisTick, fontSize: 12 }}
+                      allowDecimals={false}
+                      domain={[0, "auto"]}
+                      tickLine={false}
+                      axisLine={false}
+                      tickMargin={10}
+                      width={60}
+                      label={{
+                        value: "Hires",
+                        angle: -90,
+                        position: "insideLeft",
+                        ...axisTick,
+                        fontSize: 12,
+                      }}
+                    />
+                    <RTooltip
+                      contentStyle={{ ...tooltipStyle, fontSize: 12, padding: "10px 14px" }}
+                      labelStyle={{ fontWeight: 600, marginBottom: 4 }}
+                      labelFormatter={(year) => `Year ${year}`}
+                      cursor={{
+                        stroke: "hsl(var(--foreground) / 0.18)",
+                        strokeDasharray: gridStyle.strokeDasharray,
+                      }}
+                      formatter={(value: number) => [value, "Hires"]}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="hires"
+                      name="Hires"
+                      stroke={palette[0]}
+                      strokeWidth={2}
+                      strokeLinecap="round"
+                      dot={{
+                        r: 4,
+                        fill: palette[0],
+                        stroke: "hsl(var(--card))",
+                        strokeWidth: 2,
+                      }}
+                      activeDot={{
+                        r: 6,
+                        fill: palette[0],
+                        stroke: "hsl(var(--card))",
+                        strokeWidth: 2,
+                      }}
                     >
-                      <CartesianGrid
-                        vertical={false}
-                        stroke="hsl(var(--foreground) / 0.16)"
-                        strokeDasharray="4 4"
-                      />
-                      {/* Keep year labels readable on narrow screens while
-                          retaining every point in the plotted series. */}
-                      <XAxis
-                        dataKey="year"
-                        tick={{ ...axisTick, fontSize: 12 }}
-                        tickLine={false}
-                        axisLine={{ stroke: "hsl(var(--foreground) / 0.25)" }}
-                        tickMargin={10}
-                        interval="preserveStartEnd"
-                        minTickGap={24}
-                        padding={{ left: 16, right: 16 }}
-                        height={44}
-                        label={{
-                          value: "Year",
-                          position: "insideBottom",
-                          offset: -2,
-                          ...axisTick,
-                          fontSize: 12,
-                        }}
-                      />
-                      <YAxis
-                        tick={{ ...axisTick, fontSize: 12 }}
-                        allowDecimals={false}
-                        domain={[0, "auto"]}
-                        tickLine={false}
-                        axisLine={false}
-                        tickMargin={10}
-                        width={52}
-                        label={{
-                          value: "Hires",
-                          angle: -90,
-                          position: "insideLeft",
-                          ...axisTick,
-                          fontSize: 12,
-                        }}
-                      />
-                      <RTooltip
-                        contentStyle={{ ...tooltipStyle, fontSize: 12, padding: "10px 14px" }}
-                        labelStyle={{ fontWeight: 600, marginBottom: 4 }}
-                        labelFormatter={(year) => `Year ${year}`}
-                        cursor={{
-                          stroke: "hsl(var(--foreground) / 0.3)",
-                          strokeDasharray: "4 4",
-                        }}
-                        formatter={(value: number) => [value, "Hires"]}
-                      />
-                      <Line
-                        type="monotone"
-                        dataKey="hires"
-                        stroke={palette[0]}
-                        strokeWidth={2.5}
-                        strokeLinecap="round"
-                        dot={{
-                          r: 4.5,
-                          fill: "hsl(var(--card))",
-                          stroke: palette[0],
-                          strokeWidth: 2,
-                        }}
-                        activeDot={{
-                          r: 6,
-                          fill: palette[0],
-                          stroke: "hsl(var(--card))",
-                          strokeWidth: 2,
-                        }}
-                      >
+                      {/* Dense histories keep every point, with values in
+                          the tooltip and table instead of crowded labels. */}
+                      {completedByYear.length <= 12 && (
                         <LabelList
                           dataKey="hires"
                           position="top"
-                          offset={12}
+                          offset={10}
                           style={{
                             fontSize: 12,
                             fontWeight: 600,
                             fill: "hsl(var(--foreground))",
                           }}
                         />
-                      </Line>
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
+                      )}
+                    </Line>
+                  </LineChart>
+                </ResponsiveContainer>
               )}
             </ChartCard>
           </Row>

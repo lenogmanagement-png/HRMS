@@ -11,14 +11,19 @@ export function recruitmentReferenceOrder(
   reference: SQLWrapper,
   id: SQLWrapper,
 ) {
+  // Imported references can carry tabs, line breaks, non-breaking spaces or
+  // invisible copy/paste characters at their edges. PostgreSQL trim() only
+  // removes ordinary spaces, leaving an otherwise numbered reference unmatched.
+  // Normalize the sort key only; keep the stored reference and tie-breakers.
+  const sortReference = sql`btrim(${reference}, ${" \t\n\r\f\v\u00a0\u200b\ufeff"})`;
   return [
     sql`CASE
-      WHEN upper(trim(${reference})) ~ '^HR-RRF-RET(-|$)' THEN 0
-      WHEN upper(trim(${reference})) ~ '^HR-RRF(-|$)' THEN 1
+      WHEN upper(${sortReference}) ~ '^HR-RRF-RET(-|$)' THEN 0
+      WHEN upper(${sortReference}) ~ '^HR-RRF(-|$)' THEN 1
       ELSE 2
     END ASC`,
     sql`string_to_array(
-      substring(trim(${reference}) from '[0-9]+(?:-[0-9]+)*$'),
+      substring(${sortReference} from '[0-9]+(?:-[0-9]+)*$'),
       '-'
     )::numeric[] ASC NULLS LAST`,
     sql`${reference} ASC`,

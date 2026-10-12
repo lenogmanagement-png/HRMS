@@ -5,7 +5,7 @@ import {
   Plus,
   Pencil,
   Trash2,
-  Link2,
+  Info,
   Clock,
   Upload,
   AlarmClock,
@@ -93,7 +93,6 @@ const EMPTY = {
   deadline: "",
   status: "open" as RecruitmentStatus,
   closedDate: "",
-  filledEmployeeId: "",
   filledName: "",
   requestedBy: "",
   remark: "",
@@ -157,7 +156,7 @@ export default function HrmsRecruitmentPage() {
     queryKey: ["companies"],
     queryFn: () => listCompanies(),
   });
-  const { data: employees, error: employeesError } = useQuery({
+  const { data: employees } = useQuery({
     queryKey: ["hrms-employees"],
     queryFn: () => listEmployees(),
   });
@@ -182,8 +181,9 @@ export default function HrmsRecruitmentPage() {
       deadline: form.deadline || null,
       status: form.status,
       closedDate: form.closedDate || null,
-      filledEmployeeId: form.filledEmployeeId ? Number(form.filledEmployeeId) : null,
-      filledName: form.filledName.trim() || null,
+      // Existing employee links and their stored fallback names are maintained
+      // by the API. This form only edits typed names for unlinked requests.
+      ...(!editing?.filledByLinked && { filledName: form.filledName.trim() || null }),
       requestedBy: form.requestedBy || null,
       remark: form.remark || null,
     };
@@ -234,7 +234,6 @@ export default function HrmsRecruitmentPage() {
       deadline: r.deadline ?? "",
       status: r.status,
       closedDate: r.closedDate ?? "",
-      filledEmployeeId: r.filledEmployeeId ? String(r.filledEmployeeId) : "",
       filledName: r.filledName ?? "",
       requestedBy: r.requestedBy ?? "",
       remark: r.remark ?? "",
@@ -284,21 +283,6 @@ export default function HrmsRecruitmentPage() {
     return m;
   }, [summary]);
 
-  /**
-   * Completed requests naming a hire who is not an employee record yet — the
-   * link that stops a new joiner being typed twice, here and in the directory.
-   *
-   * Counted separately from requests with no answer at all: a typed name is
-   * progress, and lumping the two together makes the banner tell HR to do work
-   * they have already done.
-   */
-  const unlinked = useMemo(
-    () =>
-      (requests ?? []).filter(
-        (r) => r.status === "completed" && !r.filledEmployeeId && !!r.filledName,
-      ).length,
-    [requests],
-  );
   const unanswered = useMemo(
     () =>
       (requests ?? []).filter(
@@ -356,26 +340,17 @@ export default function HrmsRecruitmentPage() {
         />
       </div>
 
-      {(unlinked > 0 || unanswered > 0) && (
+      {unanswered > 0 && (
         <div className="flex items-start gap-2 rounded-lg border border-blue-300 bg-blue-50 dark:bg-blue-950/30 p-3 text-xs">
-          <Link2 className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+          <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
           <div className="space-y-0.5">
-            {unanswered > 0 && (
-              <p className="font-medium text-blue-900 dark:text-blue-200">
-                {unanswered} completed request{unanswered === 1 ? "" : "s"} do
-                not say who was hired
-              </p>
-            )}
-            {unlinked > 0 && (
-              <p className="font-medium text-blue-900 dark:text-blue-200">
-                {unlinked} completed request{unlinked === 1 ? "" : "s"} name a
-                hire who is not in the employee directory yet
-              </p>
-            )}
+            <p className="font-medium text-blue-900 dark:text-blue-200">
+              {unanswered} completed request{unanswered === 1 ? "" : "s"} do
+              not say who was hired
+            </p>
             <p className="text-blue-800/80 dark:text-blue-300/80">
-              Editing a completed request and picking who was hired connects it to
-              the employee directory — that link is what lets time-to-fill and
-              hiring-source reporting work without re-entering the person.
+              Edit the completed request and enter the hired person's name in
+              Filled By.
             </p>
           </div>
         </div>
@@ -508,11 +483,8 @@ export default function HrmsRecruitmentPage() {
                 </TableCell>
                 <TableCell className="text-xs text-center">
                   {r.filledByName ? (
-                    <span title={r.filledByLinked ? "Linked employee record" : "Typed name — not linked to a record yet"}>
+                    <span title={r.filledByLinked ? "Employee directory name" : "Recorded hire name"}>
                       {r.filledByName}
-                      {!r.filledByLinked && (
-                        <span className="text-muted-foreground"> *</span>
-                      )}
                     </span>
                   ) : (
                     "—"
@@ -770,66 +742,22 @@ export default function HrmsRecruitmentPage() {
                 Fills in automatically when set to Completed
               </p>
             </div>
-            {/* Two ways to answer "who filled this", because the honest
-                answer changes over time. At offer stage the hire is a name on
-                a letter; weeks later they are an employee record. Typing the
-                name works immediately and the link replaces it once the person
-                is onboarded. */}
             <div className="space-y-1.5 sm:col-span-2">
-              <Label className="text-xs">Filled By</Label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <Input
-                  className="h-9"
-                  placeholder="Name of the person hired"
-                  value={form.filledName}
-                  onChange={(e) => setForm({ ...form, filledName: e.target.value })}
-                />
-                <div className="flex gap-2">
-                  <Select
-                    value={form.filledEmployeeId}
-                    onValueChange={(v) => setForm({ ...form, filledEmployeeId: v })}
-                  >
-                    <SelectTrigger className="h-9">
-                      <SelectValue
-                        placeholder={
-                          (employees ?? []).length === 0
-                            ? "No employees to link yet"
-                            : "…or link an employee record"
-                        }
-                      />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(employees ?? []).map((e) => (
-                        <SelectItem key={e.id} value={String(e.id)}>
-                          {e.empCode} — {e.fullName}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {form.filledEmployeeId && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-9 shrink-0"
-                      onClick={() => setForm({ ...form, filledEmployeeId: "" })}
-                    >
-                      Unlink
-                    </Button>
-                  )}
-                </div>
-              </div>
-              {employeesError ? (
-                <p className="text-[10px] text-destructive">
-                  Could not load the employee list: {employeesError.message} —
-                  the name box still works and saves.
-                </p>
-              ) : (
-                <p className="text-[10px] text-muted-foreground">
-                  {form.filledEmployeeId
-                    ? "Linked to an employee record — their directory name is what the register and time-to-fill reporting will show."
-                    : "Type the name now; link the employee record once they are added to the directory, and the link takes over."}
-                </p>
-              )}
+              <Label htmlFor="rrf-filled-by" className="text-xs">Filled By</Label>
+              <Input
+                id="rrf-filled-by"
+                className="h-9"
+                placeholder="Name of the person hired"
+                value={editing?.filledByLinked ? editing.filledByName ?? "" : form.filledName}
+                readOnly={editing?.filledByLinked ?? false}
+                aria-describedby="rrf-filled-by-help"
+                onChange={(e) => setForm({ ...form, filledName: e.target.value })}
+              />
+              <p id="rrf-filled-by-help" className="text-[10px] text-muted-foreground">
+                {editing?.filledByLinked
+                  ? "This request already uses an employee directory record. Update the employee's name in the directory."
+                  : "Enter the name of the person hired, if applicable. An employee directory record is not required."}
+              </p>
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs">Requested By</Label>
@@ -866,7 +794,7 @@ export default function HrmsRecruitmentPage() {
       {mayImport && (
         <SpreadsheetImportDialog
           title="Import Recruitment Requests"
-          description="One row per RRF. Company and Department are matched by name. 'Filled By' is a plain name — it is stored as typed and linked to an employee record later, since the person hired is often not in the directory yet."
+          description="One row per RRF. Company and Department are matched by name. 'Filled By' records the hired person's name, even if they are not in the employee directory yet."
           fileName="HRMS_Recruitment_Request_Import_Template"
           columns={RECRUITMENT_IMPORT_COLUMNS}
           createRow={(v) => {
