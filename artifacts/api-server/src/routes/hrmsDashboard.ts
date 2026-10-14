@@ -195,7 +195,7 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
     `),
   );
   /**
-   * Education LEVEL — the qualification tier, a closed list of nine values.
+   * Education LEVEL — the qualification tier, including No Certificate.
    *
    * Ordered by the tier itself rather than by count, because the categories
    * are ordinal: SPM → Diploma → Degree → Master's is a scale, and sorting it
@@ -206,13 +206,18 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
   const byEducationLevel = rowsOf(
     await db.execute(sql`
       WITH levels(name, ord) AS (
-        VALUES ('SPM',1), ('STPM',2), ('Certificate',3), ('Diploma',4),
+        VALUES ('No Certificate',0), ('SPM',1), ('STPM',2), ('Certificate',3), ('Diploma',4),
                ('Advanced Diploma',5), ('Bachelor''s Degree',6),
                ('Professional Certification',7), ('Master''s Degree',8),
                ('Doctorate (PhD)',9)
       )
       SELECT COALESCE(l.name, 'Not recorded') AS name,
-             count(*)::int                    AS value
+             count(*)::int                    AS value,
+             json_agg(json_build_object(
+               'id', e.id,
+               'fullName', e.full_name,
+               'education', e.education
+             ) ORDER BY e.full_name, e.id)     AS employees
       FROM employees e
       LEFT JOIN levels l ON l.name = e.education_level
       WHERE e.exit_date IS NULL ${empFilter("e")}

@@ -195,6 +195,7 @@ export const FIXED_TERM_TYPES = ["ICS", "Intern"] as const;
  * category per spelling.
  */
 export const EDUCATION_LEVELS = [
+  "No Certificate",
   "SPM",
   "STPM",
   "Certificate",

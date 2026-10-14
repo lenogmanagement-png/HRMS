@@ -18,6 +18,21 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
+import {
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+} from "@/components/ui/table";
+import {
   BarChart,
   Bar,
   LineChart,
@@ -158,7 +173,11 @@ interface DashboardData {
     byGender: { name: string; value: number }[];
     byLocation: { name: string; value: number }[];
     byEducation: { name: string; value: number }[];
-    byEducationLevel?: { name: string; value: number }[];
+    byEducationLevel?: {
+      name: string;
+      value: number;
+      employees?: { id: number; fullName: string; education: string | null }[];
+    }[];
     byGrade: { name: string; value: number }[];
     byAgeBand: { band: string; employment_type: string; value: number }[];
     gradeByDepartment: { department: string; level: string; value: number }[];
@@ -492,6 +511,7 @@ export default function HrmsDashboardPage() {
   const [departmentId, setDepartmentId] = useState("all");
   const [employmentType, setEmploymentType] = useState("all");
   const [gradeId, setGradeId] = useState("all");
+  const [selectedEducationLevel, setSelectedEducationLevel] = useState<string | null>(null);
   /** Month or year buckets for the per-department headcount chart. */
   const [headcountGrain, setHeadcountGrain] = useState<"month" | "year">(
     "month",
@@ -514,7 +534,7 @@ export default function HrmsDashboardPage() {
     queryFn: listGrades,
   });
 
-  const { data, isLoading, isFetching } = useQuery<DashboardData>({
+  const { data, isLoading, isFetching, refetch } = useQuery<DashboardData>({
     queryKey: ["hrms-dashboard", departmentId, employmentType, gradeId],
     queryFn: async () => {
       const qs = new URLSearchParams();
@@ -531,6 +551,15 @@ export default function HrmsDashboardPage() {
     // otherwise every filter tap blanks the whole page back to "Loading…".
     placeholderData: keepPreviousData,
   });
+
+  function openEducationLevel(name: string) {
+    if (isFetching) return;
+    setSelectedEducationLevel(name);
+    const level = data?.demographics.byEducationLevel?.find((row) => row.name === name);
+    // A tab left open across an API restart can still have counts-only data.
+    // Fetch the current response instead of treating missing details as no matches.
+    if (level && level.employees?.length !== level.value) void refetch();
+  }
 
   // Hires and exits share a year axis; merged so the two series line up.
   // FTE and ICS only — interns are excluded from every chart on this page, so
@@ -740,6 +769,11 @@ export default function HrmsDashboardPage() {
   const ts = data.training.summary;
   const trainingHours = Number(ts?.total_hours ?? 0);
   const sat = data.satisfaction.latest;
+  const selectedEducationData = (data.demographics.byEducationLevel ?? [])
+    .find((level) => level.name === selectedEducationLevel);
+  const educationEmployees = selectedEducationData?.employees ?? [];
+  const educationDetailsUnavailable = selectedEducationData != null &&
+    educationEmployees.length !== selectedEducationData.value;
 
   return (
     <DashboardShell
@@ -1065,7 +1099,29 @@ export default function HrmsDashboardPage() {
                     width={74}
                   />
                   <RTooltip contentStyle={tooltipStyle} cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }} />
-                  <Bar dataKey="value" fill={palette[2]} radius={[0, 4, 4, 0]}>
+                  <Bar
+                    dataKey="value"
+                    fill={palette[2]}
+                    radius={[0, 4, 4, 0]}
+                    onClick={(entry) => {
+                      openEducationLevel(entry.name);
+                    }}
+                  >
+                    {(data.demographics.byEducationLevel ?? []).map((level) => (
+                      <Cell
+                        key={level.name}
+                        cursor="pointer"
+                        role="button"
+                        tabIndex={isFetching ? -1 : 0}
+                        aria-label={`Show employees with education level ${level.name}`}
+                        onKeyDown={(event) => {
+                          if (!isFetching && (event.key === "Enter" || event.key === " ")) {
+                            event.preventDefault();
+                            openEducationLevel(level.name);
+                          }
+                        }}
+                      />
+                    ))}
                     <LabelList
                       dataKey="value"
                       position="right"
@@ -2144,6 +2200,54 @@ export default function HrmsDashboardPage() {
           </Row>
         </TabsContent>
       </Tabs>
+      <Dialog
+        open={selectedEducationLevel != null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedEducationLevel(null);
+        }}
+      >
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{selectedEducationLevel} — Employees</DialogTitle>
+            <DialogDescription>
+              Active employees matching the dashboard filters. Interns are excluded.
+            </DialogDescription>
+          </DialogHeader>
+          {isFetching ? (
+            <p className="text-sm text-muted-foreground">Loading employee details…</p>
+          ) : educationDetailsUnavailable ? (
+            <p role="alert" className="text-sm text-destructive">
+              Employee details could not be loaded for this chart. Refresh the dashboard to try again.
+            </p>
+          ) : (
+            <div className="max-h-[60vh] overflow-y-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Employee Name</TableHead>
+                    <TableHead>Field of Study</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {educationEmployees.map((employee) => (
+                    <TableRow key={employee.id}>
+                      <TableCell>{employee.fullName}</TableCell>
+                      <TableCell>{employee.education?.trim() || "—"}</TableCell>
+                    </TableRow>
+                  ))}
+                  {educationEmployees.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={2} className="text-center text-muted-foreground">
+                        No employees match this education level and the current filters.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </DashboardShell>
   );
 }

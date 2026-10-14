@@ -285,6 +285,7 @@ export default function HrmsEmployeesPage() {
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["hrms-employees"] });
     queryClient.invalidateQueries({ queryKey: ["hrms-missing-nric"] });
+    queryClient.invalidateQueries({ queryKey: ["hrms-dashboard"] });
   };
 
   const createMutation = useMutation({
@@ -465,11 +466,15 @@ export default function HrmsEmployeesPage() {
   const kpis = useMemo(() => {
     const rows = employees ?? [];
     const byType = (t: string) => rows.filter((r) => r.employmentType === t).length;
+    const fte = byType("FTE");
+    const ics = byType("ICS");
     const ages = rows.map((r) => r.age).filter((a): a is number => a != null);
     return {
-      total: rows.length,
-      fte: byType("FTE"),
-      ics: byType("ICS"),
+      // listEmployees returns active employees from the same employees table
+      // as the dashboard: total headcount is FTE + ICS, excluding interns.
+      total: fte + ics,
+      fte,
+      ics,
       intern: byType("Intern"),
       avgAge: ages.length
         ? (ages.reduce((s, a) => s + a, 0) / ages.length).toFixed(1)

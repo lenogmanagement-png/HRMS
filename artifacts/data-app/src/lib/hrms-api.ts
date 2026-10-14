@@ -15,6 +15,7 @@ export type Gender = "Male" | "Female";
  * the server rejects a value that is not on its own list.
  */
 export const EDUCATION_LEVELS = [
+  "No Certificate",
   "SPM",
   "STPM",
   "Certificate",
