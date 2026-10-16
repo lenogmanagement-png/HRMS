@@ -59,6 +59,9 @@ export default defineConfig({
     emptyOutDir: true,
   },
   server: {
+    proxy: {
+      "/api": "http://127.0.0.1:8080",
+    },
     port,
     strictPort: true,
     host: "0.0.0.0",

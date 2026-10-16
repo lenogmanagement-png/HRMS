@@ -506,6 +506,7 @@ export default function HrmsRecruitmentPage() {
                   <div className="flex gap-1 justify-end">
                     <button
                       onClick={() => openEdit(r)}
+                      disabled={!canWrite}
                       className="text-muted-foreground hover:text-primary transition-colors"
                       title="Edit"
                     >
@@ -560,7 +561,8 @@ export default function HrmsRecruitmentPage() {
                 id="rrf-work-location"
                 className="h-9"
                 list="rrf-work-location-options"
-                placeholder="Select or enter a work location"
+                placeholder="Enter any work location"
+                disabled={!canWrite}
                 value={form.workLocation}
                 onChange={(e) => setForm({ ...form, workLocation: e.target.value })}
               />
@@ -572,6 +574,7 @@ export default function HrmsRecruitmentPage() {
                   <option key={location} value={location} />
                 ))}
               </datalist>
+              <p className="text-[10px] text-muted-foreground">Enter any work location. Leave blank if not specified.</p>
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs">Company</Label>
@@ -784,7 +787,7 @@ export default function HrmsRecruitmentPage() {
             </Button>
             <Button
               size="sm"
-              disabled={!form.rrfNo || !form.position || saveMutation.isPending}
+              disabled={!canWrite || !form.rrfNo || !form.position || saveMutation.isPending}
               onClick={() => saveMutation.mutate()}
             >
               {editing ? "Save Changes" : "Create"}

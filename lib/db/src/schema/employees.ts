@@ -82,11 +82,18 @@ export const employeesTable = pgTable("employees", {
   // FTE | ICS | Intern — drives the payroll split and age-distribution charts.
   employmentType: text("employment_type").notNull().default("FTE"),
   location: text("location"), // Labuan, Sabah, Selangor, ...
+  // Work base is independent of the employee's registered state (`location`).
+  workBased: text("work_based"),
 
   // Full date, not just the year the prototype stored — headcount-growth and
   // onboarding-by-year charts both derive from this, and monthly new-hire
   // trends are impossible with a year alone.
   joinDate: date("join_date"),
+  // Explicit HR classification. Null means unknown; never infer from FTE/ICS.
+  probationMonths: integer("probation_months"),
+  // A recorded deadline wins over the calculated join date + 3 months.
+  edpDueDate: date("edp_due_date"),
+  edpCompletedDate: date("edp_completed_date"),
   /**
    * When the current engagement is contracted to END — not when the person
    * left. ICS staff and interns are engaged for a fixed term, so the term has
@@ -250,11 +257,14 @@ const baseEmployeeSchema = createInsertSchema(employeesTable, {
   empCode: z.string().min(1, "Employee code is required"),
   fullName: z.string().min(1, "Full name is required"),
   employmentType: z.enum(EMPLOYMENT_TYPES),
+  workBased: z.string().trim().nullish().transform((value) => value === undefined ? undefined : value || null),
   gender: z.enum(GENDERS).nullish(),
   educationLevel: z.enum(EDUCATION_LEVELS).nullish().or(z.literal("")),
   email: z.email("Invalid email address").nullish().or(z.literal("")),
 })
-  .omit({ id: true, createdAt: true, updatedAt: true })
+  // EDP writes have their own HR-authorized endpoint. Ordinary employee edits
+  // and imports must neither overwrite these values nor bypass that gate.
+  .omit({ id: true, createdAt: true, updatedAt: true, probationMonths: true, edpDueDate: true, edpCompletedDate: true })
   .partial({
     nric: true,
     dateOfBirth: true,
@@ -266,6 +276,7 @@ const baseEmployeeSchema = createInsertSchema(employeesTable, {
     gradeId: true,
     position: true,
     location: true,
+    workBased: true,
     joinDate: true,
     contractEndDate: true,
     exitDate: true,

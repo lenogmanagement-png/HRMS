@@ -112,7 +112,16 @@ export interface Employee {
   position: string | null;
   employmentType: EmploymentType;
   location: string | null;
+  workBased: string | null;
   joinDate: string | null;
+  probationMonths: number | null;
+  edpDueDate: string | null;
+  edpCompletedDate: string | null;
+  edpApplicable: boolean;
+  edpDeadline: string | null;
+  edpDaysRemaining: number | null;
+  edpStatus: "Pending" | "Due Soon" | "Overdue" | "Completed" | null;
+  edpReminder: boolean;
   /** Scheduled end of the contracted term — not the date they left. */
   contractEndDate: string | null;
   exitDate: string | null;
@@ -149,6 +158,14 @@ export type EmployeeInput = Partial<
     | "active"
     | "countsAsAttrition"
     | "contractDaysRemaining"
+    | "probationMonths"
+    | "edpDueDate"
+    | "edpCompletedDate"
+    | "edpApplicable"
+    | "edpDeadline"
+    | "edpDaysRemaining"
+    | "edpStatus"
+    | "edpReminder"
     | "createdAt"
     | "updatedAt"
     | "departmentName"
@@ -257,6 +274,22 @@ export function updateEmployee(
   return request<Employee>(`/api/hrms/employees/${id}`, {
     method: "PATCH",
     body: JSON.stringify(input),
+  });
+}
+
+export function updateEmployeeEdp(id: number, input: {
+  probationMonths?: number | null;
+  edpDueDate?: string | null;
+  edpCompletedDate?: string | null;
+}): Promise<Employee> {
+  return request<Employee>(`/api/hrms/employees/${id}/edp`, {
+    method: "PATCH", body: JSON.stringify(input),
+  });
+}
+
+export function updateEmployeeWorkBased(id: number, workBased: string | null): Promise<Employee> {
+  return request<Employee>(`/api/hrms/employees/${id}/work-based`, {
+    method: "PATCH", body: JSON.stringify({ workBased }),
   });
 }
 

@@ -777,6 +777,7 @@ export function ChartCard({
   className,
   actions,
   aside,
+  footer,
 }: {
   title: string;
   /** One quiet line under the title — scope, caveat, what is being counted. */
@@ -798,6 +799,8 @@ export function ChartCard({
   /** @deprecated Use `subtitle` or `actions`; this sat between the header and
    *  the plot and made otherwise-identical cards different heights. */
   aside?: ReactNode;
+  /** Visible chart details below the fixed-height plot; Table view supplies its own details. */
+  footer?: ReactNode;
 }) {
   const [showTable, setShowTable] = useState(false);
   const fill = height === "fill";
@@ -854,6 +857,7 @@ export function ChartCard({
           <div className="flex-1 min-h-0">{children}</div>
         )}
       </div>
+      {!showTable && footer}
     </div>
   );
 }

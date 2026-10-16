@@ -1,5 +1,6 @@
 import { Router, type IRouter } from "express";
 import { and, eq, asc, desc, isNull, sql } from "drizzle-orm";
+import { z } from "zod/v4";
 import {
   db,
   employeesTable,
@@ -17,6 +18,9 @@ import {
   isAttritionExit,
   ageFrom,
   daysUntil,
+  edpDetails,
+  isCalendarDate,
+  type EdpEmployee,
 } from "@workspace/db";
 import {
   requireModule,
@@ -63,7 +67,11 @@ const employeeSelect = {
   position: employeesTable.position,
   employmentType: employeesTable.employmentType,
   location: employeesTable.location,
+  workBased: employeesTable.workBased,
   joinDate: employeesTable.joinDate,
+  probationMonths: employeesTable.probationMonths,
+  edpDueDate: employeesTable.edpDueDate,
+  edpCompletedDate: employeesTable.edpCompletedDate,
   contractEndDate: employeesTable.contractEndDate,
   exitDate: employeesTable.exitDate,
   exitReason: employeesTable.exitReason,
@@ -75,7 +83,7 @@ const employeeSelect = {
   updatedAt: employeesTable.updatedAt,
 };
 
-type EmployeeRow = Record<string, unknown> & {
+type EmployeeRow = Record<string, unknown> & EdpEmployee & {
   dateOfBirth: string | null;
   contractEndDate: string | null;
   exitDate: string | null;
@@ -86,6 +94,7 @@ type EmployeeRow = Record<string, unknown> & {
 function shape(row: EmployeeRow) {
   return {
     ...row,
+    ...edpDetails(row),
     age: ageFrom(row.dateOfBirth),
     // An employee is active until they have an exit date. Rows are never
     // deleted, so historical headcount stays correct.
@@ -600,6 +609,68 @@ function historyQuery() {
 }
 
 // ─── Employees ─────────────────────────────────────────────────────────
+
+const workBasedUpdate = z.object({
+  workBased: z.string().trim().nullable().transform((value) => value || null),
+}).strict();
+
+// Use the existing HRMS employee-write permission, including its view-only gate.
+// This narrow update leaves all other employee fields and employment history intact.
+router.patch("/hrms/employees/:id/work-based", async (req, res): Promise<void> => {
+  const id = Number(req.params.id);
+  const parsed = workBasedUpdate.safeParse(req.body);
+  if (!Number.isInteger(id) || id <= 0 || !parsed.success) {
+    res.status(400).json({ error: "Provide a valid employee and a work location as text or null." });
+    return;
+  }
+  const [updated] = await db.update(employeesTable)
+    .set({ workBased: parsed.data.workBased, updatedAt: new Date() })
+    .where(eq(employeesTable.id, id)).returning({ id: employeesTable.id });
+  if (!updated) { res.status(404).json({ error: "Employee not found" }); return; }
+  const [row] = await baseQuery().where(eq(employeesTable.id, id));
+  res.json(shape(row as EmployeeRow));
+});
+
+const edpDate = z.string().refine(isCalendarDate, "Enter a valid calendar date (YYYY-MM-DD)").nullable();
+const edpUpdateSchema = z.object({
+  probationMonths: z.number().int().min(0).max(120).nullable().optional(),
+  edpDueDate: edpDate.optional(),
+  edpCompletedDate: edpDate.optional(),
+}).strict();
+
+router.patch("/hrms/employees/:id/edp", requireHrSuperAdmin, async (req, res): Promise<void> => {
+  const id = Number(req.params.id);
+  const parsed = edpUpdateSchema.safeParse(req.body);
+  if (!Number.isInteger(id) || id <= 0 || !parsed.success || !Object.keys(parsed.data).length) {
+    res.status(400).json({ error: "Provide a valid employee and EDP fields." });
+    return;
+  }
+  // Lock the employee so concurrent HR updates cannot complete an assessment
+  // against a probation classification that has just changed.
+  const result = await db.transaction(async (tx) => {
+    const [existing] = await tx.select().from(employeesTable)
+      .where(eq(employeesTable.id, id)).for("update");
+    if (!existing) return { status: 404, error: "Employee not found" };
+    const merged = { ...existing, ...parsed.data };
+    if (parsed.data.edpCompletedDate) {
+      if (!edpDetails(merged).edpApplicable) {
+        return { status: 400, error: "EDP completion applies only to confirmed 3-month probation employees, excluding interns." };
+      }
+      if (parsed.data.edpCompletedDate > TODAY() || (merged.joinDate && parsed.data.edpCompletedDate < merged.joinDate)) {
+        return { status: 400, error: "Completion date must be between the join date and today." };
+      }
+    }
+    if (merged.edpDueDate && merged.joinDate && merged.edpDueDate < merged.joinDate) {
+      return { status: 400, error: "EDP due date cannot be before the join date." };
+    }
+    await tx.update(employeesTable).set({ ...parsed.data, updatedAt: new Date() })
+      .where(eq(employeesTable.id, id));
+    return null;
+  });
+  if (result) { res.status(result.status).json({ error: result.error }); return; }
+  const [row] = await baseQuery().where(eq(employeesTable.id, id));
+  res.json(shape(row as EmployeeRow));
+});
 
 router.get("/hrms/employees", async (req, res): Promise<void> => {
   const rows = await baseQuery().orderBy(asc(employeesTable.empCode));

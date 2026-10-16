@@ -50,6 +50,8 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/components/auth-provider";
 import { useCanWrite } from "@/components/module-scope";
 import { SpreadsheetImportDialog } from "@/components/spreadsheet-import-dialog";
+import { EdpDueCell, EdpReminder, EdpAssessmentDialog } from "@/components/employee-edp";
+import { EmployeeWorkBased } from "@/components/employee-work-based";
 import {
   canImportHrms,
   makeLookup,
@@ -104,6 +106,7 @@ const formSchema = z
     position: z.string().optional().nullable(),
     employmentType: z.enum(EMPLOYMENT_TYPES),
     location: z.string().optional().nullable(),
+    workBased: z.string().optional().nullable(),
     joinDate: z.string().optional().nullable(),
     contractEndDate: z.string().optional().nullable(),
     email: z.string().optional().nullable(),
@@ -148,6 +151,7 @@ const EMPTY: FormValues = {
   position: "",
   employmentType: "FTE",
   location: "",
+  workBased: "",
   joinDate: "",
   contractEndDate: "",
   email: "",
@@ -222,6 +226,7 @@ export default function HrmsEmployeesPage() {
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Employee | null>(null);
+  const [edpEmployeeId, setEdpEmployeeId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const [deptFilter, setDeptFilter] = useState("__all__");
   const [typeFilter, setTypeFilter] = useState("__all__");
@@ -249,6 +254,9 @@ export default function HrmsEmployeesPage() {
   const { data: employees, isLoading } = useQuery({
     queryKey: ["hrms-employees"],
     queryFn: () => listEmployees(),
+    // Recompute date-based reminders while the directory stays open.
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
   });
   // `error` is read, not discarded: a dropdown built from a failed request
   // renders exactly like one built from an empty table, and "no options" is a
@@ -375,6 +383,7 @@ export default function HrmsEmployeesPage() {
       // Records written before the state list was completed carry the short
       // form; map them so the dropdown opens on the right option.
       location: canonicalState(e.location),
+      workBased: e.workBased ?? "",
       joinDate: e.joinDate ?? "",
       contractEndDate: e.contractEndDate ?? "",
       email: e.email ?? "",
@@ -433,6 +442,7 @@ export default function HrmsEmployeesPage() {
   function onSubmit(v: FormValues) {
     const payload: Record<string, unknown> = {
       ...clean(v),
+      workBased: v.workBased?.trim() || null,
       departmentId: v.departmentId ? Number(v.departmentId) : null,
       subDepartmentId: v.subDepartmentId ? Number(v.subDepartmentId) : null,
       gradeId: v.gradeId ? Number(v.gradeId) : null,
@@ -641,6 +651,8 @@ export default function HrmsEmployeesPage() {
         </div>
       )}
 
+      <EdpReminder employees={employees ?? []} onSelect={setEdpEmployeeId} />
+
       {/* Cross-module linking depends on NRIC — surface the gap rather than
           letting it silently block the backfill later. */}
       {missingNric && missingNric.length > 0 && (
@@ -714,23 +726,25 @@ export default function HrmsEmployeesPage() {
               <TableHead className="text-xs">Type</TableHead>
               <TableHead className="text-xs">Education</TableHead>
               <TableHead className="text-xs">State</TableHead>
+              <TableHead className="text-xs">Work Location</TableHead>
               <TableHead className="text-xs text-right">Age</TableHead>
               <TableHead className="text-xs">Joined</TableHead>
               <TableHead className="text-xs">Contract End</TableHead>
+              <TableHead className="text-xs">EDP Due Date</TableHead>
               <TableHead className="text-xs w-24"></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading && (
               <TableRow>
-                <TableCell colSpan={13} className="text-center text-xs py-8 text-muted-foreground">
+                <TableCell colSpan={15} className="text-center text-xs py-8 text-muted-foreground">
                   Loading…
                 </TableCell>
               </TableRow>
             )}
             {!isLoading && filtered.length === 0 && (
               <TableRow>
-                <TableCell colSpan={13} className="text-center text-xs py-8 text-muted-foreground">
+                <TableCell colSpan={15} className="text-center text-xs py-8 text-muted-foreground">
                   No employees match these filters.
                 </TableCell>
               </TableRow>
@@ -754,12 +768,18 @@ export default function HrmsEmployeesPage() {
                 <TableCell className="text-xs">
                   {canonicalState(e.location) || "—"}
                 </TableCell>
+                <TableCell className="text-xs">
+                  <EmployeeWorkBased employee={e} canWrite={canWrite} />
+                </TableCell>
                 <TableCell className="text-xs text-right tabular-nums">
                   {e.age ?? "—"}
                 </TableCell>
                 <TableCell className="text-xs">{e.joinDate ?? "—"}</TableCell>
                 <TableCell className="text-xs whitespace-nowrap">
                   <ContractCell e={e} />
+                </TableCell>
+                <TableCell className="text-xs">
+                  <EdpDueCell employee={e} onClick={() => setEdpEmployeeId(e.id)} />
                 </TableCell>
                 <TableCell>
                   <div className="flex gap-1 justify-end">
@@ -827,6 +847,12 @@ export default function HrmsEmployeesPage() {
           </TableBody>
         </Table>
       </div>
+
+      {edpEmployeeId != null && employees?.find((e) => e.id === edpEmployeeId) && (
+        <EdpAssessmentDialog key={edpEmployeeId}
+          employee={employees.find((e) => e.id === edpEmployeeId)!}
+          canManage={canWrite && mayDelete} onClose={() => setEdpEmployeeId(null)} />
+      )}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
@@ -1051,6 +1077,9 @@ export default function HrmsEmployeesPage() {
                     ))}
                   </SelectContent>
                 </Select>
+              </Field>
+              <Field label="Work Location" hint="Current work location, separate from the registered state">
+                <Input aria-label="Work Location" {...register("workBased")} disabled={!canWrite} className="h-9" placeholder="Enter any work location" />
               </Field>
               <Field
                 label={fixedTerm ? "Join Date / Contract Start" : "Join Date"}

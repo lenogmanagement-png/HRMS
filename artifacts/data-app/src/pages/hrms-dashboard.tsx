@@ -78,6 +78,7 @@ import {
   ReportTab,
 } from "@/components/report-ui";
 import { DashboardPdfButton } from "@/components/dashboard-pdf-button";
+import { workLocationBreakdown } from "@/lib/work-location-breakdown";
 
 /**
  * Ringgit formatting. Still needed by the Training tab, which reports course
@@ -181,7 +182,12 @@ interface DashboardData {
     }[];
     byGrade: { name: string; value: number }[];
     byAgeBand: { band: string; employment_type: string; value: number }[];
-    gradeByDepartment: { department: string; level: string; value: number }[];
+    gradeByDepartment: {
+      department: string;
+      level: string;
+      value: number;
+      grades?: { code: string | null; value: number }[];
+    }[];
   };
   headcount: {
     headcountByYear: { year: number; value: number }[];
@@ -211,6 +217,7 @@ interface DashboardData {
     }[];
   };
   hiring: {
+    byWorkBase?: { name: string; value: number }[];
     byStatus: { name: string; value: number }[];
     byDepartment: { name: string; value: number }[];
     /**
@@ -546,9 +553,11 @@ export default function HrmsDashboardPage() {
   // True only while the PDF export needs every tab in the DOM at once —
   // see DashboardPdfButton and `.dashboard-print-prep` in index.css.
   const [pdfPreparing, setPdfPreparing] = useState(false);
+  const [activeTab, setActiveTab] = useState("summary");
   const [departmentId, setDepartmentId] = useState("all");
   const [employmentType, setEmploymentType] = useState("all");
   const [gradeId, setGradeId] = useState("all");
+  const [selectedGradeDepartment, setSelectedGradeDepartment] = useState<string | null>(null);
   const [selectedEducationLevel, setSelectedEducationLevel] = useState<string | null>(null);
   /** Month or year buckets for the per-department headcount chart. */
   const [headcountGrain, setHeadcountGrain] = useState<"month" | "year">(
@@ -588,7 +597,16 @@ export default function HrmsDashboardPage() {
     // Keep the previous result on screen while a filter change is in flight —
     // otherwise every filter tap blanks the whole page back to "Loading…".
     placeholderData: keepPreviousData,
+    // Employee saves already invalidate this query. Also pick up changes made
+    // in another session while the location chart is open.
+    refetchInterval: activeTab === "hiring" ? 60_000 : false,
+    refetchOnWindowFocus: true,
   });
+
+  const workLocationRows = useMemo(() => workLocationBreakdown(
+    data?.hiring.byWorkBase ?? [],
+    data?.hiring.openRequisitions ?? [],
+  ), [data]);
 
   function openEducationLevel(name: string) {
     if (isFetching) return;
@@ -769,7 +787,7 @@ export default function HrmsDashboardPage() {
     return { rows, depts };
   }, [data]);
 
-  // Grade mix per department, stacked by grade level (3 series, not 11 codes).
+  // Keep the category stacks; the tooltip and table share employee-linked detail.
   const gradeByDept = useMemo(() => {
     if (!data) return { rows: [], levels: [] as string[] };
     const src = data.demographics.gradeByDepartment;
@@ -784,6 +802,53 @@ export default function HrmsDashboardPage() {
     });
     return { rows, levels };
   }, [data]);
+
+  const gradeBreakdown = data?.demographics.gradeByDepartment ?? [];
+  const highlightedGradeDepartment = gradeBreakdown.some(
+    (row) => row.department === selectedGradeDepartment,
+  ) ? selectedGradeDepartment : null;
+  const gradeDetailRows = gradeBreakdown.flatMap((row) =>
+    // Older API responses must never be presented as a known grade assignment.
+    row.grades?.length
+      ? row.grades.map((grade) => ({
+          department: row.department, level: row.level,
+          code: grade.code ?? "Unassigned grade", value: grade.value,
+        }))
+      : [{ department: row.department, level: row.level, code: "Grade details unavailable", value: row.value }],
+  );
+  const renderGradeBreakdown = () => (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs border-collapse" aria-label="Department grade breakdown">
+        <thead>
+          <tr className="border-b border-card-border text-muted-foreground">
+            <th scope="col" className="p-2 text-left">Department</th>
+            <th scope="col" className="p-2 text-left">Position category</th>
+            <th scope="col" className="p-2 text-left">Grade</th>
+            <th scope="col" className="p-2 text-right">Employees</th>
+          </tr>
+        </thead>
+        <tbody>
+          {gradeDetailRows.map((row) => (
+            <tr key={JSON.stringify([row.department, row.level, row.code])}
+              data-highlighted={row.department === highlightedGradeDepartment}
+              className={`border-b border-card-border last:border-0 ${row.department === highlightedGradeDepartment ? "bg-primary/10 font-medium" : ""}`}>
+              <td className="p-2">
+                <button type="button" className="text-left underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 rounded-sm"
+                  aria-pressed={row.department === highlightedGradeDepartment}
+                  onClick={() => setSelectedGradeDepartment((current) => current === row.department ? null : row.department)}>
+                  {row.department}
+                </button>
+              </td>
+              <td className="p-2">{row.level}</td>
+              <td className="p-2">{row.code}</td>
+              <td className="p-2 text-right tabular-nums">{row.value}</td>
+            </tr>
+          ))}
+          {!gradeDetailRows.length && <tr><td colSpan={4} className="p-4 text-center text-muted-foreground">No employees match the current filters.</td></tr>}
+        </tbody>
+      </table>
+    </div>
+  );
 
 
   const trainingBudgetTotals = useMemo(() => {
@@ -899,7 +964,7 @@ export default function HrmsDashboardPage() {
         </p>
       )}
 
-      <Tabs defaultValue="summary" className="space-y-0">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-0">
         <ReportTabsList>
           <ReportTab value="summary" icon={<LayoutDashboard className="w-3.5 h-3.5" />}>
             Main Summary
@@ -1410,7 +1475,7 @@ export default function HrmsDashboardPage() {
 
           <Row className="mt-3">
             <ChartCard
-              className={COL_6}
+              className={`${COL_6} self-start`}
               title="Employee Locality by State"
               height={CH_LG}
               table={
@@ -1427,14 +1492,18 @@ export default function HrmsDashboardPage() {
               className={COL_6}
               title="Grade Level by Department"
               height={CH_LG}
-              table={
-                <DataTable
-                  cols={["Department", ...gradeByDept.levels]}
-                  rows={gradeByDept.rows.map((r) => [
-                    r.department as string,
-                    ...gradeByDept.levels.map((l) => r[l] as number),
-                  ])}
-                />
+              table={renderGradeBreakdown()}
+              footer={
+                <section className="mt-4 border-t border-card-border pt-3" aria-label="Grade details by department">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <h3 className="text-xs font-semibold">Grade breakdown by department</h3>
+                    {highlightedGradeDepartment && <button type="button" className="text-xs underline" onClick={() => setSelectedGradeDepartment(null)}>Clear highlight</button>}
+                  </div>
+                  <p className="text-xs text-muted-foreground mb-2" aria-live="polite">
+                    {highlightedGradeDepartment ? `Highlighted: ${highlightedGradeDepartment}.` : "Click a department’s bar or name to highlight its grades."}
+                  </p>
+                  {renderGradeBreakdown()}
+                </section>
               }
             >
               <ResponsiveContainer>
@@ -1442,7 +1511,27 @@ export default function HrmsDashboardPage() {
                   <CartesianGrid {...gridStyle} vertical={false} />
                   <XAxis dataKey="department" tick={axisTick} interval={0} angle={-18} textAnchor="end" height={52} />
                   <YAxis tick={axisTick} allowDecimals={false} />
-                  <RTooltip contentStyle={tooltipStyle} cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }} />
+                  <RTooltip
+                    contentStyle={tooltipStyle}
+                    cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }}
+                    formatter={(value: number, level: string, item) => {
+                      const detail = data.demographics.gradeByDepartment.find(
+                        (d) => d.department === item.payload.department && d.level === level,
+                      );
+                      const codes = detail?.grades?.map((g) => g.code ?? "Unassigned grade");
+                      return [
+                        <span className="inline-flex flex-col align-top">
+                          <span>{value} employees</span>
+                          {detail?.grades?.map((g) => (
+                            <span key={g.code ?? "unassigned"}>
+                              {g.code ?? "Unassigned grade"}: {g.value}
+                            </span>
+                          ))}
+                        </span>,
+                        codes?.length ? `${level} (${codes.join(", ")})` : level,
+                      ];
+                    }}
+                  />
                   <Legend formatter={legendCaps} wrapperStyle={{ fontSize: 10, paddingTop: 2 }} iconSize={8} iconType="circle" />
                   {gradeByDept.levels.map((l, i) => (
                     <Bar
@@ -1450,6 +1539,8 @@ export default function HrmsDashboardPage() {
                       dataKey={l}
                       stackId="grade"
                       fill={palette[i % palette.length]}
+                      cursor="pointer"
+                      onClick={(entry) => setSelectedGradeDepartment((current) => current === entry.department ? null : entry.department)}
                     />
                   ))}
                 </BarChart>
@@ -1554,6 +1645,61 @@ export default function HrmsDashboardPage() {
               }
             >
               <CategoryBar data={data.hiring.byDepartment} color={palette[2]} />
+            </ChartCard>
+          </Row>
+
+          <Row>
+            <ChartCard
+              className={`${COL_12} min-w-0`}
+              title="Employees by Current Work Location"
+              subtitle="Active FTE/ICS employees plus Open requisition heads. Open positions follow the department filter only."
+              height={CH_LG}
+              table={
+                <DataTable
+                  cols={["Work Location", "Current Employees", "Open Positions"]}
+                  rows={workLocationRows.map((row) => [row.name, row.currentEmployees, row.openPositions])}
+                  empty="No current employees or open positions match the current filters."
+                />
+              }
+            >
+              {workLocationRows.length === 0 ? (
+                <EmptyPlot>No current employees or open positions match the current filters.</EmptyPlot>
+              ) : (
+                <div className="h-full overflow-x-auto">
+                  <div className="h-full" style={{ minWidth: Math.max(320, workLocationRows.length * 110) }}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={workLocationRows}
+                        accessibilityLayer
+                        margin={{ top: 24, right: 20, left: 16, bottom: 4 }}
+                      >
+                        <CartesianGrid {...gridStyle} vertical={false} />
+                        <XAxis
+                          dataKey="name" tick={axisTick} interval={0}
+                          angle={-18} textAnchor="end" height={68}
+                          label={{ value: "Work Location", position: "insideBottom", offset: 0, ...axisTick }}
+                        />
+                        <YAxis
+                          tick={axisTick} allowDecimals={false} width={52}
+                          label={{ value: "Count", angle: -90, position: "insideLeft", ...axisTick }}
+                        />
+                        <RTooltip
+                          contentStyle={tooltipStyle}
+                          cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }}
+                          formatter={(value: number, name: string) => [value, name]}
+                        />
+                        <Legend formatter={legendCaps} wrapperStyle={{ fontSize: 10 }} iconSize={8} iconType="circle" />
+                        <Bar dataKey="currentEmployees" name="Current Employees" stackId="work-location" fill={palette[0]} maxBarSize={64}>
+                          <LabelList dataKey="currentEmployees" position="center" formatter={(value: number) => value || ""} style={{ fontSize: 10, fill: "hsl(var(--foreground))" }} />
+                        </Bar>
+                        <Bar dataKey="openPositions" name="Open Positions" stackId="work-location" fill={palette[2]} radius={[4, 4, 0, 0]} maxBarSize={64}>
+                          <LabelList dataKey="openPositions" position="center" formatter={(value: number) => value || ""} style={{ fontSize: 10, fill: "hsl(var(--foreground))" }} />
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              )}
             </ChartCard>
           </Row>
 
@@ -1733,7 +1879,7 @@ export default function HrmsDashboardPage() {
                     r.rrf_no,
                     r.company ?? "—",
                     r.position,
-                    r.work_location ?? "",
+                    r.work_location?.trim() || "Not Specified",
                     r.department,
                     // The linked grade code, falling back to the legacy band
                     // for requests raised before grades reached this form.

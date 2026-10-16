@@ -3,6 +3,8 @@ import { sql } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { requireModule } from "../middlewares/auth";
 import { recruitmentReferenceOrder } from "../lib/recruitment-order";
+import { gradeByDepartmentQuery } from "../lib/grade-by-department";
+import { workBaseCountsQuery } from "../lib/work-base-counts";
 
 const router: IRouter = Router();
 
@@ -193,6 +195,10 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       FROM employees e WHERE e.exit_date IS NULL ${empFilter("e")}
       GROUP BY location ORDER BY count(*) DESC
     `),
+  );
+  // Work base is manually recorded on the employee, independent of State.
+  const byWorkBase = rowsOf(
+    await db.execute(workBaseCountsQuery(empFilter("e"))),
   );
   /**
    * Education LEVEL — the qualification tier, including No Certificate.
@@ -652,22 +658,9 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
     `),
   );
 
-  // Grade mix per department, grouped by grade LEVEL rather than the 11
-  // individual grade codes — 11 categorical series is well past the point a
-  // reader can hold them apart, and level is the comparison that carries
-  // meaning across departments.
+  // Keep the position-category stacks, with actual assigned grades for detail.
   const gradeByDepartment = rowsOf(
-    await db.execute(sql`
-      SELECT COALESCE(d.name,'Unassigned') AS department,
-             COALESCE(g.level,'Unassigned') AS level,
-             count(*)::int AS value
-      FROM employees e
-      LEFT JOIN hrms_departments d ON d.id = e.department_id
-      LEFT JOIN hrms_grades g      ON g.id = e.grade_id
-      WHERE e.exit_date IS NULL ${empFilter("e")}
-      GROUP BY d.name, g.level, d.id
-      ORDER BY MIN(d.sort_order) NULLS LAST
-    `),
+    await db.execute(gradeByDepartmentQuery(empFilter)),
   );
 
   // Latest survey round, broken down by department, with the same
@@ -904,6 +897,7 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       headcountByDeptYear,
     },
     hiring: {
+      byWorkBase,
       byStatus: recruitmentByStatus,
       byDepartment: recruitmentByDepartment,
       completedByYear,
