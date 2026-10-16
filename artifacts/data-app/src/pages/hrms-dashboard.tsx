@@ -47,6 +47,7 @@ import {
   ResponsiveContainer,
   Cell,
   LabelList,
+  type PieLabelRenderProps,
 } from "recharts";
 import {
   useChartPalette,
@@ -381,9 +382,12 @@ function shadeHex(hex: string, amount: number): string {
 function ShareDonut({
   data,
   colors,
+  showGenderShares = false,
 }: {
   data: { name: string; value: number }[];
   colors: readonly string[];
+  /** Keep the gender shares visible even when a filtered slice is tiny. */
+  showGenderShares?: boolean;
 }) {
   const total = data.reduce((s, r) => s + r.value, 0);
   const pct = (v: number) => (total > 0 ? (v / total) * 100 : 0);
@@ -419,9 +423,34 @@ function ShareDonut({
           dataKey="value"
           paddingAngle={2}
           labelLine={false}
-          label={(props: any) =>
-            pct(props.value) >= 6 ? `${pct(props.value).toFixed(0)}%` : ""
-          }
+          label={(props: PieLabelRenderProps) => {
+            const share = pct(props.value);
+            if (!showGenderShares) return share >= 6 ? `${share.toFixed(0)}%` : "";
+            // Returning a string uses Recharts' default OUTSIDE position
+            // (outerRadius + 20), which clips the upper gender label. Draw
+            // the text at the ring's midpoint instead. Small slices retain
+            // their exact share in the legend without crowding the ring.
+            if (share < 6) return <g />;
+            const radius = (Number(props.innerRadius) + Number(props.outerRadius)) / 2;
+            const angle = -Number(props.midAngle) * Math.PI / 180;
+            return (
+              <text
+                x={Number(props.cx) + radius * Math.cos(angle)}
+                y={Number(props.cy) + radius * Math.sin(angle)}
+                textAnchor="middle"
+                dominantBaseline="central"
+                fill="hsl(var(--foreground))"
+                stroke="hsl(var(--card))"
+                strokeWidth={3}
+                paintOrder="stroke"
+                fontSize={12}
+                fontWeight={600}
+                pointerEvents="none"
+              >
+                {share.toFixed(1)}%
+              </text>
+            );
+          }}
         >
           {slices.map((_, i) => (
             <Cell key={i} fill={sliceColor(i)} />
@@ -434,7 +463,16 @@ function ShareDonut({
             name,
           ]}
         />
-        <Legend formatter={legendCaps}
+        <Legend formatter={showGenderShares
+          ? (name: string) => {
+              const row = data.find((r) => r.name === name);
+              return (
+                <span style={{ color: "hsl(var(--foreground))" }}>
+                  {legendCaps(`${name} ${pct(row?.value ?? 0).toFixed(1)}%`)}
+                </span>
+              );
+            }
+          : legendCaps}
           iconSize={8}
           iconType="circle"
           wrapperStyle={{ fontSize: 10, paddingTop: 0, lineHeight: "16px" }}
@@ -1315,6 +1353,7 @@ export default function HrmsDashboardPage() {
                 <ShareDonut
                   data={data.demographics.byGender}
                   colors={palette}
+                  showGenderShares
                 />
               )}
             </ChartCard>
