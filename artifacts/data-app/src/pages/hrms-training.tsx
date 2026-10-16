@@ -1,3 +1,4 @@
+import { EmployeeTrainingDirectory } from "@/components/employee-training-directory";
 import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -141,6 +142,7 @@ function Tile({
 export default function HrmsTrainingPage() {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const [tab, setTab] = useState("matrix");
   const [sessionOpen, setSessionOpen] = useState(false);
   const [attendOpen, setAttendOpen] = useState(false);
   const [attendSessionId, setAttendSessionId] = useState<number | null>(null);
@@ -199,6 +201,7 @@ export default function HrmsTrainingPage() {
   );
 
   const refreshTraining = () => {
+    qc.invalidateQueries({ queryKey: ["hrms-training-directory"] });
     qc.invalidateQueries({ queryKey: ["hrms-matrix"] });
     qc.invalidateQueries({ queryKey: ["hrms-courses"] });
     qc.invalidateQueries({ queryKey: ["hrms-sessions"] });
@@ -254,6 +257,7 @@ export default function HrmsTrainingPage() {
   const attendanceMutation = useMutation({
     mutationFn: () => recordAttendance(attendSessionId!, [...picked]),
     onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ["hrms-training-directory"] });
       qc.invalidateQueries({ queryKey: ["hrms-matrix"] });
       qc.invalidateQueries({ queryKey: ["hrms-sessions"] });
       qc.invalidateQueries({ queryKey: ["hrms-training-summary"] });
@@ -374,8 +378,8 @@ export default function HrmsTrainingPage() {
         </div>
       )}
 
-      <Tabs defaultValue="matrix">
-        <TabsList>
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList className="h-auto flex-wrap">
           <TabsTrigger value="matrix" className="text-xs">
             Competency Matrix
           </TabsTrigger>
@@ -385,6 +389,7 @@ export default function HrmsTrainingPage() {
           <TabsTrigger value="courses" className="text-xs">
             Course Catalogue
           </TabsTrigger>
+          <TabsTrigger value="directory" className="text-xs">Employee Training Directory</TabsTrigger>
           <TabsTrigger value="targets" className="text-xs">
             Annual Targets
           </TabsTrigger>
@@ -582,6 +587,7 @@ export default function HrmsTrainingPage() {
             </Table>
           </div>
         </TabsContent>
+        <TabsContent value="directory" className="mt-3"><EmployeeTrainingDirectory onTargets={() => setTab("targets")} /></TabsContent>
         {/* ── Annual training targets ── */}
         <TabsContent value="targets" className="mt-3">
           <TargetsPanel />
@@ -834,6 +840,8 @@ export default function HrmsTrainingPage() {
  * positional array could).
  */
 function TargetsPanel() {
+  const { user } = useAuth();
+  const canEdit = !!user && (user.role === "super_admin" || user.role === "hr_super_admin" || !user.moduleViewOnly?.includes("hrms"));
   const qc = useQueryClient();
   const { toast } = useToast();
   const thisYear = new Date().getFullYear();
@@ -851,6 +859,7 @@ function TargetsPanel() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["hrms-targets", year] });
       qc.invalidateQueries({ queryKey: ["hrms-dashboard"] });
+      qc.invalidateQueries({ queryKey: ["hrms-training-directory"] });
       toast({ title: "Target saved" });
     },
     onError: (e: Error) =>
@@ -889,8 +898,8 @@ function TargetsPanel() {
           </TableHeader>
           <TableBody>
             {(targets ?? []).map((t) => {
-              const value = draft[t.department_id] ?? String(t.target_hours);
-              const changed = Number(value) !== t.target_hours;
+              const value = draft[t.department_id] ?? (t.target_hours === null ? "" : String(t.target_hours));
+              const changed = value !== "" && Number(value) !== t.target_hours;
               return (
                 <TableRow key={t.department_id}>
                   <TableCell className="text-xs font-medium">{t.department}</TableCell>
@@ -898,6 +907,9 @@ function TargetsPanel() {
                     <Input
                       type="number"
                       min="0"
+                      max="10000"
+                      placeholder="Not set"
+                      disabled={!canEdit}
                       className="h-8 w-28 ml-auto text-xs text-right"
                       value={value}
                       onChange={(e) =>
@@ -910,7 +922,7 @@ function TargetsPanel() {
                       size="sm"
                       variant="outline"
                       className="h-7 text-[10px]"
-                      disabled={!changed || saveMutation.isPending}
+                      disabled={!canEdit || !changed || !Number.isInteger(Number(value)) || Number(value) < 0 || Number(value) > 10000 || saveMutation.isPending}
                       onClick={() =>
                         saveMutation.mutate({
                           deptId: t.department_id,

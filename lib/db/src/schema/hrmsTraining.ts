@@ -3,6 +3,7 @@ import {
   serial,
   text,
   integer,
+  boolean,
   numeric,
   date,
   jsonb,
@@ -29,7 +30,9 @@ export const hrmsCoursesTable = pgTable("hrms_courses", {
   // Which departments must hold this course. NULL means every department —
   // stored as department ids rather than the prototype's free-text
   // ['Operation','Engineering'] so a department rename can't orphan it.
-  requiredDepartmentIds: jsonb("required_department_ids").$type<number[] | null>(),
+  requiredDepartmentIds: jsonb("required_department_ids").$type<
+    number[] | null
+  >(),
 
   /**
    * Maps this course onto one of the ten certificate-validity columns in
@@ -93,12 +96,14 @@ export const hrmsTrainingRecordsTable = pgTable(
     employeeId: integer("employee_id")
       .notNull()
       .references(() => employeesTable.id, { onDelete: "cascade" }),
-    courseId: integer("course_id")
-      .notNull()
-      .references(() => hrmsCoursesTable.id, { onDelete: "cascade" }),
+    courseId: integer("course_id").references(() => hrmsCoursesTable.id, {
+      onDelete: "cascade",
+    }),
     // Set when the record came from attending a specific session; null for
     // externally-obtained or historically-backfilled certificates.
-    sessionId: integer("session_id").references(() => hrmsTrainingSessionsTable.id),
+    sessionId: integer("session_id").references(
+      () => hrmsTrainingSessionsTable.id,
+    ),
     status: text("status").notNull(), // completed | in_progress | planned | not_required
     completedDate: date("completed_date"),
     // Derived from completedDate + course.validityMonths at write time, but
@@ -106,10 +111,19 @@ export const hrmsTrainingRecordsTable = pgTable(
     expiryDate: date("expiry_date"),
     hours: numeric("hours", { precision: 8, scale: 2 }),
     remark: text("remark"),
+    trainingName: text("training_name"),
+    certificateRequired: boolean("certificate_required"),
+    certificateReceived: boolean("certificate_received")
+      .notNull()
+      .default(false),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => ({
+    employeeSessionIdx: index("hrms_training_employee_session_idx").on(
+      t.employeeId,
+      t.sessionId,
+    ),
     employeeCourseIdx: index("hrms_training_emp_course_idx").on(
       t.employeeId,
       t.courseId,
@@ -184,6 +198,10 @@ export const insertHrmsTrainingRecordSchema = createInsertSchema(
 )
   .omit({ id: true, createdAt: true, updatedAt: true })
   .partial({
+    trainingName: true,
+    certificateRequired: true,
+    certificateReceived: true,
+    courseId: true,
     sessionId: true,
     completedDate: true,
     expiryDate: true,
@@ -206,3 +224,15 @@ export function expiryFrom(
   d.setMonth(d.getMonth() + validityMonths);
   return d.toISOString().slice(0, 10);
 }
+
+/** Private document bytes are fetched only through authenticated training routes. */
+export const hrmsTrainingDocumentsTable = pgTable("hrms_training_documents", {
+  recordId: integer("record_id")
+    .primaryKey()
+    .references(() => hrmsTrainingRecordsTable.id, { onDelete: "cascade" }),
+  fileName: text("file_name").notNull(),
+  mimeType: text("mime_type").notNull(),
+  size: integer("size").notNull(),
+  data: text("data").notNull(), // base64, never included in directory JSON
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});

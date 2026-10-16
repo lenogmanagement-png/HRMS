@@ -183,9 +183,9 @@ router.post(
       return;
     }
     if (!session.courseId) {
-      res
-        .status(400)
-        .json({ error: "Attach this session to a course before recording attendance." });
+      res.status(400).json({
+        error: "Attach this session to a course before recording attendance.",
+      });
       return;
     }
 
@@ -198,22 +198,85 @@ router.post(
     // a future/planned session records intent instead.
     const status = session.status === "completed" ? "completed" : "planned";
     const completedDate = status === "completed" ? session.sessionDate : null;
-    const expiryDate = expiryFrom(completedDate, course?.validityMonths ?? null);
-
-    const values = employeeIds.map((employeeId: number) => ({
-      employeeId,
-      courseId: session.courseId!,
-      sessionId: session.id,
-      status,
+    const expiryDate = expiryFrom(
       completedDate,
-      expiryDate,
-      hours: session.hours ?? (course?.hours != null ? String(course.hours) : null),
-    }));
+      course?.validityMonths ?? null,
+    );
 
-    const inserted = await db
-      .insert(hrmsTrainingRecordsTable)
-      .values(values)
-      .returning();
+    const values = [...new Set<number>(employeeIds)].map(
+      (employeeId: number) => ({
+        employeeId,
+        courseId: session.courseId!,
+        sessionId: session.id,
+        status,
+        completedDate,
+        expiryDate,
+        hours:
+          session.hours ??
+          (course?.hours != null ? String(course.hours) : null),
+      }),
+    );
+
+    const inserted = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(73102)`);
+      const existing = await tx
+        .select()
+        .from(hrmsTrainingRecordsTable)
+        .where(eq(hrmsTrainingRecordsTable.sessionId, session.id));
+      // Re-recording attendance after a planned session is completed updates
+      // its original intent row rather than creating another completion.
+      if (status === "completed") {
+        for (const prior of existing.filter(
+          (r) => employeeIds.includes(r.employeeId) && r.status !== "completed",
+        )) {
+          await tx
+            .update(hrmsTrainingRecordsTable)
+            .set({
+              status,
+              completedDate,
+              expiryDate,
+              hours:
+                session.hours ??
+                (course?.hours != null ? String(course.hours) : prior.hours),
+              updatedAt: new Date(),
+            })
+            .where(eq(hrmsTrainingRecordsTable.id, prior.id));
+        }
+      }
+      const missing = values.filter(
+        (v) => !existing.some((r) => r.employeeId === v.employeeId),
+      );
+      const inserted = [];
+      for (const value of missing) {
+        const [prior] = completedDate
+          ? await tx
+              .select()
+              .from(hrmsTrainingRecordsTable)
+              .where(
+                and(
+                  eq(hrmsTrainingRecordsTable.employeeId, value.employeeId),
+                  eq(hrmsTrainingRecordsTable.courseId, value.courseId),
+                  eq(hrmsTrainingRecordsTable.completedDate, completedDate),
+                ),
+              )
+          : [];
+        if (prior) {
+          // Link a manually entered completion instead of counting the same training twice.
+          if (!prior.sessionId)
+            await tx
+              .update(hrmsTrainingRecordsTable)
+              .set({ sessionId: session.id, updatedAt: new Date() })
+              .where(eq(hrmsTrainingRecordsTable.id, prior.id));
+          continue;
+        }
+        const [created] = await tx
+          .insert(hrmsTrainingRecordsTable)
+          .values(value)
+          .returning();
+        inserted.push(created);
+      }
+      return inserted;
+    });
     res.status(201).json({ added: inserted.length, records: inserted });
   },
 );
@@ -282,14 +345,17 @@ router.get("/hrms/training/matrix", async (_req, res): Promise<void> => {
       // show required-but-missing distinctly from not-applicable.
       const required =
         c.requiredDepartmentIds == null ||
-        (e.departmentId != null && c.requiredDepartmentIds.includes(e.departmentId));
+        (e.departmentId != null &&
+          c.requiredDepartmentIds.includes(e.departmentId));
       return {
         courseId: c.id,
         status: r?.status ?? null,
         completedDate: r?.completedDate ?? null,
         expiryDate: r?.expiryDate ?? null,
         required,
-        gap: required && (!r || r.status === "planned" || r.status === "in_progress"),
+        gap:
+          required &&
+          (!r || r.status === "planned" || r.status === "in_progress"),
       };
     }),
   }));
@@ -343,13 +409,41 @@ router.post("/hrms/training/records", async (req, res): Promise<void> => {
     const [course] = await db
       .select()
       .from(hrmsCoursesTable)
-      .where(eq(hrmsCoursesTable.id, parsed.data.courseId));
-    expiryDate = expiryFrom(parsed.data.completedDate, course?.validityMonths ?? null);
+      .where(eq(hrmsCoursesTable.id, parsed.data.courseId ?? -1));
+    expiryDate = expiryFrom(
+      parsed.data.completedDate,
+      course?.validityMonths ?? null,
+    );
   }
-  const [created] = await db
-    .insert(hrmsTrainingRecordsTable)
-    .values({ ...parsed.data, expiryDate })
-    .returning();
+  const created = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(73102)`);
+    const candidates = await tx
+      .select()
+      .from(hrmsTrainingRecordsTable)
+      .where(eq(hrmsTrainingRecordsTable.employeeId, parsed.data.employeeId));
+    if (
+      candidates.some(
+        (r) =>
+          (parsed.data.sessionId && r.sessionId === parsed.data.sessionId) ||
+          (parsed.data.courseId &&
+            parsed.data.completedDate &&
+            r.courseId === parsed.data.courseId &&
+            r.completedDate === parsed.data.completedDate),
+      )
+    )
+      return null;
+    const [row] = await tx
+      .insert(hrmsTrainingRecordsTable)
+      .values({ ...parsed.data, expiryDate })
+      .returning();
+    return row;
+  });
+  if (!created) {
+    res
+      .status(409)
+      .json({ error: "Training already recorded; update the existing record" });
+    return;
+  }
   res.status(201).json(created);
 });
 
@@ -375,11 +469,37 @@ router.patch("/hrms/training/records/:id", async (req, res): Promise<void> => {
     res.status(400).json({ error: parsed.error.message });
     return;
   }
-  const [updated] = await db
-    .update(hrmsTrainingRecordsTable)
-    .set({ ...parsed.data, updatedAt: new Date() })
-    .where(eq(hrmsTrainingRecordsTable.id, id))
-    .returning();
+  const updated = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(73102)`);
+    const candidates = await tx
+      .select()
+      .from(hrmsTrainingRecordsTable)
+      .where(eq(hrmsTrainingRecordsTable.employeeId, parsed.data.employeeId));
+    if (
+      candidates.some(
+        (r) =>
+          r.id !== id &&
+          ((parsed.data.sessionId && r.sessionId === parsed.data.sessionId) ||
+            (parsed.data.courseId &&
+              parsed.data.completedDate &&
+              r.courseId === parsed.data.courseId &&
+              r.completedDate === parsed.data.completedDate)),
+      )
+    )
+      return null;
+    const [row] = await tx
+      .update(hrmsTrainingRecordsTable)
+      .set({ ...parsed.data, updatedAt: new Date() })
+      .where(eq(hrmsTrainingRecordsTable.id, id))
+      .returning();
+    return row;
+  });
+  if (!updated) {
+    res
+      .status(409)
+      .json({ error: "Training already recorded; update the existing record" });
+    return;
+  }
   res.json(updated);
 });
 

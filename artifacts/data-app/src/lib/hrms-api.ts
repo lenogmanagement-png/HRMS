@@ -1096,7 +1096,7 @@ export interface TrainingTarget {
   department_id: number;
   department: string;
   year: number;
-  target_hours: number;
+  target_hours: number | null;
 }
 
 export function listTrainingTargets(year?: number): Promise<TrainingTarget[]> {
@@ -1113,5 +1113,41 @@ export function setTrainingTarget(
   return request("/api/hrms/dashboard/targets", {
     method: "PUT",
     body: JSON.stringify({ departmentId, year, targetHours }),
+  });
+}
+
+export interface DirectoryTrainingRecord {
+  id: number; employeeId: number; courseId: number | null; trainingName: string;
+  completedDate: string | null; hours: string | null; status: string; sessionId: number | null;
+  certificateRequired: boolean; certificateReceived: boolean; fileName: string | null;
+}
+export interface TrainingDirectoryEmployee {
+  id: number; empCode: string; fullName: string; departmentName: string | null; position: string | null;
+  requiredHours: number | null; completedHours: number; progress: number | null; remainingHours: number | null;
+  latestTrainingDate: string | null; trainingAttended: string[];
+  certificateStatus: "Yes" | "No" | "Not Applicable"; kpiStatus: "Complete" | "Incomplete" | "Not set";
+  history: DirectoryTrainingRecord[];
+}
+export interface DirectoryTrainingInput {
+  employeeId: number; courseId: number | null; trainingName: string; completedDate: string; hours: number;
+  certificateRequired: boolean; certificateReceived: boolean;
+}
+export function getTrainingDirectory(year: number) {
+  return request<{ year: number; canEdit: boolean; employees: TrainingDirectoryEmployee[] }>(`/api/hrms/training/directory?year=${year}`);
+}
+export function saveDirectoryTraining(input: DirectoryTrainingInput, id?: number) {
+  return request<{ id: number }>(`/api/hrms/training/directory/records${id ? `/${id}` : ""}`, {
+    method: id ? "PATCH" : "POST", body: JSON.stringify(input),
+  });
+}
+export function removeDirectoryTraining(id: number) {
+  return request(`/api/hrms/training/directory/records/${id}`, { method: "DELETE", body: JSON.stringify({ confirm: true }) });
+}
+export function trainingDocumentUrl(id: number, download = false) {
+  return `/api/hrms/training/directory/records/${id}/document${download ? "?download=1" : ""}`;
+}
+export async function uploadTrainingDocument(id: number, file: File) {
+  return request(`${trainingDocumentUrl(id)}?name=${encodeURIComponent(file.name)}&type=${encodeURIComponent(file.type)}`, {
+    method: "PUT", headers: { "content-type": "application/octet-stream" }, body: file,
   });
 }

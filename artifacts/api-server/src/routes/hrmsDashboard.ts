@@ -929,7 +929,7 @@ router.get("/hrms/dashboard/targets", async (req, res): Promise<void> => {
     SELECT d.id            AS department_id,
            d.name          AS department,
            ${year}::int    AS year,
-           COALESCE(t.target_hours, 0)::int AS target_hours
+           t.target_hours::int AS target_hours
     FROM hrms_departments d
     LEFT JOIN hrms_training_targets t
            ON t.department_id = d.id AND t.year = ${year}
