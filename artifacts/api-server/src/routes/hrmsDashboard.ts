@@ -42,6 +42,13 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
     const n = Number(v);
     return Number.isInteger(n) && n > 0 ? n : null;
   };
+  const surveyRoundId = asId(req.query["surveyRoundId"]);
+  if (req.query["surveyRoundId"] !== undefined && surveyRoundId === null) {
+    res.status(400).json({ error: "Invalid survey round id" });
+    return;
+  }
+  // Only the Satisfaction panels use this selection; the historical trend stays intact.
+  const surveyRoundWhere = surveyRoundId === null ? sql`` : sql`WHERE id = ${surveyRoundId}`;
   const departmentId = asId(req.query["departmentId"]);
   const gradeId = asId(req.query["gradeId"]);
   const employmentTypeRaw = req.query["employmentType"];
@@ -668,7 +675,7 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
   const satisfactionByDepartment = rowsOf(
     await db.execute(sql`
       WITH latest AS (
-        SELECT id FROM hrms_survey_rounds ORDER BY end_date DESC NULLS LAST LIMIT 1
+        SELECT id FROM hrms_survey_rounds ${surveyRoundWhere} ORDER BY end_date DESC NULLS LAST LIMIT 1
       )
       SELECT d.name                                          AS department,
              count(*)::int                                   AS responses,
@@ -803,7 +810,7 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
     await db.execute(sql`
       WITH latest AS (
         SELECT id, period_label, recorded_nps, recorded_esi, recorded_respondents
-        FROM hrms_survey_rounds ORDER BY end_date DESC NULLS LAST LIMIT 1
+        FROM hrms_survey_rounds ${surveyRoundWhere} ORDER BY end_date DESC NULLS LAST LIMIT 1
       )
       SELECT l.period_label                                       AS period,
              count(r.id)::int                                     AS responses,

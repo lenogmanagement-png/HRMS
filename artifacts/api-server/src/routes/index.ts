@@ -11,6 +11,7 @@ import hrmsTrainingDirectoryRouter from "./hrmsTrainingDirectory";
 import hrmsTrainingRouter from "./hrmsTraining";
 import hrmsRecruitmentRouter from "./hrmsRecruitment";
 import hrmsSurveyRouter from "./hrmsSurvey";
+import hrmsTrainingAnalyticsRouter from "./hrmsTrainingAnalytics";
 import hrmsDashboardRouter from "./hrmsDashboard";
 import { requireAuth } from "../middlewares/auth";
 
@@ -33,5 +34,6 @@ router.use(hrmsTrainingRouter);
 router.use(hrmsTrainingDirectoryRouter);
 router.use(hrmsRecruitmentRouter);
 router.use(hrmsSurveyRouter);
+router.use(hrmsTrainingAnalyticsRouter);
 router.use(hrmsDashboardRouter);
 export default router;

@@ -1,5 +1,9 @@
+import {
+  filterTrainingEmployees,
+  UNASSIGNED_DEPARTMENT,
+} from "@/lib/training-directory-filters";
 import { useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation } from "@tanstack/react-query";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -27,6 +31,7 @@ import {
   removeDirectoryTraining,
   trainingDocumentUrl,
   uploadTrainingDocument,
+  type TrainingDirectoryEmployee,
   type DirectoryTrainingRecord,
   type DirectoryTrainingInput,
 } from "@/lib/hrms-api";
@@ -43,13 +48,39 @@ const blank = {
 };
 export function EmployeeTrainingDirectory({
   onTargets,
+  reportingYear,
+  onReportingYearChange,
+  employeeIds,
+  performance,
 }: {
   onTargets: () => void;
+  reportingYear?: number;
+  onReportingYearChange?: (year: number) => void;
+  employeeIds?: number[];
+  performance?: Pick<
+    TrainingDirectoryEmployee,
+    | "id"
+    | "departmentName"
+    | "requiredHours"
+    | "completedHours"
+    | "remainingHours"
+    | "progress"
+    | "kpiStatus"
+    | "certificateStatus"
+    | "trainingAttended"
+    | "latestTrainingDate"
+  >[];
 }) {
-  const qc = useQueryClient();
   const { toast } = useToast();
-  const [year, setYear] = useState(new Date().getFullYear());
+  const [localYear, setLocalYear] = useState(new Date().getFullYear());
+  const year = reportingYear ?? localYear;
+  const setYear = (value: number) => {
+    setLocalYear(value);
+    onReportingYearChange?.(value);
+  };
   const [search, setSearch] = useState("");
+  const [department, setDepartment] = useState("");
+  const [training, setTraining] = useState("");
   const [certificate, setCertificate] = useState("");
   const [kpi, setKpi] = useState("");
   const [employeeId, setEmployeeId] = useState<number | null>(null);
@@ -61,25 +92,34 @@ export function EmployeeTrainingDirectory({
   const [savedId, setSavedId] = useState<number | null>(null);
   const { data, isLoading, error } = useQuery({
     queryKey: ["hrms-training-directory", year],
-    queryFn: () => getTrainingDirectory(year),
+    queryFn: ({ signal }) => getTrainingDirectory(year, signal),
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: "always",
+    refetchInterval: 60_000,
   });
   const { data: courses = [] } = useQuery({
     queryKey: ["hrms-courses"],
     queryFn: listCourses,
   });
-  const employee = data?.employees.find((e) => e.id === employeeId);
+  const scopedEmployees = (data?.employees ?? [])
+    .filter((e) => employeeIds === undefined || employeeIds.includes(e.id))
+    .map((e) => ({
+      ...e,
+      ...performance?.find((p) => p.id === e.id),
+      history:
+        reportingYear === undefined
+          ? e.history
+          : e.history.filter((r) =>
+              (r.sessionId === null
+                ? r.completedDate
+                : r.sessionDate
+              )?.startsWith(`${year}-`),
+            ),
+    }));
+  const employee = scopedEmployees.find((e) => e.id === employeeId);
   const canEdit = data?.canEdit ?? false;
-  const refresh = () => {
-    for (const key of [
-      "hrms-training-directory",
-      "hrms-matrix",
-      "hrms-sessions",
-      "hrms-expiring",
-      "hrms-training-summary",
-      "hrms-dashboard",
-    ])
-      qc.invalidateQueries({ queryKey: [key] });
-  };
   const reportError = (e: Error) =>
     toast({
       title: "Could not save training",
@@ -114,20 +154,15 @@ export function EmployeeTrainingDirectory({
       if (file) await uploadTrainingDocument(row.id, file);
     },
     onSuccess: () => {
-      refresh();
       setFormOpen(false);
       setSavedId(null);
       toast({ title: "Training record saved" });
     },
-    onError: (e: Error) => {
-      refresh();
-      reportError(e);
-    },
+    onError: reportError,
   });
   const remove = useMutation({
     mutationFn: () => removeDirectoryTraining(removeId!),
     onSuccess: () => {
-      refresh();
       setRemoveId(null);
       toast({ title: "Training record removed" });
     },
@@ -137,7 +172,6 @@ export function EmployeeTrainingDirectory({
     mutationFn: ({ id, file }: { id: number; file: File }) =>
       uploadTrainingDocument(id, file),
     onSuccess: () => {
-      refresh();
       toast({ title: "Document saved" });
     },
     onError: reportError,
@@ -160,22 +194,25 @@ export function EmployeeTrainingDirectory({
     );
     setFormOpen(true);
   };
-  const rows = (data?.employees ?? []).filter((e) => {
-    const text = [
-      e.empCode,
-      e.fullName,
-      e.departmentName,
-      e.position,
-      ...e.trainingAttended,
-      ...e.history.map((r) => r.trainingName),
-    ]
-      .join(" ")
-      .toLowerCase();
-    return (
-      text.includes(search.toLowerCase()) &&
-      (!certificate || certificate === e.certificateStatus) &&
-      (!kpi || kpi === e.kpiStatus)
-    );
+  const employees = scopedEmployees;
+  const departments = [
+    ...new Set([
+      ...employees.map((e) => e.departmentName ?? UNASSIGNED_DEPARTMENT),
+      ...(department ? [department] : []),
+    ]),
+  ].sort();
+  const trainings = [
+    ...new Set([
+      ...employees.flatMap((e) => e.trainingAttended),
+      ...(training ? [training] : []),
+    ]),
+  ].sort();
+  const rows = filterTrainingEmployees(employees, {
+    search,
+    department,
+    training,
+    certificate,
+    kpi,
   });
   return (
     <div className="space-y-3">
@@ -187,6 +224,32 @@ export function EmployeeTrainingDirectory({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
+        <select
+          aria-label="Department"
+          className={selectStyle}
+          value={department}
+          onChange={(e) => setDepartment(e.target.value)}
+        >
+          <option value="">All departments</option>
+          {departments.map((name) => (
+            <option key={name} value={name}>
+              {name === UNASSIGNED_DEPARTMENT ? "Unassigned department" : name}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Training Name"
+          className={selectStyle}
+          value={training}
+          onChange={(e) => setTraining(e.target.value)}
+        >
+          <option value="">All training names</option>
+          {trainings.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
         <Label className="text-xs" htmlFor="training-reporting-year">
           Reporting year
         </Label>
@@ -221,14 +284,38 @@ export function EmployeeTrainingDirectory({
         >
           <option value="">All KPI statuses</option>
           {["Complete", "Incomplete", "Not set"].map((s) => (
-            <option key={s}>{s}</option>
+            <option key={s} value={s}>
+              {s === "Complete"
+                ? "KPI Achieved"
+                : s === "Incomplete"
+                  ? "KPI Not Achieved"
+                  : "Target not set"}
+            </option>
           ))}
         </select>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            setSearch("");
+            setDepartment("");
+            setTraining("");
+            setCertificate("");
+            setKpi("");
+          }}
+        >
+          Clear filters
+        </Button>
       </div>
       <p className="text-xs text-muted-foreground">
-        Completed hours and certificate status cover {year}. Open an employee
-        for their full history. KPI targets follow their department’s Annual
-        Targets.
+        Training Name filters completed attendance in the selected reporting
+        year. Completed hours and certificate status cover {year}.{" "}
+        {reportingYear === undefined
+          ? "Open an employee for their full history."
+          : "Employee history follows the selected year; full history remains in Training & Competency."}{" "}
+        Session attendance uses the official session date; undated sessions are
+        excluded pending HR review. KPI targets follow their department’s Annual
+        Targets for the selected year.
       </p>
       {isLoading ? (
         <p role="status">Loading employee training…</p>
@@ -280,6 +367,18 @@ export function EmployeeTrainingDirectory({
                     >
                       {e.fullName}
                     </button>
+                    {!!e.potentialDuplicateCount && (
+                      <span className="block text-xs text-amber-700 dark:text-amber-400">
+                        HR review: {e.potentialDuplicateCount} potential
+                        duplicate records
+                      </span>
+                    )}
+                    {e.dateReviewCount > 0 && (
+                      <span className="block text-xs text-amber-700 dark:text-amber-400">
+                        HR review: {e.dateReviewCount} attendance{" "}
+                        {e.dateReviewCount === 1 ? "date issue" : "date issues"}
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell className="text-xs">
                     {e.departmentName ?? "—"}
@@ -302,8 +401,16 @@ export function EmployeeTrainingDirectory({
                           max={100}
                           value={e.progress}
                         />
-                        <span>
+                        <span aria-label="KPI completion">
                           {e.progress}% · {e.remainingHours} h remaining
+                        </span>
+                        <span
+                          className="block"
+                          aria-label="KPI achievement status"
+                        >
+                          {e.kpiStatus === "Complete"
+                            ? "KPI Achieved"
+                            : "KPI Not Achieved"}
                         </span>
                       </>
                     )}
@@ -353,7 +460,10 @@ export function EmployeeTrainingDirectory({
           </DialogHeader>
           <p className="text-xs text-muted-foreground">
             {employee?.empCode} · {employee?.departmentName} ·{" "}
-            {employee?.position}. All reporting years.
+            {employee?.position}.{" "}
+            {reportingYear === undefined
+              ? "All reporting years."
+              : `Reporting year ${year}.`}
           </p>
           {canEdit && (
             <Button size="sm" className="w-fit" onClick={() => openForm()}>
@@ -393,6 +503,23 @@ export function EmployeeTrainingDirectory({
                     <TableCell className="text-xs">{r.trainingName}</TableCell>
                     <TableCell className="text-xs">
                       {r.completedDate ?? "—"}
+                      {r.sessionId !== null && (
+                        <span className="block text-muted-foreground">
+                          Official session: {r.sessionDate ?? "Missing"}
+                        </span>
+                      )}
+                      {!!r.potentialDuplicateRecordIds?.length && (
+                        <span className="block text-amber-700 dark:text-amber-400">
+                          HR review: potential duplicate of record(s){" "}
+                          {r.potentialDuplicateRecordIds.join(", ")}. Separate
+                          sessions or historical entries; verify attendance.
+                        </span>
+                      )}
+                      {r.dateReview && (
+                        <span className="block text-amber-700 dark:text-amber-400">
+                          {r.dateReview}
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell className="text-xs">{r.hours ?? "—"}</TableCell>
                     <TableCell className="text-xs">

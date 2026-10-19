@@ -1,5 +1,6 @@
 import {
   pgTable,
+  jsonb,
   serial,
   text,
   integer,
@@ -11,6 +12,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
+import { SECTION_QUESTIONS, type SectionAnswers } from "../survey-sections";
 import { employeesTable } from "./employees";
 import { hrmsDepartmentsTable } from "./hrmsReference";
 
@@ -72,6 +74,8 @@ export const hrmsSurveyResponsesTable = pgTable(
     // Satisfaction index, 1.00–5.00.
     esiScore: numeric("esi_score", { precision: 3, scale: 2 }),
     comment: text("comment"),
+    // Optional question answers on the same response; legacy responses stay intact.
+    sectionAnswers: jsonb("section_answers").$type<SectionAnswers>(),
 
     submittedAt: timestamp("submitted_at").notNull().defaultNow(),
     createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -135,6 +139,9 @@ export const insertHrmsSurveyResponseSchema = createInsertSchema(
   {
     npsScore: z.number().int().min(0).max(10).nullable(),
     esiScore: z.union([z.string(), z.number()]).nullable(),
+    sectionAnswers: z.record(z.string(), z.number().min(1).max(5))
+      .refine((answers) => Object.keys(answers).every((id) => SECTION_QUESTIONS.some((q) => q.id === id)), "Unknown section question")
+      .nullable(),
   },
 )
   .omit({ id: true, createdAt: true, submittedAt: true })
@@ -144,6 +151,7 @@ export const insertHrmsSurveyResponseSchema = createInsertSchema(
     npsScore: true,
     esiScore: true,
     comment: true,
+    sectionAnswers: true,
   });
 
 export type HrmsSurveyRound = typeof hrmsSurveyRoundsTable.$inferSelect;

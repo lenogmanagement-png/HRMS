@@ -4,67 +4,118 @@ export interface DirectoryRecord {
   status: string;
   completedDate: string | null;
   sessionStatus: string | null;
+  sessionDate: string | null;
   hours: string | null;
   certificateRequired: boolean;
   certificateReceived: boolean;
   trainingName: string;
 }
+
+function isTrainingDate(value: string | null): value is string {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return (
+    Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+  );
+}
+
+/** Read-time HR review flags; never change stored dates or attendance. */
+export function trainingDateReview(record: DirectoryRecord): string | null {
+  if (record.sessionId === null) return null;
+  if (!isTrainingDate(record.sessionDate))
+    return "HR review: official session date is missing or invalid. Excluded from annual totals until verified.";
+  if (
+    (record.completedDate !== null || record.status === "completed") &&
+    record.completedDate !== record.sessionDate
+  )
+    return "HR review: attendance date differs from the official session date. Annual totals use the official session date.";
+  return null;
+}
+
+function reportingDate(record: DirectoryRecord) {
+  // Individual/external training has no official session; retain its recorded date.
+  return record.sessionId === null ? record.completedDate : record.sessionDate;
+}
+export function selectTrainingAttendance(
+  history: DirectoryRecord[],
+  year: number,
+  today = new Date().toISOString().slice(0, 10),
+) {
+  const attended = history.filter(
+    (r) =>
+      r.status === "completed" &&
+      (!r.sessionId || r.sessionStatus === "completed"),
+  );
+  // Select attendance across ALL years before applying the reporting year.
+  // The route orders completedDate DESC, id DESC: preserve Step 1's first
+  // completed row per session, including its hours and certificate flags.
+  // Distinct sessions (including repeat courses) and unlinked individual rows
+  // remain independent. No stored history or documents are changed.
+  const sessions = new Map<number, number>();
+  const deduplicated = attended.filter((r) => {
+    if (!r.sessionId) return true;
+    if (sessions.has(r.sessionId)) return false;
+    sessions.set(r.sessionId, r.id);
+    return true;
+  });
+  // Linked attendance belongs exclusively to the official session's year.
+  // Missing/invalid session dates are excluded; never fall back to attendance
+  // dates, even if historical duplicates agree. Hours and certificates share
+  // this same selection. Annual Targets are looked up for this year by the route.
+  const unique = deduplicated.filter((r) => {
+    const date = reportingDate(r);
+    return isTrainingDate(date) && date <= today && date.startsWith(`${year}-`);
+  });
+  return unique;
+}
+
+export function trainingKpiProgress(
+  completedHours: number,
+  target: number | null,
+) {
+  return target === null
+    ? null
+    : completedHours >= target
+      ? 100
+      : Math.min(99.99, Math.round((completedHours / target) * 10000) / 100);
+}
+
 export function summarizeTraining(
   history: DirectoryRecord[],
   year: number,
   target: number | null,
   today = new Date().toISOString().slice(0, 10),
 ) {
-  const attended = history.filter(
-    (r) =>
-      r.status === "completed" &&
-      r.completedDate &&
-      r.completedDate <= today &&
-      r.completedDate.startsWith(`${year}-`) &&
-      (!r.sessionId || r.sessionStatus === "completed"),
-  );
-  // Historical duplicate attendance rows remain intact, but contribute hours once.
-  const sessions = new Map<number, number>();
-  const unique = attended.filter((r) => {
-    if (!r.sessionId) return true;
-    if (sessions.has(r.sessionId)) return false;
-    sessions.set(r.sessionId, r.id);
-    return true;
-  });
+  const unique = selectTrainingAttendance(history, year, today);
   const completedHours =
     Math.round(unique.reduce((sum, r) => sum + Number(r.hours ?? 0), 0) * 100) /
     100;
-  const required = attended.filter((r) => r.certificateRequired);
+  const required = unique.filter((r) => r.certificateRequired);
   return {
     completedHours,
+    dateReviewCount: history.filter((r) => trainingDateReview(r) !== null)
+      .length,
     latestTrainingDate:
       unique
-        .map((r) => r.completedDate!)
+        .map((r) => reportingDate(r)!)
         .sort()
         .at(-1) ?? null,
     trainingAttended: [...new Set(unique.map((r) => r.trainingName))],
-    certificateStatus:
-      required.length === 0
-        ? "Not Applicable"
-        : required.every((r) => r.certificateReceived)
-          ? "Yes"
-          : "No",
+    certificateStatus: (required.length === 0
+      ? "Not Applicable"
+      : required.every((r) => r.certificateReceived)
+        ? "Yes"
+        : "No") as "Yes" | "No" | "Not Applicable",
     remainingHours:
       target === null
         ? null
         : Math.max(0, Math.round((target - completedHours) * 100) / 100),
-    progress:
-      target === null
-        ? null
-        : target === 0
-          ? 100
-          : Math.min(100, Math.round((completedHours / target) * 100)),
-    kpiStatus:
-      target === null
-        ? "Not set"
-        : completedHours >= target
-          ? "Complete"
-          : "Incomplete",
+    progress: trainingKpiProgress(completedHours, target),
+    kpiStatus: (target === null
+      ? "Not set"
+      : completedHours >= target
+        ? "Complete"
+        : "Incomplete") as "Not set" | "Complete" | "Incomplete",
   };
 }
 export function validateTrainingDocument(

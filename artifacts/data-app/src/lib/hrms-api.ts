@@ -1,3 +1,6 @@
+import { queryClient } from "./query-client";
+import { refreshTrainingCache, isTrainingRead } from "./training-cache";
+import type { SectionAnswers, SurveySectionScore } from "@workspace/db/survey-sections";
 /**
  * Hand-written HRMS fetch client, matching the convention used by
  * hse-api.ts / auth-api.ts. Deliberately NOT routed through the Orval
@@ -117,8 +120,11 @@ export interface Employee {
   probationMonths: number | null;
   edpDueDate: string | null;
   edpCompletedDate: string | null;
+  /** Derived from the existing probation period and EDP completion fields. */
+  probationStatus: "On Probation" | "Confirmed" | "Not Applicable" | "Not classified";
   edpApplicable: boolean;
   edpDeadline: string | null;
+  edpReminderStartDate: string | null;
   edpDaysRemaining: number | null;
   edpStatus: "Pending" | "Due Soon" | "Overdue" | "Completed" | null;
   edpReminder: boolean;
@@ -196,10 +202,14 @@ class HrmsApiError extends Error {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: "include",
+    ...(isTrainingRead(path) ? { cache: "no-store" as const } : {}),
     headers: { "content-type": "application/json" },
     ...init,
   });
-  if (res.status === 204) return undefined as T;
+  if (res.status === 204) {
+    void refreshTrainingCache(queryClient, path, init);
+    return undefined as T;
+  }
   const isJson = res.headers.get("content-type")?.includes("application/json");
   const body = isJson ? await res.json().catch(() => null) : null;
   if (!res.ok) {
@@ -208,6 +218,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       body?.error || `Request failed (${res.status})`,
     );
   }
+  void refreshTrainingCache(queryClient, path, init);
   return body as T;
 }
 
@@ -278,6 +289,8 @@ export function updateEmployee(
 }
 
 export function updateEmployeeEdp(id: number, input: {
+  classification?: "pending" | "confirmed" | "not_applicable";
+  notApplicableApproved?: boolean;
   probationMonths?: number | null;
   edpDueDate?: string | null;
   edpCompletedDate?: string | null;
@@ -730,7 +743,7 @@ export function updateSession(
 export function recordAttendance(
   sessionId: number,
   employeeIds: number[],
-): Promise<{ added: number }> {
+): Promise<{ added: number; alreadyRecordedEmployeeIds?: number[] }> {
   return request(`/api/hrms/training/sessions/${sessionId}/attendance`, {
     method: "POST",
     body: JSON.stringify({ employeeIds }),
@@ -993,9 +1006,15 @@ export function updateSurveyRound(
   });
 }
 
+export function getRoundSections(id: number, departmentId?: number): Promise<SurveySectionScore[]> {
+  const query = departmentId === undefined ? "" : `?departmentId=${departmentId}`;
+  return request(`/api/hrms/survey/rounds/${id}/sections${query}`);
+}
+
 export function submitResponse(input: {
   roundId: number;
   employeeId?: number | null;
+  sectionAnswers?: SectionAnswers | null;
   npsScore?: number | null;
   esiScore?: number | null;
   comment?: string | null;
@@ -1117,11 +1136,15 @@ export function setTrainingTarget(
 }
 
 export interface DirectoryTrainingRecord {
+  potentialDuplicateRecordIds?: number[];
+  sessionDate: string | null; dateReview: string | null;
   id: number; employeeId: number; courseId: number | null; trainingName: string;
   completedDate: string | null; hours: string | null; status: string; sessionId: number | null;
   certificateRequired: boolean; certificateReceived: boolean; fileName: string | null;
 }
 export interface TrainingDirectoryEmployee {
+  potentialDuplicateCount?: number;
+  dateReviewCount: number;
   id: number; empCode: string; fullName: string; departmentName: string | null; position: string | null;
   requiredHours: number | null; completedHours: number; progress: number | null; remainingHours: number | null;
   latestTrainingDate: string | null; trainingAttended: string[];
@@ -1132,8 +1155,8 @@ export interface DirectoryTrainingInput {
   employeeId: number; courseId: number | null; trainingName: string; completedDate: string; hours: number;
   certificateRequired: boolean; certificateReceived: boolean;
 }
-export function getTrainingDirectory(year: number) {
-  return request<{ year: number; canEdit: boolean; employees: TrainingDirectoryEmployee[] }>(`/api/hrms/training/directory?year=${year}`);
+export function getTrainingDirectory(year: number, signal?: AbortSignal) {
+  return request<{ year: number; canEdit: boolean; employees: TrainingDirectoryEmployee[] }>(`/api/hrms/training/directory?year=${year}`, { signal });
 }
 export function saveDirectoryTraining(input: DirectoryTrainingInput, id?: number) {
   return request<{ id: number }>(`/api/hrms/training/directory/records${id ? `/${id}` : ""}`, {
@@ -1150,4 +1173,20 @@ export async function uploadTrainingDocument(id: number, file: File) {
   return request(`${trainingDocumentUrl(id)}?name=${encodeURIComponent(file.name)}&type=${encodeURIComponent(file.type)}`, {
     method: "PUT", headers: { "content-type": "application/octet-stream" }, body: file,
   });
+}
+
+export type AnnualTrainingReport = ReturnType<typeof import("../../../api-server/src/lib/trainingAnalytics").annualTrainingAnalytics> & {
+  trend: ({year:number} & ReturnType<typeof import("../../../api-server/src/lib/trainingAnalytics").annualTrainingAnalytics>["summary"])[];
+  storageReady:boolean;canManageBudgets:boolean;departmentOptions:{id:number;name:string}[];
+};
+export function getAnnualTraining(year:number, filters:{departmentId?:number;employmentType?:string;gradeId?:number}, signal?:AbortSignal):Promise<AnnualTrainingReport> {
+  const qs=new URLSearchParams({year:String(year)});
+  for(const [key,value] of Object.entries(filters))if(value!==undefined)qs.set(key,String(value));
+  return request(`/api/hrms/dashboard/training?${qs}`,{signal});
+}
+export function saveAnnualTrainingBudget(departmentId:number,year:number,amount:string) {
+  return request('/api/hrms/dashboard/training/budgets',{method:'PUT',body:JSON.stringify({departmentId,year,amount})});
+}
+export function saveTrainingCostAllocation(sessionId:number,departmentId:number,amount:string) {
+  return request(`/api/hrms/dashboard/training/sessions/${sessionId}/allocations`,{method:'PUT',body:JSON.stringify({departmentId,amount})});
 }

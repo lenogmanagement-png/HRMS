@@ -1,0 +1,176 @@
+/** Stable question IDs are persisted on the existing response, never inferred from comments. */
+export interface SurveySectionDefinition {
+  id: string;
+  category: "eNPS" | "ESI";
+  title: string;
+  questions: readonly { id: string; label: string; source?: "npsScore" }[];
+}
+export const SURVEY_SECTIONS: readonly SurveySectionDefinition[] = [
+  {
+    id: "enps-culture",
+    category: "eNPS",
+    title: "Culture & Environment",
+    questions: [
+      {
+        id: "enps_culture_v1",
+        label: "I feel included and supported by our company culture.",
+      },
+    ],
+  },
+  {
+    id: "enps-teamwork",
+    category: "eNPS",
+    title: "Leadership & Teamwork",
+    questions: [
+      {
+        id: "enps_teamwork_v1",
+        label: "Our leaders and teams collaborate effectively.",
+      },
+    ],
+  },
+  {
+    id: "enps-growth",
+    category: "eNPS",
+    title: "Growth & Development",
+    questions: [
+      {
+        id: "enps_growth_v1",
+        label: "I have opportunities to learn and grow here.",
+      },
+    ],
+  },
+  {
+    id: "enps-rewards",
+    category: "eNPS",
+    title: "Rewards & Well-being",
+    questions: [
+      {
+        id: "enps_rewards_v1",
+        label: "My rewards and well-being are supported at work.",
+      },
+    ],
+  },
+  {
+    id: "enps-advocacy",
+    category: "eNPS",
+    title: "Advocacy & Company Promotion",
+    questions: [
+      {
+        id: "npsScore",
+        label:
+          "How likely are you to recommend this company as a place to work?",
+        source: "npsScore",
+      },
+    ],
+  },
+  {
+    id: "esi-leadership",
+    category: "ESI",
+    title: "Leadership & Management",
+    questions: [
+      {
+        id: "esi_leadership_v1",
+        label: "I am satisfied with the guidance and support from management.",
+      },
+    ],
+  },
+  {
+    id: "esi-environment",
+    category: "ESI",
+    title: "Work Environment",
+    questions: [
+      {
+        id: "esi_environment_v1",
+        label: "I am satisfied with my working environment and resources.",
+      },
+    ],
+  },
+  {
+    id: "esi-client",
+    category: "ESI",
+    title: "Client & Service Delivery",
+    questions: [
+      {
+        id: "esi_client_v1",
+        label:
+          "I am satisfied with our ability to deliver quality service to clients.",
+      },
+    ],
+  },
+  {
+    id: "esi-role",
+    category: "ESI",
+    title: "Job Satisfaction & Role",
+    questions: [
+      {
+        id: "esi_role_v1",
+        label: "I am satisfied with my role and responsibilities.",
+      },
+    ],
+  },
+];
+
+export type SectionAnswers = Record<string, number>;
+export const SECTION_QUESTIONS = SURVEY_SECTIONS.flatMap(
+  (s) => s.questions,
+).filter((q) => q.id !== "npsScore");
+export interface SectionResponse {
+  npsScore: number | null;
+  sectionAnswers?: SectionAnswers | null;
+}
+
+/** Mean percentage of the rating maximum, matching the existing ESI ×20 convention.
+ * NPS advocacy ratings use /10; new satisfaction items use /5. These percentages
+ * describe satisfaction, not the signed promoters-minus-detractors summary score.
+ * Missing/invalid answers never become zero or borrow an overall/historical score.
+ */
+export function calculateSurveySections(
+  responses: SectionResponse[],
+  minimumRespondents = 0,
+) {
+  return SURVEY_SECTIONS.map((section) => {
+    const ratings: number[] = [];
+    let respondents = 0;
+    for (const response of responses) {
+      let answered = false;
+      for (const question of section.questions) {
+        const nps = question.id === "npsScore";
+        const value = nps
+          ? response.npsScore
+          : response.sectionAnswers?.[question.id];
+        if (
+          typeof value !== "number" ||
+          !Number.isFinite(value) ||
+          value < (nps ? 0 : 1) ||
+          value > (nps ? 10 : 5)
+        )
+          continue;
+        ratings.push((value / (nps ? 10 : 5)) * 100);
+        answered = true;
+      }
+      if (answered) respondents++;
+    }
+    const reportable = respondents >= minimumRespondents;
+    return {
+      reportable,
+      suppressedReason:
+        !reportable && respondents > 0
+          ? `Fewer than ${minimumRespondents} responses — scores withheld to protect respondent anonymity.`
+          : null,
+      id: section.id,
+      category: section.category,
+      title: section.title,
+      percentage:
+        reportable && ratings.length
+          ? Math.round(
+              (ratings.reduce((a, b) => a + b, 0) / ratings.length) * 10,
+            ) / 10
+          : null,
+      answers: ratings.length,
+      respondents,
+    };
+  });
+}
+export type SurveySectionScore = ReturnType<
+  typeof calculateSurveySections
+>[number];

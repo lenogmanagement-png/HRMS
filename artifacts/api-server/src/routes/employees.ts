@@ -19,6 +19,7 @@ import {
   ageFrom,
   daysUntil,
   edpDetails,
+  edpCalendarDate,
   isCalendarDate,
   type EdpEmployee,
 } from "@workspace/db";
@@ -633,6 +634,8 @@ router.patch("/hrms/employees/:id/work-based", async (req, res): Promise<void> =
 
 const edpDate = z.string().refine(isCalendarDate, "Enter a valid calendar date (YYYY-MM-DD)").nullable();
 const edpUpdateSchema = z.object({
+  classification: z.enum(["pending", "confirmed", "not_applicable"]).optional(),
+  notApplicableApproved: z.boolean().optional(),
   probationMonths: z.number().int().min(0).max(120).nullable().optional(),
   edpDueDate: edpDate.optional(),
   edpCompletedDate: edpDate.optional(),
@@ -651,19 +654,44 @@ router.patch("/hrms/employees/:id/edp", requireHrSuperAdmin, async (req, res): P
     const [existing] = await tx.select().from(employeesTable)
       .where(eq(employeesTable.id, id)).for("update");
     if (!existing) return { status: 404, error: "Employee not found" };
-    const merged = { ...existing, ...parsed.data };
-    if (parsed.data.edpCompletedDate) {
-      if (!edpDetails(merged).edpApplicable) {
-        return { status: 400, error: "EDP completion applies only to confirmed 3-month probation employees, excluding interns." };
+    if (existing.employmentType !== "FTE") {
+      return { status: 400, error: "EDP tracking applies only to FTE employees. ICS employees and interns are Not Applicable." };
+    }
+    const { classification, notApplicableApproved, ...changes } = parsed.data;
+    if (classification) {
+      if (changes.probationMonths !== undefined || changes.edpDueDate !== undefined ||
+          (classification !== "confirmed" && changes.edpCompletedDate !== undefined)) {
+        return { status: 400, error: "Submit the EDP classification without conflicting probation settings." };
       }
-      if (parsed.data.edpCompletedDate > TODAY() || (merged.joinDate && parsed.data.edpCompletedDate < merged.joinDate)) {
+      if (classification === "pending") {
+        if (existing.edpCompletedDate) {
+          return { status: 400, error: "This employee has a recorded confirmation. Preserve the completed assessment rather than reopening probation." };
+        }
+        changes.probationMonths = existing.probationMonths && existing.probationMonths > 0 ? existing.probationMonths : 3;
+      } else if (classification === "confirmed") {
+        changes.edpCompletedDate = changes.edpCompletedDate ?? existing.edpCompletedDate;
+        if (!changes.edpCompletedDate) return { status: 400, error: "Record the EDP completion date to confirm this employee." };
+      } else {
+        if (!notApplicableApproved) return { status: 400, error: "Explicit HR approval is required for Not Applicable." };
+        if (existing.edpCompletedDate) return { status: 400, error: "This employee is already confirmed; retain the recorded EDP confirmation." };
+        changes.probationMonths = 0;
+      }
+    } else if (!Object.keys(changes).length) {
+      return { status: 400, error: "Provide an EDP classification or tracking fields." };
+    }
+    if (changes.probationMonths === 0 && !notApplicableApproved) {
+      return { status: 400, error: "Explicit HR approval is required for Not Applicable." };
+    }
+    const merged = { ...existing, ...changes };
+    if (changes.edpCompletedDate) {
+      if (changes.edpCompletedDate > edpCalendarDate() || (merged.joinDate && changes.edpCompletedDate < merged.joinDate)) {
         return { status: 400, error: "Completion date must be between the join date and today." };
       }
     }
     if (merged.edpDueDate && merged.joinDate && merged.edpDueDate < merged.joinDate) {
       return { status: 400, error: "EDP due date cannot be before the join date." };
     }
-    await tx.update(employeesTable).set({ ...parsed.data, updatedAt: new Date() })
+    await tx.update(employeesTable).set({ ...changes, updatedAt: new Date() })
       .where(eq(employeesTable.id, id));
     return null;
   });

@@ -1,3 +1,7 @@
+import { useSurveyRound } from "@/hooks/use-survey-round";
+import { useCanWrite } from "@/components/module-scope";
+import { SECTION_QUESTIONS, SURVEY_SECTIONS, type SectionAnswers } from "@workspace/db/survey-sections";
+import { SatisfactionSections } from "@/components/satisfaction-sections";
 import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -62,11 +66,11 @@ import {
 } from "@/lib/chart-palette";
 import { useToast } from "@/hooks/use-toast";
 import {
-  listSurveyRounds,
   createSurveyRound,
   updateSurveyRound,
   submitResponse,
   getRoundByDepartment,
+  getRoundSections,
   getOutstanding,
   listEmployees,
   MIN_REPORTABLE_RESPONSES,
@@ -104,22 +108,12 @@ export default function HrmsSatisfactionPage() {
   const [importOpen, setImportOpen] = useState(false);
   const { user } = useAuth();
   const mayImport = canImportHrms(user?.role);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
-
-  const { data: rounds } = useQuery({
-    queryKey: ["hrms-survey-rounds"],
-    queryFn: listSurveyRounds,
-  });
+  const canWrite = useCanWrite();
+  const { rounds, current, setSelectedId } = useSurveyRound();
   const { data: employees } = useQuery({
     queryKey: ["hrms-employees"],
     queryFn: () => listEmployees(),
   });
-
-  // Default to the newest round for the detail panels.
-  const current = useMemo(() => {
-    if (!rounds?.length) return null;
-    return rounds.find((r) => r.id === selectedId) ?? rounds[rounds.length - 1];
-  }, [rounds, selectedId]);
 
   const { data: byDept } = useQuery({
     queryKey: ["hrms-survey-dept", current?.id],
@@ -131,6 +125,14 @@ export default function HrmsSatisfactionPage() {
     queryFn: () => getOutstanding(current!.id),
     enabled: !!current && current.status === "open",
   });
+
+  const sectionsQuery = useQuery({
+    queryKey: ["hrms-survey-sections", current?.id],
+    queryFn: () => getRoundSections(current!.id),
+    enabled: !!current,
+    refetchOnWindowFocus: true,
+  });
+  const [sectionAnswers, setSectionAnswers] = useState<SectionAnswers>({});
 
   const [roundForm, setRoundForm] = useState({
     name: "",
@@ -177,6 +179,7 @@ export default function HrmsSatisfactionPage() {
     mutationFn: () =>
       submitResponse({
         roundId: current!.id,
+        sectionAnswers,
         employeeId: respForm.employeeId ? Number(respForm.employeeId) : null,
         npsScore: respForm.npsScore ? Number(respForm.npsScore) : null,
         esiScore: respForm.esiScore ? Number(respForm.esiScore) : null,
@@ -186,6 +189,9 @@ export default function HrmsSatisfactionPage() {
       qc.invalidateQueries({ queryKey: ["hrms-survey-rounds"] });
       qc.invalidateQueries({ queryKey: ["hrms-survey-dept"] });
       qc.invalidateQueries({ queryKey: ["hrms-survey-outstanding"] });
+      qc.invalidateQueries({ queryKey: ["hrms-survey-sections"] });
+      qc.invalidateQueries({ queryKey: ["hrms-dashboard"] });
+      setSectionAnswers({});
       setRespondOpen(false);
       setRespForm({ employeeId: "", npsScore: "", esiScore: "", comment: "" });
       toast({ title: "Response recorded" });
@@ -205,7 +211,7 @@ export default function HrmsSatisfactionPage() {
     [rounds],
   );
 
-  const openRound = (rounds ?? []).find((r) => r.status === "open");
+  const openRound = current?.status === "open" ? current : (rounds ?? []).find((r) => r.status === "open");
 
   /**
    * Rounds resolve by name or by period label, since a spreadsheet of last
@@ -232,12 +238,13 @@ export default function HrmsSatisfactionPage() {
             HRMS
           </Badge>
         </div>
-        <div className="flex gap-2">
+        <div className="flex gap-2 flex-wrap">
           {openRound && (
             <Button
               size="sm"
               variant="outline"
               className="gap-1.5"
+              disabled={!canWrite}
               onClick={() => {
                 setSelectedId(openRound.id);
                 setRespondOpen(true);
@@ -324,7 +331,7 @@ export default function HrmsSatisfactionPage() {
             <Tile
               label="ENP Score"
               value={current.nps ?? "—"}
-              sub="Net Promoter"
+              sub="Traditional eNPS (−100 to 100)"
               tone={
                 (current.nps ?? 0) >= 50
                   ? "text-emerald-600"
@@ -349,6 +356,13 @@ export default function HrmsSatisfactionPage() {
           </div>
         </>
       )}
+
+      <SatisfactionSections
+        scores={sectionsQuery.data}
+        loading={!!current && sectionsQuery.isPending}
+        error={sectionsQuery.isError}
+        retry={() => { void sectionsQuery.refetch(); }}
+      />
 
       <div className="bg-card border rounded-lg p-4">
         <div className="flex items-center gap-2 mb-3">
@@ -542,7 +556,7 @@ export default function HrmsSatisfactionPage() {
 
       {/* Record a response */}
       <Dialog open={respondOpen} onOpenChange={setRespondOpen}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-xl max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Record Response</DialogTitle>
           </DialogHeader>
@@ -570,10 +584,12 @@ export default function HrmsSatisfactionPage() {
                 is never shown against their score.
               </p>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label className="text-xs">NPS (0–10)</Label>
+                <Label htmlFor="survey-nps" className="text-xs">How likely are you to recommend this company as a place to work?</Label>
+                <p className="text-xs text-muted-foreground">Advocacy &amp; Company Promotion · 0 (not at all likely) to 10 (extremely likely)</p>
                 <Input
+                  id="survey-nps"
                   type="number"
                   min="0"
                   max="10"
@@ -595,6 +611,27 @@ export default function HrmsSatisfactionPage() {
                 />
               </div>
             </div>
+            <div className="space-y-4 border-t pt-3">
+              <p className="text-xs text-muted-foreground">Optional section questions · Rate each from 1 (least satisfied) to 5 (most satisfied). Leave unanswered if not applicable. Your NPS rating above also supplies Advocacy & Company Promotion.</p>
+              {(["eNPS", "ESI"] as const).map((category) => <fieldset key={category} className="space-y-3">
+                <legend className="text-sm font-semibold">{category}</legend>
+                {SURVEY_SECTIONS.filter((s) => s.category === category).map((section) => section.questions.filter((q) => SECTION_QUESTIONS.some((item) => item.id === q.id)).map((question) => <div key={question.id} className="space-y-1">
+                  <Label htmlFor={question.id} className="text-xs">{section.title}</Label>
+                  <p id={`${question.id}-help`} className="text-xs text-muted-foreground">{question.label}</p>
+                  <Select value={sectionAnswers[question.id]?.toString() ?? "unanswered"} onValueChange={(value) => setSectionAnswers((previous) => {
+                    const next = { ...previous };
+                    if (value === "unanswered") delete next[question.id]; else next[question.id] = Number(value);
+                    return next;
+                  })}>
+                    <SelectTrigger id={question.id} aria-describedby={`${question.id}-help`} className="h-9"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="unanswered">Not answered</SelectItem>
+                      {[1, 2, 3, 4, 5].map((rating) => <SelectItem key={rating} value={String(rating)}>{rating}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>))}
+              </fieldset>)}
+            </div>
             <div className="space-y-1.5">
               <Label className="text-xs">Comment</Label>
               <Textarea
@@ -608,7 +645,7 @@ export default function HrmsSatisfactionPage() {
             <Button variant="outline" size="sm" onClick={() => setRespondOpen(false)}>
               Cancel
             </Button>
-            <Button size="sm" onClick={() => respondMutation.mutate()}>
+            <Button size="sm" disabled={!canWrite || respondMutation.isPending} onClick={() => respondMutation.mutate()}>
               Record
             </Button>
           </DialogFooter>
@@ -635,6 +672,9 @@ export default function HrmsSatisfactionPage() {
           onImported={() => {
             qc.invalidateQueries({ queryKey: ["hrms-survey-rounds"] });
             qc.invalidateQueries({ queryKey: ["hrms-dashboard"] });
+            qc.invalidateQueries({ queryKey: ["hrms-survey-sections"] });
+            qc.invalidateQueries({ queryKey: ["hrms-survey-dept"] });
+            qc.invalidateQueries({ queryKey: ["hrms-survey-outstanding"] });
           }}
         />
       )}

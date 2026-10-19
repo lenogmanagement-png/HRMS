@@ -1,6 +1,6 @@
 import { EmployeeTrainingDirectory } from "@/components/employee-training-directory";
 import { useState, useMemo } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation } from "@tanstack/react-query";
 import {
   GraduationCap,
   Plus,
@@ -140,9 +140,8 @@ function Tile({
 }
 
 export default function HrmsTrainingPage() {
-  const qc = useQueryClient();
   const { toast } = useToast();
-  const [tab, setTab] = useState("matrix");
+  const [tab, setTab] = useState(new URLSearchParams(window.location.search).get("tab") === "targets" ? "targets" : "matrix");
   const [sessionOpen, setSessionOpen] = useState(false);
   const [attendOpen, setAttendOpen] = useState(false);
   const [attendSessionId, setAttendSessionId] = useState<number | null>(null);
@@ -200,15 +199,6 @@ export default function HrmsTrainingPage() {
     [deptRows],
   );
 
-  const refreshTraining = () => {
-    qc.invalidateQueries({ queryKey: ["hrms-training-directory"] });
-    qc.invalidateQueries({ queryKey: ["hrms-matrix"] });
-    qc.invalidateQueries({ queryKey: ["hrms-courses"] });
-    qc.invalidateQueries({ queryKey: ["hrms-sessions"] });
-    qc.invalidateQueries({ queryKey: ["hrms-expiring"] });
-    qc.invalidateQueries({ queryKey: ["hrms-training-summary"] });
-  };
-
   const [form, setForm] = useState({
     title: "",
     courseId: "",
@@ -235,7 +225,6 @@ export default function HrmsTrainingPage() {
         departmentScope: form.departmentScope || null,
       }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["hrms-sessions"] });
       setSessionOpen(false);
       setForm({
         title: "",
@@ -257,15 +246,13 @@ export default function HrmsTrainingPage() {
   const attendanceMutation = useMutation({
     mutationFn: () => recordAttendance(attendSessionId!, [...picked]),
     onSuccess: (r) => {
-      qc.invalidateQueries({ queryKey: ["hrms-training-directory"] });
-      qc.invalidateQueries({ queryKey: ["hrms-matrix"] });
-      qc.invalidateQueries({ queryKey: ["hrms-sessions"] });
-      qc.invalidateQueries({ queryKey: ["hrms-training-summary"] });
       setAttendOpen(false);
       setPicked(new Set());
       toast({
         title: `${r.added} attendee${r.added === 1 ? "" : "s"} recorded`,
-        description: "The competency matrix has been updated.",
+        description: r.alreadyRecordedEmployeeIds?.length
+          ? `${r.alreadyRecordedEmployeeIds.length} already recorded for this session. The competency matrix has been updated.`
+          : "The competency matrix has been updated.",
       });
     },
     onError: (e: Error) =>
@@ -615,7 +602,6 @@ export default function HrmsTrainingPage() {
             }}
             open={importOpen === "courses"}
             onOpenChange={(v) => setImportOpen(v ? "courses" : null)}
-            onImported={refreshTraining}
           />
           <SpreadsheetImportDialog
             title="Import Training Sessions"
@@ -631,7 +617,6 @@ export default function HrmsTrainingPage() {
             }}
             open={importOpen === "sessions"}
             onOpenChange={(v) => setImportOpen(v ? "sessions" : null)}
-            onImported={refreshTraining}
           />
           <SpreadsheetImportDialog
             title="Import Training Records"
@@ -653,7 +638,6 @@ export default function HrmsTrainingPage() {
             }
             open={importOpen === "records"}
             onOpenChange={(v) => setImportOpen(v ? "records" : null)}
-            onImported={refreshTraining}
           />
         </>
       )}
@@ -842,10 +826,10 @@ export default function HrmsTrainingPage() {
 function TargetsPanel() {
   const { user } = useAuth();
   const canEdit = !!user && (user.role === "super_admin" || user.role === "hr_super_admin" || !user.moduleViewOnly?.includes("hrms"));
-  const qc = useQueryClient();
   const { toast } = useToast();
   const thisYear = new Date().getFullYear();
-  const [year, setYear] = useState(thisYear);
+  const requestedYear = Number(new URLSearchParams(window.location.search).get("year"));
+  const [year, setYear] = useState(Number.isInteger(requestedYear)&&requestedYear>=2024&&requestedYear<=2100?requestedYear:thisYear);
   const [draft, setDraft] = useState<Record<number, string>>({});
 
   const { data: targets } = useQuery({
@@ -857,16 +841,13 @@ function TargetsPanel() {
     mutationFn: ({ deptId, hours }: { deptId: number; hours: number }) =>
       setTrainingTarget(deptId, year, hours),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["hrms-targets", year] });
-      qc.invalidateQueries({ queryKey: ["hrms-dashboard"] });
-      qc.invalidateQueries({ queryKey: ["hrms-training-directory"] });
       toast({ title: "Target saved" });
     },
     onError: (e: Error) =>
       toast({ title: "Could not save", description: e.message, variant: "destructive" }),
   });
 
-  const years = [thisYear - 1, thisYear, thisYear + 1];
+  const years = Array.from({length:Math.max(thisYear+1,year)-2024+1},(_,i)=>2024+i);
 
   return (
     <div className="space-y-3">

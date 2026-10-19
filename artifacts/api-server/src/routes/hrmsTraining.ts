@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { eq, asc, desc, and, sql, inArray } from "drizzle-orm";
+import { eq, asc, desc, sql } from "drizzle-orm";
 import {
   db,
   hrmsCoursesTable,
@@ -12,6 +12,7 @@ import {
   insertHrmsTrainingRecordSchema,
   expiryFrom,
 } from "@workspace/db";
+import { duplicateAttendance } from "../lib/trainingDuplicates";
 import { requireModule } from "../middlewares/auth";
 
 const router: IRouter = Router();
@@ -248,36 +249,21 @@ router.post(
       );
       const inserted = [];
       for (const value of missing) {
-        const [prior] = completedDate
-          ? await tx
-              .select()
-              .from(hrmsTrainingRecordsTable)
-              .where(
-                and(
-                  eq(hrmsTrainingRecordsTable.employeeId, value.employeeId),
-                  eq(hrmsTrainingRecordsTable.courseId, value.courseId),
-                  eq(hrmsTrainingRecordsTable.completedDate, completedDate),
-                ),
-              )
-          : [];
-        if (prior) {
-          // Link a manually entered completion instead of counting the same training twice.
-          if (!prior.sessionId)
-            await tx
-              .update(hrmsTrainingRecordsTable)
-              .set({ sessionId: session.id, updatedAt: new Date() })
-              .where(eq(hrmsTrainingRecordsTable.id, prior.id));
-          continue;
-        }
         const [created] = await tx
           .insert(hrmsTrainingRecordsTable)
           .values(value)
           .returning();
         inserted.push(created);
       }
-      return inserted;
+      return {
+        added: inserted.length,
+        records: inserted,
+        alreadyRecordedEmployeeIds: [...new Set(
+          existing.filter((r) => employeeIds.includes(r.employeeId)).map((r) => r.employeeId),
+        )],
+      };
     });
-    res.status(201).json({ added: inserted.length, records: inserted });
+    res.status(201).json(inserted);
   },
 );
 
@@ -421,16 +407,7 @@ router.post("/hrms/training/records", async (req, res): Promise<void> => {
       .select()
       .from(hrmsTrainingRecordsTable)
       .where(eq(hrmsTrainingRecordsTable.employeeId, parsed.data.employeeId));
-    if (
-      candidates.some(
-        (r) =>
-          (parsed.data.sessionId && r.sessionId === parsed.data.sessionId) ||
-          (parsed.data.courseId &&
-            parsed.data.completedDate &&
-            r.courseId === parsed.data.courseId &&
-            r.completedDate === parsed.data.completedDate),
-      )
-    )
+    if (candidates.some((r) => duplicateAttendance(parsed.data, r)))
       return null;
     const [row] = await tx
       .insert(hrmsTrainingRecordsTable)
@@ -475,17 +452,7 @@ router.patch("/hrms/training/records/:id", async (req, res): Promise<void> => {
       .select()
       .from(hrmsTrainingRecordsTable)
       .where(eq(hrmsTrainingRecordsTable.employeeId, parsed.data.employeeId));
-    if (
-      candidates.some(
-        (r) =>
-          r.id !== id &&
-          ((parsed.data.sessionId && r.sessionId === parsed.data.sessionId) ||
-            (parsed.data.courseId &&
-              parsed.data.completedDate &&
-              r.courseId === parsed.data.courseId &&
-              r.completedDate === parsed.data.completedDate)),
-      )
-    )
+    if (candidates.some((r) => r.id !== id && duplicateAttendance(parsed.data, r)))
       return null;
     const [row] = await tx
       .update(hrmsTrainingRecordsTable)

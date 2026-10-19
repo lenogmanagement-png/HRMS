@@ -15,8 +15,11 @@ import {
 import { requireModule, isModuleViewOnly } from "../middlewares/auth";
 import {
   summarizeTraining,
+  trainingDateReview,
   validateTrainingDocument,
 } from "../lib/trainingDirectory";
+
+import { duplicateAttendance, potentialDuplicateIds } from "../lib/trainingDuplicates";
 
 const router: IRouter = Router();
 router.use("/hrms/training/directory", requireModule("hrms"));
@@ -51,6 +54,7 @@ const input = z
   .strict();
 
 router.get("/hrms/training/directory", async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
   const year = Number(req.query.year ?? new Date().getFullYear());
   if (!Number.isInteger(year) || year < 2000 || year > 2100) {
     res
@@ -91,6 +95,7 @@ router.get("/hrms/training/directory", async (req, res) => {
       status: records.status,
       sessionId: records.sessionId,
       sessionStatus: sessions.status,
+      sessionDate: sessions.sessionDate,
       certificateRequired: sql<boolean>`coalesce(${records.certificateRequired}, ${courses.hseCertificateKey} IS NOT NULL, false)`,
       certificateReceived: records.certificateReceived,
       fileName: documents.fileName,
@@ -105,7 +110,16 @@ router.get("/hrms/training/directory", async (req, res) => {
     canEdit: !isModuleViewOnly(req.user!, "hrms"),
     employees: employees.map((e) => ({
       ...e,
-      history: history.filter((r) => r.employeeId === e.id),
+      potentialDuplicateCount: history.filter(
+        (r) => r.employeeId === e.id && potentialDuplicateIds(r, history).length > 0,
+      ).length,
+      history: history
+        .filter((r) => r.employeeId === e.id)
+        .map((r) => ({
+          ...r,
+          dateReview: trainingDateReview(r),
+          potentialDuplicateRecordIds: potentialDuplicateIds(r, history),
+        })),
       ...summarizeTraining(
         history.filter((r) => r.employeeId === e.id),
         year,
@@ -150,13 +164,7 @@ router.post("/hrms/training/directory/records", async (req, res) => {
           eq(records.completedDate, data.completedDate),
         ),
       );
-    if (
-      matches.some(
-        (r) =>
-          (data.courseId && r.courseId === data.courseId) ||
-          r.trainingName?.toLowerCase() === data.trainingName.toLowerCase(),
-      )
-    )
+    if (matches.some((r) => duplicateAttendance(data, r)))
       return null;
     const [created] = await tx
       .insert(records)
@@ -173,12 +181,10 @@ router.post("/hrms/training/directory/records", async (req, res) => {
     return created;
   });
   if (!result) {
-    res
-      .status(409)
-      .json({
-        error:
-          "This training is already recorded on that date. Update the existing record or its session attendance.",
-      });
+    res.status(409).json({
+      error:
+        "This training is already recorded on that date. Update the existing record or its session attendance.",
+    });
     return;
   }
   res.status(201).json(result);
@@ -225,12 +231,8 @@ router.patch("/hrms/training/directory/records/:id", async (req, res) => {
         ),
       );
     if (
-      matches.some(
-        (r) =>
-          r.id !== existing.id &&
-          ((data.courseId && r.courseId === data.courseId) ||
-            r.trainingName?.toLowerCase() === data.trainingName.toLowerCase()),
-      )
+      matches.some((r) => r.id !== existing.id &&
+        duplicateAttendance({ ...data, sessionId: existing.sessionId }, r))
     )
       return {
         code: 409,

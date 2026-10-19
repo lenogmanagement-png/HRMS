@@ -1,5 +1,6 @@
+import { calculateSurveySections } from "@workspace/db/survey-sections";
 import { Router, type IRouter } from "express";
-import { eq, asc, desc, sql } from "drizzle-orm";
+import { and, eq, asc, desc, sql } from "drizzle-orm";
 import {
   db,
   hrmsSurveyRoundsTable,
@@ -204,6 +205,31 @@ router.get("/hrms/survey/rounds/:id/outstanding", async (req, res): Promise<void
     ORDER BY e.emp_code
   `);
   res.json(rows.rows ?? rows);
+});
+
+/** Round section aggregates. Department slices retain the existing anonymity threshold. */
+router.get("/hrms/survey/rounds/:id/sections", async (req, res): Promise<void> => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) {
+    res.status(400).json({ error: "Invalid id" });
+    return;
+  }
+  const departmentId = req.query.departmentId === undefined ? null : Number(req.query.departmentId);
+  if (departmentId !== null && (!Number.isInteger(departmentId) || departmentId < 1)) {
+    res.status(400).json({ error: "Invalid department id" });
+    return;
+  }
+  const [round] = await db.select({ id: hrmsSurveyRoundsTable.id }).from(hrmsSurveyRoundsTable).where(eq(hrmsSurveyRoundsTable.id, id));
+  if (!round) {
+    res.status(404).json({ error: "Survey round not found" });
+    return;
+  }
+  const responses = await db.select({ npsScore: hrmsSurveyResponsesTable.npsScore, sectionAnswers: hrmsSurveyResponsesTable.sectionAnswers })
+    .from(hrmsSurveyResponsesTable).where(and(
+      eq(hrmsSurveyResponsesTable.roundId, id),
+      departmentId === null ? undefined : eq(hrmsSurveyResponsesTable.departmentId, departmentId),
+    ));
+  res.json(calculateSurveySections(responses, departmentId === null ? 0 : MIN_REPORTABLE_RESPONSES));
 });
 
 // ─── Aggregates ────────────────────────────────────────────────────────

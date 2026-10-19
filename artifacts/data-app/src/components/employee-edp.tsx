@@ -10,15 +10,13 @@ import { useToast } from "@/hooks/use-toast";
 import { updateEmployeeEdp, type Employee } from "@/lib/hrms-api";
 
 export function EdpDueCell({ employee, onClick }: { employee: Employee; onClick: () => void }) {
-  const label = employee.edpApplicable
-    ? employee.edpDeadline ?? "Join date not recorded"
-    : employee.employmentType === "Intern" || employee.probationMonths != null ? "Not applicable" : "Not classified";
+  const label = employee.edpDeadline ?? "Not Available";
   return (
     <button type="button" onClick={onClick} title={`View EDP assessment for ${employee.fullName}`}
       aria-label={`View EDP assessment for ${employee.fullName}: ${label}${employee.edpStatus ? `, ${employee.edpStatus}` : ""}`}
       className={`text-left rounded-sm hover:underline focus-visible:outline focus-visible:outline-2 ${employee.edpReminder ? "text-red-600 dark:text-red-400 font-semibold" : ""}`}>
       <span className="whitespace-nowrap">{label}</span>
-      {employee.edpStatus && <span className="block text-[10px]">{employee.edpStatus}{employee.edpCompletedDate && ` · ${employee.edpCompletedDate}`}</span>}
+      {employee.edpStatus && <span className="block text-[10px]">{employee.probationStatus === "Confirmed" ? "Confirmed" : employee.edpStatus}{employee.edpCompletedDate && ` · ${employee.edpCompletedDate}`}</span>}
     </button>
   );
 }
@@ -26,34 +24,38 @@ export function EdpDueCell({ employee, onClick }: { employee: Employee; onClick:
 export function EdpReminder({ employees, onSelect }: { employees: Employee[]; onSelect: (id: number) => void }) {
   const [open, setOpen] = useState(false);
   const due = employees.filter((e) => e.edpReminder).sort((a, b) => (a.edpDeadline ?? "").localeCompare(b.edpDeadline ?? ""));
-  const overdue = due.filter((e) => e.edpStatus === "Overdue").length;
+  const message = due.length === 1
+    ? `EDP Reminder: 1 employee's probation ends within 30 days: ${due[0].fullName}`
+    : `EDP Reminder: ${due.length} employees require attention: ${due.map((e) => e.fullName).join(", ")}`;
   return (
     <>
       {due.length > 0 && <button type="button" onClick={() => setOpen(true)}
         className="flex items-start gap-2 w-full text-left rounded-lg border border-red-300 bg-red-50 dark:bg-red-950/30 p-3 text-xs text-red-900 dark:text-red-200"
-        aria-label={`View EDP reminders: ${due.length} assessments need attention`}>
+        aria-label={message} aria-haspopup="dialog">
         <CalendarClock className="w-4 h-4 shrink-0 mt-0.5" />
-        <span><span className="block font-medium">EDP probation reminder: {overdue} overdue and {due.length - overdue} due within 30 days</span>
-          <span className="block mt-0.5">{due.slice(0, 4).map((e) => e.fullName).join(", ")}{due.length > 4 ? " …" : ""}. Click to view assessments.</span>
+        <span className="min-w-0 break-words"><span className="block font-medium">{message}</span>
+          <span className="block mt-0.5">Click to view EDP details.</span>
         </span>
       </button>}
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-3xl max-h-[85vh] overflow-auto">
+        <DialogContent className="max-w-5xl max-h-[85vh] overflow-auto">
           <DialogHeader>
-            <DialogTitle>EDP assessments approaching or overdue</DialogTitle>
-            <DialogDescription>Active employees confirmed as having 3-month probation. Completed assessments and interns are excluded.</DialogDescription>
+            <DialogTitle>EDP assessments due within 30 days</DialogTitle>
+            <DialogDescription>FTE employees with pending EDP assessments due today or within the next 30 Malaysia calendar days. Historical dates do not generate reminders. Confirmed employees, approved exemptions, unclassified employees, ICS employees and interns are excluded.</DialogDescription>
           </DialogHeader>
           <Table aria-label="EDP reminder employees">
             <TableHeader><TableRow>
-              <TableHead>Employee Name</TableHead><TableHead>Join Date</TableHead><TableHead>EDP Due Date</TableHead><TableHead>EDP Status</TableHead>
+              <TableHead>Employee Name</TableHead><TableHead>Employee Code</TableHead><TableHead>Join Date</TableHead><TableHead>EDP Due Date</TableHead><TableHead>Days Remaining</TableHead><TableHead>EDP Status</TableHead>
             </TableRow></TableHeader>
             <TableBody>{due.map((e) => <TableRow key={e.id}>
-              <TableCell><button type="button" className="underline text-left" onClick={() => onSelect(e.id)}>{e.fullName}</button></TableCell>
-              <TableCell>{e.joinDate ?? "—"}</TableCell>
+              <TableCell><button type="button" className="underline text-left" onClick={() => { setOpen(false); onSelect(e.id); }}>{e.fullName}</button></TableCell>
+              <TableCell>{e.empCode}</TableCell>
+              <TableCell className="whitespace-nowrap">{e.joinDate ?? "—"}</TableCell>
               <TableCell className="text-red-600 dark:text-red-400 font-semibold">{e.edpDeadline}</TableCell>
+              <TableCell className="text-red-600 dark:text-red-400 tabular-nums">{e.edpDaysRemaining}</TableCell>
               <TableCell>{e.edpStatus}</TableCell>
             </TableRow>)}
-              {!due.length && <TableRow><TableCell colSpan={4}>No EDP assessments need attention.</TableCell></TableRow>}
+              {!due.length && <TableRow><TableCell colSpan={6}>No EDP assessments need attention.</TableCell></TableRow>}
             </TableBody>
           </Table>
         </DialogContent>
@@ -62,17 +64,23 @@ export function EdpReminder({ employees, onSelect }: { employees: Employee[]; on
   );
 }
 
+const malaysiaToday = () => new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Kuala_Lumpur", year: "numeric", month: "2-digit", day: "2-digit",
+}).format(new Date());
+
 /** Mounted by employee ID so refreshing a row never discards an HR user's edits. */
 export function EdpAssessmentDialog({ employee, canManage, onClose }: {
   employee: Employee; canManage: boolean; onClose: () => void;
 }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  const [months, setMonths] = useState(employee.probationMonths?.toString() ?? "");
-  const [dueDate, setDueDate] = useState(employee.edpDueDate ?? "");
-  const [completionDate, setCompletionDate] = useState(new Date().toISOString().slice(0, 10));
+  const [classification, setClassification] = useState(
+    employee.probationStatus === "Confirmed" ? "confirmed" : employee.probationStatus === "On Probation" ? "pending"
+      : employee.probationStatus === "Not Applicable" ? "not_applicable" : "unclassified",
+  );
+  const [approved, setApproved] = useState(false);
+  const [completionDate, setCompletionDate] = useState(employee.edpCompletedDate ?? malaysiaToday());
   const [error, setError] = useState("");
-  const settingsDirty = months !== (employee.probationMonths?.toString() ?? "") || dueDate !== (employee.edpDueDate ?? "");
   const mutation = useMutation({
     mutationFn: (input: Parameters<typeof updateEmployeeEdp>[1]) => updateEmployeeEdp(employee.id, input),
     onSuccess: async () => {
@@ -87,38 +95,54 @@ export function EdpAssessmentDialog({ employee, canManage, onClose }: {
       <DialogContent className="max-w-lg max-h-[90vh] overflow-auto">
         <DialogHeader>
           <DialogTitle>EDP assessment — {employee.fullName}</DialogTitle>
-          <DialogDescription>Only confirmed 3-month probation employees are included. Interns are excluded.</DialogDescription>
+          <DialogDescription>The audit date is join date + 90 calendar days for every employee type and does not establish EDP completion. Only eligible pending FTEs due today through the next 30 days receive reminders, using Malaysia time. Historical dates remain visible without reminders.</DialogDescription>
         </DialogHeader>
         <dl className="grid grid-cols-2 gap-2 text-sm">
+          <dt>Employee Code</dt><dd>{employee.empCode}</dd>
+          <dt>Probation Status</dt><dd>{employee.probationStatus}</dd>
           <dt>Join Date</dt><dd>{employee.joinDate ?? "Not recorded"}</dd>
-          <dt>EDP Due Date</dt><dd className={employee.edpReminder ? "text-red-600 dark:text-red-400 font-semibold" : ""}>{employee.edpDeadline ?? "—"}</dd>
-          <dt>EDP Status</dt><dd>{employee.edpStatus ?? "Not applicable / not classified"}</dd>
+          <dt>EDP Due Date</dt><dd className={employee.edpReminder ? "text-red-600 dark:text-red-400 font-semibold" : ""}>{employee.edpDeadline ?? "Not Available"}</dd>
+          <dt>Reminder Start Date</dt><dd>{employee.edpReminderStartDate ?? "—"}</dd>
+          <dt>Days Remaining</dt><dd>{employee.edpDaysRemaining ?? "—"}</dd>
+          <dt>EDP Status</dt><dd>{employee.probationStatus === "Confirmed" ? "Confirmed" : employee.edpStatus ?? employee.probationStatus}</dd>
           {employee.edpCompletedDate && <><dt>Completed on</dt><dd>{employee.edpCompletedDate}</dd></>}
         </dl>
-        {canManage ? <>
+        {employee.employmentType !== "FTE" ? (
+          <p className="text-xs text-muted-foreground">EDP reminders are Not Applicable to ICS employees and interns. Their calculated dates are shown for audit reference only.</p>
+        ) : canManage ? (
           <form className="space-y-3 border-t pt-3" onSubmit={(event) => {
             event.preventDefault();
-            mutation.mutate({ probationMonths: months === "" ? null : Number(months), edpDueDate: dueDate || null });
+            if (classification === "unclassified") return;
+            mutation.mutate({
+              classification: classification as "pending" | "confirmed" | "not_applicable",
+              ...(classification === "confirmed" ? { edpCompletedDate: completionDate } : {}),
+              ...(classification === "not_applicable" ? { notApplicableApproved: approved } : {}),
+            });
           }}>
             <div className="space-y-1">
-              <Label htmlFor="edp-probation-months">Probation period (calendar months)</Label>
-              <Input id="edp-probation-months" type="number" min={0} max={120} step={1} value={months} onChange={(e) => setMonths(e.target.value)} />
-              <p className="text-xs text-muted-foreground">Blank = not recorded; 0 = no probation. Enter 3 only when HR has confirmed a 3-month probation requirement.</p>
+              <Label htmlFor="edp-classification">EDP classification</Label>
+              <select id="edp-classification" value={classification} onChange={(event) => { setClassification(event.target.value); setApproved(false); }}
+                className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                disabled={mutation.isPending}>
+                <option value="unclassified" disabled>Not classified — select after HR review</option>
+                <option value="pending" disabled={!!employee.edpCompletedDate}>EDP Pending / On Probation</option>
+                <option value="confirmed">Confirmed</option>
+                <option value="not_applicable" disabled={!!employee.edpCompletedDate}>Not Applicable (HR approved)</option>
+              </select>
+              <p className="text-xs text-muted-foreground">Review this employee's EDP records before saving. A join date alone does not establish an incomplete assessment.</p>
             </div>
-            <div className="space-y-1">
-              <Label htmlFor="edp-recorded-due">Recorded EDP due date (optional)</Label>
-              <Input id="edp-recorded-due" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
-              <p className="text-xs text-muted-foreground">A recorded date takes priority. Otherwise the deadline is Join Date plus 3 calendar months.</p>
-            </div>
-            <Button type="submit" disabled={mutation.isPending}>Save probation settings</Button>
+            {classification === "confirmed" && <div className="space-y-1">
+              <Label htmlFor="edp-completion-date">EDP completion date</Label>
+              <Input id="edp-completion-date" type="date" required min={employee.joinDate ?? undefined} max={malaysiaToday()} value={completionDate} onChange={(event) => setCompletionDate(event.target.value)} />
+              <p className="text-xs text-muted-foreground">Confirm only after the required EDP process is complete.</p>
+            </div>}
+            {classification === "not_applicable" && <label className="flex items-start gap-2 text-xs">
+              <input type="checkbox" className="mt-0.5" checked={approved} onChange={(event) => setApproved(event.target.checked)} />
+              <span>I have reviewed this employee and explicitly approve EDP as Not Applicable.</span>
+            </label>}
+            <Button type="submit" disabled={mutation.isPending || classification === "unclassified" || (classification === "confirmed" && !completionDate) || (classification === "not_applicable" && !approved)}>Save EDP classification</Button>
           </form>
-          {employee.edpApplicable && !employee.edpCompletedDate && <div className="space-y-2 border-t pt-3">
-            <Label htmlFor="edp-completion-date">Completion date</Label>
-            <Input id="edp-completion-date" type="date" min={employee.joinDate ?? undefined} max={new Date().toISOString().slice(0, 10)} value={completionDate} onChange={(e) => setCompletionDate(e.target.value)} />
-            {settingsDirty && <p className="text-xs text-muted-foreground">Save probation settings before completing the assessment.</p>}
-            <Button disabled={mutation.isPending || !completionDate || settingsDirty} onClick={() => mutation.mutate({ edpCompletedDate: completionDate })}>Mark as Completed</Button>
-          </div>}
-        </> : <p className="text-xs text-muted-foreground">An HR super admin can update probation settings and record completion.</p>}
+        ) : <p className="text-xs text-muted-foreground">An HR super admin can review and classify this employee's EDP assessment.</p>}
         {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
       </DialogContent>
     </Dialog>

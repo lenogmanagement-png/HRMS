@@ -91,7 +91,7 @@ export const employeesTable = pgTable("employees", {
   joinDate: date("join_date"),
   // Explicit HR classification. Null means unknown; never infer from FTE/ICS.
   probationMonths: integer("probation_months"),
-  // A recorded deadline wins over the calculated join date + 3 months.
+  // Historical recorded date retained; the EDP display is calculated as join date + 90 days.
   edpDueDate: date("edp_due_date"),
   edpCompletedDate: date("edp_completed_date"),
   /**

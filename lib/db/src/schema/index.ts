@@ -11,3 +11,4 @@ export * from "./sessions";
 export * from "./ssoIdentities";
 export * from "./subDepartments";
 export * from "./users";
+export * from "./hrmsTrainingBudgets";

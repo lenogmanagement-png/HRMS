@@ -1,5 +1,5 @@
 import { Switch, Route, Router as WouterRouter, Redirect } from "wouter";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/not-found";
@@ -20,13 +20,7 @@ import HrmsRecruitment from "@/pages/hrms-recruitment";
 import HrmsSatisfaction from "@/pages/hrms-satisfaction";
 import HrmsDashboard from "@/pages/hrms-dashboard";
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      refetchOnWindowFocus: false,
-    },
-  },
-});
+import { queryClient } from "@/lib/query-client";
 
 // Where a signed-out visitor was headed, so Lenog brings them back there.
 // The full browser path, base included, because the server redirects to it

@@ -93,7 +93,7 @@ export function SpreadsheetImportDialog({
   createRow: (values: Record<string, unknown>) => Promise<unknown>;
   open: boolean;
   onOpenChange: (v: boolean) => void;
-  onImported: () => void;
+  onImported?: () => void;
 }) {
   const { toast } = useToast();
   const [rows, setRows] = useState<ParsedRow[]>([]);
@@ -220,7 +220,7 @@ export function SpreadsheetImportDialog({
     }
     setImporting(false);
     setResults({ ok, failed });
-    if (ok > 0) onImported();
+    if (ok > 0) onImported?.();
   }
 
   const invalid = rows.filter((r) => r._error).length;
