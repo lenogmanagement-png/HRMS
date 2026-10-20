@@ -67,7 +67,9 @@ export const hrmsSurveyResponsesTable = pgTable(
     employeeId: integer("employee_id").references(() => employeesTable.id, {
       onDelete: "set null",
     }),
-    departmentId: integer("department_id").references(() => hrmsDepartmentsTable.id),
+    departmentId: integer("department_id").references(
+      () => hrmsDepartmentsTable.id,
+    ),
 
     // Standard NPS question, 0–10. Promoter 9–10, passive 7–8, detractor 0–6.
     npsScore: integer("nps_score"),
@@ -76,12 +78,18 @@ export const hrmsSurveyResponsesTable = pgTable(
     comment: text("comment"),
     // Optional question answers on the same response; legacy responses stay intact.
     sectionAnswers: jsonb("section_answers").$type<SectionAnswers>(),
+    // Opaque stable source response ID for repeat-safe anonymous Excel imports.
+    importKey: text("import_key"),
 
     submittedAt: timestamp("submitted_at").notNull().defaultNow(),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => ({
     roundIdx: index("hrms_survey_round_idx").on(t.roundId),
+    onePerImportKey: uniqueIndex("hrms_survey_round_import_key_idx").on(
+      t.roundId,
+      t.importKey,
+    ),
     // One response per person per round. Anonymous rows (NULL employeeId)
     // are exempt, since NULLs do not collide in a unique index.
     onePerEmployee: uniqueIndex("hrms_survey_round_employee_idx").on(
@@ -92,6 +100,32 @@ export const hrmsSurveyResponsesTable = pgTable(
 );
 
 export const SURVEY_STATUSES = ["draft", "open", "closed"] as const;
+
+/** Temporary HR-only validation state; never counted as survey responses. */
+export const hrmsSurveyImportPreviewsTable = pgTable(
+  "hrms_survey_import_previews",
+  {
+    token: text("token").primaryKey(),
+    userId: integer("user_id").notNull(),
+    roundId: integer("round_id")
+      .notNull()
+      .references(() => hrmsSurveyRoundsTable.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at").notNull(),
+    rows: jsonb("rows")
+      .$type<(typeof hrmsSurveyResponsesTable.$inferInsert)[]>()
+      .notNull(),
+    duplicates: integer("duplicates").notNull(),
+    invalid: integer("invalid").notNull(),
+    result: jsonb("result").$type<{
+      imported: number;
+      duplicates: number;
+      invalid: number;
+    }>(),
+  },
+  (t) => ({
+    expiryIdx: index("hrms_survey_import_expiry_idx").on(t.expiresAt),
+  }),
+);
 
 /**
  * Minimum responses before a department breakdown is reported. Below this a
@@ -110,7 +144,9 @@ export function calculateNps(scores: number[]): number | null {
   return Math.round(((promoters - detractors) / valid.length) * 100);
 }
 
-export function classifyNps(score: number): "promoter" | "passive" | "detractor" {
+export function classifyNps(
+  score: number,
+): "promoter" | "passive" | "detractor" {
   if (score >= 9) return "promoter";
   if (score >= 7) return "passive";
   return "detractor";
@@ -139,12 +175,19 @@ export const insertHrmsSurveyResponseSchema = createInsertSchema(
   {
     npsScore: z.number().int().min(0).max(10).nullable(),
     esiScore: z.union([z.string(), z.number()]).nullable(),
-    sectionAnswers: z.record(z.string(), z.number().min(1).max(5))
-      .refine((answers) => Object.keys(answers).every((id) => SECTION_QUESTIONS.some((q) => q.id === id)), "Unknown section question")
+    sectionAnswers: z
+      .record(z.string(), z.number().min(1).max(5))
+      .refine(
+        (answers) =>
+          Object.keys(answers).every((id) =>
+            SECTION_QUESTIONS.some((q) => q.id === id),
+          ),
+        "Unknown section question",
+      )
       .nullable(),
   },
 )
-  .omit({ id: true, createdAt: true, submittedAt: true })
+  .omit({ id: true, createdAt: true, submittedAt: true, importKey: true })
   .partial({
     employeeId: true,
     departmentId: true,

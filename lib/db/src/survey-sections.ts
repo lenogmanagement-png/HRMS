@@ -171,6 +171,7 @@ export function calculateSurveySections(
     };
   });
 }
-export type SurveySectionScore = ReturnType<
-  typeof calculateSurveySections
->[number];
+export type SurveySectionScore = Omit<ReturnType<typeof calculateSurveySections>[number], "answers" | "respondents"> & {
+  answers: number | null;
+  respondents: number | null;
+};

@@ -13,10 +13,12 @@ import {
   MIN_REPORTABLE_RESPONSES,
 } from "@workspace/db";
 import { requireModule } from "../middlewares/auth";
+import surveyImportRouter from "./hrmsSurveyImport";
 
 const router: IRouter = Router();
 
 router.use("/hrms/survey", requireModule("hrms"));
+router.use(surveyImportRouter);
 
 // ─── Rounds ────────────────────────────────────────────────────────────
 
@@ -229,7 +231,11 @@ router.get("/hrms/survey/rounds/:id/sections", async (req, res): Promise<void> =
       eq(hrmsSurveyResponsesTable.roundId, id),
       departmentId === null ? undefined : eq(hrmsSurveyResponsesTable.departmentId, departmentId),
     ));
-  res.json(calculateSurveySections(responses, departmentId === null ? 0 : MIN_REPORTABLE_RESPONSES));
+  res.json(calculateSurveySections(responses, departmentId === null ? 0 : MIN_REPORTABLE_RESPONSES).map((section) =>
+    departmentId !== null && !section.reportable
+      ? { ...section, answers: null, respondents: null }
+      : section,
+  ));
 });
 
 // ─── Aggregates ────────────────────────────────────────────────────────
@@ -254,6 +260,8 @@ router.get("/hrms/survey/rounds/:id/by-department", async (req, res): Promise<vo
            count(*) FILTER (WHERE r.nps_score >= 9)::int   AS promoters,
            count(*) FILTER (WHERE r.nps_score <= 6)::int   AS detractors,
            count(r.nps_score)::int                         AS nps_responses,
+           count(*) FILTER (WHERE r.nps_score BETWEEN 0 AND 10)::int AS valid_nps_responses,
+           count(*) FILTER (WHERE r.esi_score BETWEEN 1 AND 5)::int AS valid_esi_responses,
            AVG(r.esi_score)                                AS avg_esi
     FROM hrms_survey_responses r
     LEFT JOIN hrms_departments d ON d.id = r.department_id
@@ -266,15 +274,15 @@ router.get("/hrms/survey/rounds/:id/by-department", async (req, res): Promise<vo
       const reportable = r.responses >= MIN_REPORTABLE_RESPONSES;
       return {
         department: r.department,
-        responses: r.responses,
+        responses: reportable ? r.responses : null,
         reportable,
         suppressedReason: reportable
           ? null
           : `Fewer than ${MIN_REPORTABLE_RESPONSES} responses — scores withheld to protect respondent anonymity.`,
-        nps: reportable && r.nps_responses > 0
+        nps: r.valid_nps_responses >= MIN_REPORTABLE_RESPONSES && r.nps_responses > 0
           ? Math.round(((r.promoters - r.detractors) / r.nps_responses) * 100)
           : null,
-        esi: reportable && r.avg_esi != null
+        esi: r.valid_esi_responses >= MIN_REPORTABLE_RESPONSES && r.avg_esi != null
           ? Number(Number(r.avg_esi).toFixed(2))
           : null,
       };

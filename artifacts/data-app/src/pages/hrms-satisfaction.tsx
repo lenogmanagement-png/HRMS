@@ -429,7 +429,7 @@ export default function HrmsSatisfactionPage() {
                 <TableRow key={i}>
                   <TableCell className="text-xs">{d.department ?? "—"}</TableCell>
                   <TableCell className="text-xs text-right tabular-nums">
-                    {d.responses}
+                    {d.responses ?? "withheld"}
                   </TableCell>
                   <TableCell className="text-xs text-right tabular-nums">
                     {d.reportable ? (

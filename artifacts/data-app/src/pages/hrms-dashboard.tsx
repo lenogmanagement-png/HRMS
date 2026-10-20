@@ -1,5 +1,6 @@
 import { AnnualTrainingDashboard } from "@/components/annual-training-dashboard";
 import { SatisfactionSections } from "@/components/satisfaction-sections";
+import { SatisfactionExcelUpload } from "@/components/satisfaction-excel-upload";
 import { useSurveyRound } from "@/hooks/use-survey-round";
 import { getRoundSections } from "@/lib/hrms-api";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
@@ -286,13 +287,14 @@ interface DashboardData {
   satisfaction: {
     trend: { period: string; nps: number | null; esi: string | null; source: string }[];
     byDepartment: {
-      department: string | null; responses: number; reportable: boolean;
+      department: string | null; responses: number | null; reportable: boolean;
       nps: number | null; esi: number | null;
     }[];
     latest: {
       period: string;
-      responses: number;
+      responses: number | null;
       computed: boolean;
+      suppressedReason: string | null;
       nps: number | null;
       esi: number | null;
       promoters: number | null;
@@ -1921,6 +1923,8 @@ export default function HrmsDashboardPage() {
             Employee Satisfaction
           </SectionHeader>
 
+          <SatisfactionExcelUpload />
+
           <div className="flex items-center gap-3 flex-wrap">
             <label htmlFor="dashboard-survey-round" className="text-xs font-medium">Survey round</label>
             <Select value={surveyRound.current ? String(surveyRound.current.id) : undefined} onValueChange={(id) => surveyRound.setSelectedId(Number(id))}>
@@ -1956,7 +1960,7 @@ export default function HrmsDashboardPage() {
               icon={<Send className="w-5 h-5" />}
               label="Response Rate"
               value={
-                sat && headcount > 0
+                sat && sat.responses !== null && headcount > 0
                   ? `${Math.round((sat.responses / headcount) * 100)}%`
                   : "—"
               }
@@ -1979,7 +1983,11 @@ export default function HrmsDashboardPage() {
             />
           </div>
 
-          {sat && !sat.computed && (
+          {sat?.suppressedReason && (
+            <p role="status" className="text-xs text-muted-foreground">{sat.suppressedReason}</p>
+          )}
+
+          {sat && !sat.computed && departmentId === "all" && (
             <p className="text-[10px] text-muted-foreground mt-2">
               The latest round carries a company-wide score only — individual
               responses were not captured for it, so the promoter and detractor
@@ -2004,7 +2012,7 @@ export default function HrmsDashboardPage() {
                   cols={["Department", "Responses", "ENP"]}
                   rows={data.satisfaction.byDepartment.map((r) => [
                     r.department ?? "—",
-                    r.responses,
+                    r.responses ?? "withheld",
                     r.reportable ? (r.nps ?? "—") : "withheld",
                   ])}
                 />
@@ -2045,7 +2053,7 @@ export default function HrmsDashboardPage() {
                   cols={["Department", "Responses", "ESI"]}
                   rows={data.satisfaction.byDepartment.map((r) => [
                     r.department ?? "—",
-                    r.responses,
+                    r.responses ?? "withheld",
                     r.reportable ? (r.esi?.toFixed(1) ?? "—") : "withheld",
                   ])}
                 />

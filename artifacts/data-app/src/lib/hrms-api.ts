@@ -976,7 +976,7 @@ export interface SurveyRound {
 
 export interface DepartmentScore {
   department: string | null;
-  responses: number;
+  responses: number | null;
   reportable: boolean;
   suppressedReason: string | null;
   nps: number | null;
@@ -1189,4 +1189,21 @@ export function saveAnnualTrainingBudget(departmentId:number,year:number,amount:
 }
 export function saveTrainingCostAllocation(sessionId:number,departmentId:number,amount:string) {
   return request(`/api/hrms/dashboard/training/sessions/${sessionId}/allocations`,{method:'PUT',body:JSON.stringify({departmentId,amount})});
+}
+
+export interface SurveyImportPreview {
+  token: string; roundId: number; expiresAt: string; total: number; valid: number;
+  duplicates: number; invalid: number; nps: number | null; esi: number | null;
+  issues: { row: number; status: "invalid" | "duplicate"; message: string }[];
+  sections: SurveySectionScore[];
+}
+export function previewSurveyImport(roundId: number, rows: unknown[]) {
+  return request<SurveyImportPreview>("/api/hrms/survey/import/preview", { method: "POST", body: JSON.stringify({ roundId, rows }) });
+}
+export function confirmSurveyImport(token: string) {
+  return request<{ imported: number; duplicates: number; invalid: number }>("/api/hrms/survey/import/confirm", { method: "POST", body: JSON.stringify({ token }) });
+}
+
+export function cancelSurveyImportPreview(token: string) {
+  return request<{ cancelled: boolean }>(`/api/hrms/survey/import/preview/${encodeURIComponent(token)}`, { method: "DELETE" });
 }

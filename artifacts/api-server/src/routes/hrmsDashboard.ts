@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { sql } from "drizzle-orm";
-import { db } from "@workspace/db";
+import { db, MIN_REPORTABLE_RESPONSES } from "@workspace/db";
 import { requireModule } from "../middlewares/auth";
 import { recruitmentReferenceOrder } from "../lib/recruitment-order";
 import { gradeByDepartmentQuery } from "../lib/grade-by-department";
@@ -680,6 +680,8 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       SELECT d.name                                          AS department,
              count(*)::int                                   AS responses,
              count(r.nps_score)::int                         AS nps_responses,
+             count(*) FILTER (WHERE r.nps_score BETWEEN 0 AND 10)::int AS valid_nps_responses,
+             count(*) FILTER (WHERE r.esi_score BETWEEN 1 AND 5)::int AS valid_esi_responses,
              count(*) FILTER (WHERE r.nps_score >= 9)::int    AS promoters,
              count(*) FILTER (WHERE r.nps_score <= 6)::int    AS detractors,
              AVG(r.esi_score)                                 AS avg_esi
@@ -690,17 +692,17 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       GROUP BY d.name ORDER BY d.name
     `),
   ).map((r: any) => {
-    const reportable = r.responses >= 4;
+    const reportable = r.responses >= MIN_REPORTABLE_RESPONSES;
     return {
       department: r.department,
-      responses: r.responses,
+      responses: reportable ? r.responses : null,
       reportable,
       nps:
-        reportable && r.nps_responses > 0
+        r.valid_nps_responses >= MIN_REPORTABLE_RESPONSES && r.nps_responses > 0
           ? Math.round(((r.promoters - r.detractors) / r.nps_responses) * 100)
           : null,
       esi:
-        reportable && r.avg_esi != null
+        r.valid_esi_responses >= MIN_REPORTABLE_RESPONSES && r.avg_esi != null
           ? Number(Number(r.avg_esi).toFixed(2))
           : null,
     };
@@ -776,15 +778,19 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
   const satisfactionTrend = rowsOf(
     await db.execute(sql`
       SELECT r.period_label AS period,
-             COALESCE(
+             CASE WHEN ${departmentId !== null}
+                       AND count(*) FILTER (WHERE resp.nps_score BETWEEN 0 AND 10) < ${MIN_REPORTABLE_RESPONSES}
+                  THEN NULL ELSE COALESCE(
                CASE WHEN count(resp.nps_score) > 0
                     THEN ROUND(((count(*) FILTER (WHERE resp.nps_score >= 9)
                                - count(*) FILTER (WHERE resp.nps_score <= 6))::numeric
                                / NULLIF(count(resp.nps_score),0)) * 100)
                END,
                r.recorded_nps
-             )::int AS nps,
-             COALESCE(ROUND(AVG(resp.esi_score),2), r.recorded_esi)::numeric AS esi,
+             ) END::int AS nps,
+             CASE WHEN ${departmentId !== null}
+                       AND count(*) FILTER (WHERE resp.esi_score BETWEEN 1 AND 5) < ${MIN_REPORTABLE_RESPONSES}
+                  THEN NULL ELSE COALESCE(ROUND(AVG(resp.esi_score),2), r.recorded_esi) END::numeric AS esi,
              CASE WHEN count(resp.id) > 0 THEN 'computed' ELSE 'recorded' END AS source
       FROM hrms_survey_rounds r
       LEFT JOIN hrms_survey_responses resp
@@ -795,16 +801,10 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
   );
 
   /**
-   * The latest survey round as a single company-wide row.
-   *
-   * Promoter and detractor counts are reported at company level only. The
-   * per-department breakdown above suppresses groups under 4 responses
-   * precisely so a team score cannot identify the people who gave it —
-   * publishing "1 detractor in a 3-person department" would undo that.
-   *
-   * Falls back to the round's recorded aggregates when no individual
-   * responses were captured, which is the case for rounds carried over from
-   * the previous system.
+   * The selected round's summary. Department scores require the same number
+   * of valid answers per measure as the section donuts. Promoter/detractor
+   * counts follow NPS eligibility; small-group totals/rates are withheld too.
+   * Company-wide historical aggregates are used only without a department filter.
    */
   const [satisfactionLatestRow] = rowsOf(
     await db.execute(sql`
@@ -815,6 +815,8 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       SELECT l.period_label                                       AS period,
              count(r.id)::int                                     AS responses,
              count(r.nps_score)::int                              AS nps_responses,
+             count(*) FILTER (WHERE r.nps_score BETWEEN 0 AND 10)::int AS valid_nps_responses,
+             count(*) FILTER (WHERE r.esi_score BETWEEN 1 AND 5)::int AS valid_esi_responses,
              count(*) FILTER (WHERE r.nps_score >= 9)::int        AS promoters,
              count(*) FILTER (WHERE r.nps_score <= 6)::int        AS detractors,
              AVG(r.esi_score)                                     AS avg_esi,
@@ -825,37 +827,44 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
     `),
   );
 
+  const departmentSummary = departmentId !== null;
+  const summaryReportable = !departmentSummary || satisfactionLatestRow?.responses >= MIN_REPORTABLE_RESPONSES;
+  const npsReportable = !departmentSummary || satisfactionLatestRow?.valid_nps_responses >= MIN_REPORTABLE_RESPONSES;
+  const esiReportable = !departmentSummary || satisfactionLatestRow?.valid_esi_responses >= MIN_REPORTABLE_RESPONSES;
   const satisfactionLatest = satisfactionLatestRow
     ? {
         period: satisfactionLatestRow.period as string,
+        suppressedReason: departmentSummary && (!summaryReportable || !npsReportable || !esiReportable)
+          ? `Department scores and breakdowns require at least ${MIN_REPORTABLE_RESPONSES} valid responses per measure. Results below this threshold are withheld to protect respondent anonymity.`
+          : null,
         // A round with no individual responses still has its recorded
         // respondent count, so the tile is not blank for historical rounds.
         responses:
-          satisfactionLatestRow.responses > 0
+          !summaryReportable ? null : satisfactionLatestRow.responses > 0
             ? satisfactionLatestRow.responses
-            : (satisfactionLatestRow.recorded_respondents ?? 0),
+            : departmentSummary ? 0 : (satisfactionLatestRow.recorded_respondents ?? 0),
         computed: satisfactionLatestRow.responses > 0,
         nps:
-          satisfactionLatestRow.nps_responses > 0
+          !npsReportable ? null : satisfactionLatestRow.nps_responses > 0
             ? Math.round(
                 ((satisfactionLatestRow.promoters -
                   satisfactionLatestRow.detractors) /
                   satisfactionLatestRow.nps_responses) *
                   100,
               )
-            : (satisfactionLatestRow.recorded_nps ?? null),
+            : departmentSummary ? null : (satisfactionLatestRow.recorded_nps ?? null),
         esi:
-          satisfactionLatestRow.avg_esi != null
+          !esiReportable ? null : satisfactionLatestRow.avg_esi != null
             ? Number(Number(satisfactionLatestRow.avg_esi).toFixed(2))
-            : satisfactionLatestRow.recorded_esi != null
+            : !departmentSummary && satisfactionLatestRow.recorded_esi != null
               ? Number(satisfactionLatestRow.recorded_esi)
               : null,
         // Null rather than 0 when the breakdown is unavailable, so the client
         // can show "—" instead of claiming there were no promoters.
-        promoters: satisfactionLatestRow.nps_responses > 0
+        promoters: npsReportable && satisfactionLatestRow.nps_responses > 0
           ? satisfactionLatestRow.promoters
           : null,
-        detractors: satisfactionLatestRow.nps_responses > 0
+        detractors: npsReportable && satisfactionLatestRow.nps_responses > 0
           ? satisfactionLatestRow.detractors
           : null,
       }
