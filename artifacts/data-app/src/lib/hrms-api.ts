@@ -1219,3 +1219,34 @@ export function confirmSurveyImport(token: string) {
 export function cancelSurveyImportPreview(token: string) {
   return request<{ cancelled: boolean }>(`/api/hrms/survey/import/preview/${encodeURIComponent(token)}`, { method: "DELETE" });
 }
+
+// Survey improvement actions are independent of confidential survey responses.
+export const SURVEY_ACTION_STATUSES = {
+  not_started: "Not Started",
+  in_progress: "In Progress",
+  completed: "Completed",
+  on_hold: "On Hold",
+} as const;
+export type SurveyActionStatus = keyof typeof SURVEY_ACTION_STATUSES;
+export interface SurveyActionInput {
+  issue: string;
+  action: string;
+  owner: string;
+  targetDate: string | null;
+  status: SurveyActionStatus;
+}
+export interface SurveyAction extends SurveyActionInput {
+  id: number;
+  roundId: number;
+  createdAt: string;
+  updatedAt: string;
+}
+export function listSurveyActions(roundId: number, signal?: AbortSignal) {
+  return request<{ storageReady: boolean; canManage: boolean; actions: SurveyAction[] }>(`/api/hrms/survey/rounds/${roundId}/actions`, {signal});
+}
+export function saveSurveyAction(roundId: number, input: SurveyActionInput, id?: number) {
+  return request<SurveyAction>(`/api/hrms/survey/rounds/${roundId}/actions${id === undefined ? "" : `/${id}`}`, {method: id === undefined ? "POST" : "PUT", body: JSON.stringify(input)});
+}
+export function deleteSurveyAction(roundId: number, id: number) {
+  return request<void>(`/api/hrms/survey/rounds/${roundId}/actions/${id}`, {method: "DELETE"});
+}

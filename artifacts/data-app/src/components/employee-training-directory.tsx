@@ -50,11 +50,13 @@ export function EmployeeTrainingDirectory({
   onTargets,
   reportingYear,
   onReportingYearChange,
+  initialYear,
   employeeIds,
   performance,
 }: {
   onTargets: () => void;
   reportingYear?: number;
+  initialYear?: number;
   onReportingYearChange?: (year: number) => void;
   employeeIds?: number[];
   performance?: Pick<
@@ -72,7 +74,7 @@ export function EmployeeTrainingDirectory({
   >[];
 }) {
   const { toast } = useToast();
-  const [localYear, setLocalYear] = useState(new Date().getFullYear());
+  const [localYear, setLocalYear] = useState(initialYear ?? new Date().getFullYear());
   const year = reportingYear ?? localYear;
   const setYear = (value: number) => {
     setLocalYear(value);
@@ -312,7 +314,7 @@ export function EmployeeTrainingDirectory({
         year. Completed hours and certificate status cover {year}.{" "}
         {reportingYear === undefined
           ? "Open an employee for their full history."
-          : "Employee history follows the selected year; full history remains in Training & Competency."}{" "}
+          : "Employee history follows the selected year; turn off the eligible workforce limit to view full history."}{" "}
         Session attendance uses the official session date; undated sessions are
         excluded pending HR review. KPI targets follow their department’s Annual
         Targets for the selected year.

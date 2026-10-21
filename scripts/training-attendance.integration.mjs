@@ -19,14 +19,14 @@ await pool.query(`CREATE SCHEMA ${schema}`);
 pool.options.options = `-c search_path=${schema}`;
 await pool.query(`SET search_path TO ${schema}`);
 await pool.query(`
-CREATE TABLE employees(id serial primary key,emp_code text unique,full_name text,department_id integer,position text,exit_date date);
+CREATE TABLE employees(id serial primary key,emp_code text unique,full_name text,department_id integer,position text,exit_date date,nric text);
 CREATE TABLE hrms_departments(id serial primary key,name text);
 CREATE TABLE hrms_training_targets(id serial primary key,department_id integer,year integer,target_hours integer);
 CREATE TABLE hrms_courses(id serial primary key,code text unique,name text,short_name text,category text,hours integer,required_department_ids jsonb,hse_certificate_key text,validity_months integer,active integer default 1,created_at timestamp default now(),updated_at timestamp default now());
 CREATE TABLE hrms_training_sessions(id serial primary key,course_id integer references hrms_courses,title text,session_date date,status text,trainer text,hours numeric(8,2),cost numeric,budget numeric,department_scope text,notes text,created_at timestamp default now(),updated_at timestamp default now());
 CREATE TABLE hrms_training_records(id serial primary key,employee_id integer not null references employees,course_id integer references hrms_courses,session_id integer references hrms_training_sessions,status text,completed_date date,expiry_date date,hours numeric(8,2),remark text,training_name text,certificate_required boolean,certificate_received boolean default false,created_at timestamp default now(),updated_at timestamp default now());
 CREATE TABLE hrms_training_documents(record_id integer primary key references hrms_training_records,file_name text,mime_type text,size integer,data text,updated_at timestamp default now());
-INSERT INTO employees VALUES(1,'QA-01','Isolated repeat attendance',10,'QA',null),(2,'QA-02','Isolated separate employee',10,'QA',null);
+INSERT INTO employees(id,emp_code,full_name,department_id,position,exit_date) VALUES(1,'QA-01','Isolated repeat attendance',10,'QA',null),(2,'QA-02','Isolated separate employee',10,'QA',null);
 INSERT INTO hrms_departments VALUES(10,'Synthetic QA');
 INSERT INTO hrms_training_targets VALUES(1,10,2026,40),(2,10,2025,24);
 INSERT INTO hrms_courses(id,code,name,hours,validity_months,hse_certificate_key) VALUES(1,'QA','Safety training',2,12,'qaCertificate');

@@ -340,16 +340,42 @@ async function trainingTab() {
   );
   await wait(analytics);
 }
+const management = `document.querySelector('[aria-label="Annual training management"]')`;
+const section = (name) =>
+  `[...${management}.querySelectorAll('details')].find(d=>d.querySelector('summary')?.textContent.trim()===${JSON.stringify(name)})`;
 async function disclosure(title) {
-  await ev(
-    `[...${analytics}.querySelectorAll('details')].find(d=>d.querySelector('summary')?.textContent===${JSON.stringify(title)}).open=true`,
-  );
+  await ev(`(${section(title)}).open=true`);
 }
 async function reportYear(y) {
   await input('[aria-label="Training reporting year"]', String(y));
   await wait(
-    `${analytics}&&${analytics}?.textContent.includes('recorded session costs in ${y}')`,
+    `${management}?.dataset.reportingYear==='${y}' && !${management}?.textContent.includes('Updating training records')`,
   );
+}
+async function screenshot(name) {
+  const r = await cmd("Page.captureScreenshot", {
+    format: "png",
+    captureBeyondViewport: true,
+  });
+  await fs.writeFile(`tmp/${name}.png`, Buffer.from(r.data, "base64"));
+}
+async function mobile(name) {
+  await cmd("Emulation.setDeviceMetricsOverride", {
+    width: 390,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: true,
+  });
+  await new Promise((r) => setTimeout(r, 250));
+  assert.ok(
+    await ev(`document.documentElement.scrollWidth<=innerWidth`),
+    `${name}: mobile overflow`,
+  );
+  if (await ev(`!!${management}`)) {
+    await ev(`${management}.scrollIntoView({block:'start'})`);
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  await screenshot(name);
 }
 try {
   await cmd("Runtime.enable");
@@ -357,15 +383,33 @@ try {
   await cmd("Network.enable");
   await cmd("Fetch.enable", { patterns: [{ urlPattern: "*/api/*" }] });
   await cmd("Emulation.setDeviceMetricsOverride", {
-    width: 1700,
-    height: 1200,
+    width: 1440,
+    height: 1000,
     deviceScaleFactor: 1,
     mobile: false,
   });
   await cmd("Page.navigate", { url: "http://127.0.0.1:24452/hrms/dashboard" });
-  await cmd("Page.bringToFront");
   await trainingTab();
-  await wait(`${analytics}?.textContent.includes('No Training Employee')`);
+  await wait(`${analytics}?.textContent.includes('22.5')`);
+  for (const name of [
+    "No Training Attended",
+    "Employee Training Directory",
+    "Annual department budget allocations",
+    "Company-wide recorded session costs and department allocations",
+    "Planned Training",
+  ]) {
+    assert.equal(
+      await ev(`${analytics}.textContent.includes(${JSON.stringify(name)})`),
+      false,
+      `Operational table remains: ${name}`,
+    );
+  }
+  assert.equal(await ev(`${analytics}.querySelectorAll('table').length`), 1);
+  assert.ok(
+    await ev(
+      `(${card("Department Training Summary")}).textContent.includes('22.5')`,
+    ),
+  );
   const expectedTitles = [
     "Budget Utilisation by Department",
     "Target vs Actual Training Hours by Department",
@@ -373,29 +417,51 @@ try {
     "Annual Training Performance Trends",
   ];
   for (const name of expectedTitles) {
-    assert.ok(await ev(`!!(${card(name)})`));
     await ev(
       `(${card(name)}).querySelector('button[title="Show data table"]').click()`,
     );
     await wait(`(${card(name)}).querySelector('table')`);
+    await ev(
+      `(${card(name)}).querySelector('button[title="Show chart"]').click()`,
+    );
+  }
+  await screenshot("training-restructure-dashboard-desktop");
+  await mobile("training-restructure-dashboard-mobile");
+  await clickText("Manage Training & Competency");
+  await wait(`${management}?.textContent.includes('No Training Employee')`);
+  assert.equal(
+    await ev(
+      `document.querySelector('[role=tab][data-state=active]').textContent`,
+    ),
+    "Annual Training",
+  );
+  for (const name of [
+    "Competency Matrix",
+    "Sessions",
+    "Course Catalogue",
+    "Employee Training Directory",
+    "Annual Targets",
+    "Annual Training",
+  ]) {
+    assert.equal(
+      await ev(
+        `[...document.querySelectorAll('[role=tab]')].filter(t=>t.textContent===${JSON.stringify(name)}).length`,
+      ),
+      1,
+    );
   }
   assert.ok(
-    await ev(
-      `(${card("Department Training Summary")}).textContent.includes('22.5')`,
-    ),
-  );
-  assert.ok(
-    await ev(`(${card("No Training Attended")}).textContent.includes('QA-03')`),
+    await ev(`${management}.textContent.includes('No Training Employee')`),
   );
   assert.ok(
     await ev(
-      `!(${card("No Training Attended")}).textContent.includes('QA-01')`,
+      `(${section("No Training Attended")}).textContent.includes('QA-03')`,
     ),
   );
   await disclosure("Annual department budget allocations");
   await input('[aria-label="Annual budget for department 10"]', "2000.75");
   await clickText("Save budget");
-  await wait(`${analytics}?.textContent.includes('RM 2,000.75')`);
+  await wait(`${management}.textContent.includes('RM 2,000.75')`);
   await disclosure(
     "Company-wide recorded session costs and department allocations",
   );
@@ -404,13 +470,7 @@ try {
   await ev(
     `document.querySelector('[aria-label="Department cost for session 1"]').closest('form').querySelector('button').click()`,
   );
-  await wait(`${analytics}?.textContent.includes('RM 30.25')`);
-  assert.ok(
-    await ev(
-      `(${card("Department Training Summary")}).textContent.includes('RM 1,930.50')`,
-    ),
-  );
-  // An attempted over-allocation is rejected without changing spending or existing source costs.
+  await wait(`${management}.textContent.includes('RM 70.25')`);
   await input('[aria-label="Department cost for session 1"]', "100.51");
   await ev(
     `document.querySelector('[aria-label="Department cost for session 1"]').closest('form').querySelector('button').click()`,
@@ -418,45 +478,66 @@ try {
   await wait(
     `document.body.textContent.includes('cannot exceed the existing session cost')`,
   );
-  assert.ok(await ev(`${analytics}?.textContent.includes('RM 30.25')`));
+  await disclosure("Planned Training — Selected Year");
+  await mobile("training-restructure-management-mobile");
+  await cmd("Emulation.setDeviceMetricsOverride", {
+    width: 1440,
+    height: 1000,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await screenshot("training-restructure-management-desktop");
   await reportYear(2024);
-  assert.ok(await ev(`${analytics}?.textContent.includes('Not Set')`));
-  assert.ok(
-    await ev(`(${card("No Training Attended")}).textContent.includes('QA-01')`),
-  );
-  await ev(
-    `document.querySelector('[aria-label="Search employee training"]').closest('.space-y-3').querySelector('tbody tr td:nth-child(2) button').click()`,
-  );
-  await wait(`document.querySelector('[role="dialog"]')`);
   assert.ok(
     await ev(
-      `document.querySelector('[role="dialog"]').textContent.includes('Reporting year 2024')`,
+      `(${section("No Training Attended")}).textContent.includes('QA-01')`,
     ),
   );
+  await directory();
+  await ev(`${management}.querySelector('input[type=checkbox]').click()`);
+  await wait(
+    `document.querySelector('#training-reporting-year')?.value==='2024'`,
+  );
+  await ev(`document.querySelector('tbody tr td:nth-child(2) button').click()`);
+  await wait(`document.querySelector('[role=dialog]')`);
   assert.ok(
     await ev(
-      `document.querySelector('[role="dialog"]').textContent.includes('No training history recorded')`,
+      `document.querySelector('[role=dialog]').textContent.includes('No training history recorded')`,
     ),
   );
   await closeHistory();
+  await ev(`${management}.querySelector('input[type=checkbox]').click()`);
+  await wait(
+    `document.querySelector('[aria-label="Search employee training"]')`,
+  );
+  await history("QA-01");
+  assert.ok(
+    await ev(
+      `document.querySelector('[role=dialog]').textContent.includes('historical.pdf')`,
+    ),
+  );
+  await closeHistory();
+  await input('[aria-label="Search employee training"]', "QA-01");
+  await expectCodes(["QA-01"]);
+  await mobile("training-restructure-directory-mobile");
+  await tab("Annual Training");
   await reportYear(2027);
   assert.ok(
     await ev(
-      `(${card("Department Training Summary")}).textContent.includes('0')`,
+      `${management}.textContent.includes('No completed session costs in this reporting year.')`,
     ),
   );
   await reportYear(2026);
-  await wait(`${analytics}?.textContent.includes('22.5')`);
-  // Existing dashboard filters drive the annual endpoint too.
+  // Management department filters retain the original reporting scope.
   await ev(
-    `(()=>{const b=[...document.querySelectorAll('label')].find(l=>l.textContent.includes('Department')).querySelector('button[role="combobox"]');b.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse',ctrlKey:false}))})()`,
+    `(()=>{const b=[...${management}.querySelectorAll('label')].find(l=>l.textContent.includes('Department')).querySelector('button[role=combobox]');b.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse',ctrlKey:false}))})()`,
   );
-  await wait(`document.querySelector('[role="option"]')`);
+  await wait(`document.querySelector('[role=option]')`);
   await ev(
-    `[...document.querySelectorAll('[role="option"]')].find(o=>o.textContent==='Technical QA').click()`,
+    `[...document.querySelectorAll('[role=option]')].find(o=>o.textContent==='Technical QA').click()`,
   );
   await wait(
-    `${analytics}?.textContent.includes('No eligible employees match')`,
+    `${management}.textContent.includes('No eligible employees match')`,
   );
   assert.ok(
     requests.some(
@@ -465,71 +546,45 @@ try {
         r.path.includes("departmentId=20"),
     ),
   );
+  await cmd("Page.navigate", { url: "http://127.0.0.1:24452/hrms/dashboard" });
+  await trainingTab();
+  await wait(`${analytics}.textContent.includes('RM 70.25')`);
   await ev(
-    `(()=>{const b=[...document.querySelectorAll('label')].find(l=>l.textContent.includes('Department')).querySelector('button[role="combobox"]');b.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse',ctrlKey:false}))})()`,
+    `(${card("Budget Utilisation by Department")}).querySelector('button[title="Show data table"]').click()`,
   );
-  await wait(`document.querySelector('[role="option"]')`);
-  await ev(
-    `[...document.querySelectorAll('[role="option"]')].find(o=>o.textContent==='All Departments').click()`,
-  );
-  await wait(`${analytics}?.textContent.includes('22.5')`);
-  await fs.writeFile(
-    "tmp/training-analytics-developer-desktop.png",
-    Buffer.from(
-      (
-        await cmd("Page.captureScreenshot", {
-          format: "png",
-          captureBeyondViewport: true,
-        })
-      ).data,
-      "base64",
-    ),
-  );
-  await cmd("Emulation.setDeviceMetricsOverride", {
-    width: 390,
-    height: 900,
-    deviceScaleFactor: 1,
-    mobile: true,
-  });
-  assert.ok(
-    await ev(`document.documentElement.scrollWidth<=window.innerWidth`),
-    "Dashboard should not overflow on mobile",
-  );
-  await fs.writeFile(
-    "tmp/training-analytics-developer-mobile.png",
-    Buffer.from(
-      (
-        await cmd("Page.captureScreenshot", {
-          format: "png",
-          captureBeyondViewport: true,
-        })
-      ).data,
-      "base64",
-    ),
+  await wait(
+    `${analytics}.textContent.includes('RM 2,000.75') && ${analytics}.textContent.includes('RM 1,930.50')`,
   );
   viewer = true;
-  await reload();
-  await trainingTab();
+  await cmd("Page.navigate", {
+    url: "http://127.0.0.1:24452/hrms/training?tab=annual&year=2026",
+  });
+  await wait(`${management}?.textContent.includes('No Training Employee')`);
   await disclosure("Annual department budget allocations");
-  assert.equal(
-    await ev(
-      `${analytics}.querySelectorAll('[aria-label^="Annual budget for department"]').length`,
-    ),
-    0,
+  await disclosure(
+    "Company-wide recorded session costs and department allocations",
   );
   assert.equal(
     await ev(
-      `${analytics}.querySelectorAll('[aria-label^="Department cost for session"]').length`,
+      `${management}.querySelectorAll('[aria-label^="Annual budget for department"], [aria-label^="Department cost for session"]').length`,
     ),
     0,
   );
-  // No source APIs are allowed; the only expected failure was the deliberate over-allocation check.
+  await directory();
+  await history("QA-01");
+  assert.equal(
+    await ev(
+      `[...document.querySelectorAll('[role=dialog] button')].some(b=>b.textContent.includes('Add Training')||b.textContent==='Edit')`,
+    ),
+    false,
+  );
+  await closeHistory();
   assert.deepEqual(
     errors.filter((e) => !e.includes("409") || !e.includes("cannot exceed")),
     [],
   );
   console.log(
-    `PASS: Developer View existing Dashboard Training tab: live isolated annual calculations; budgets/save refresh, cost splits/over-allocation, 2024/2026/future and empty scopes, shared directory, no-training list, all four Chart/Table toggles, department filter, mobile layout and view-only finance permissions. ${requests.length} intercepted requests; no Live database access.`,
+    `PASS: Developer View dashboard analytics and Department Training Summary; all four Chart/Table toggles; six existing/consolidated module tabs; all relocated sections; budget and allocation saves refresh dashboard; year/scope/search filters; full history and certificates; view-only permissions; desktop/mobile without overflow. ${requests.length} isolated API requests; no Live data access.`,
   );
 } finally {
   await cmd("Page.close");

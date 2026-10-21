@@ -1,4 +1,4 @@
-import { EmployeeTrainingDirectory } from "@/components/employee-training-directory";
+import { AnnualTrainingManagement } from "@/components/annual-training-management";
 import { useState, useMemo } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import {
@@ -141,7 +141,10 @@ function Tile({
 
 export default function HrmsTrainingPage() {
   const { toast } = useToast();
-  const [tab, setTab] = useState(new URLSearchParams(window.location.search).get("tab") === "targets" ? "targets" : "matrix");
+  const [tab, setTab] = useState(() => {
+    const requested = new URLSearchParams(window.location.search).get("tab") ?? "matrix";
+    return ["matrix", "sessions", "courses", "directory", "targets", "annual"].includes(requested) ? requested : "matrix";
+  });
   const [sessionOpen, setSessionOpen] = useState(false);
   const [attendOpen, setAttendOpen] = useState(false);
   const [attendSessionId, setAttendSessionId] = useState<number | null>(null);
@@ -287,16 +290,16 @@ export default function HrmsTrainingPage() {
   );
 
   return (
-    <div className="p-6 space-y-5 max-w-[1700px] mx-auto">
+    <div className="p-4 sm:p-6 space-y-5 max-w-[1700px] mx-auto min-w-0">
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <GraduationCap className="w-5 h-5 text-primary" />
           <h1 className="text-lg font-semibold">Training & Competency</h1>
           <Badge variant="outline" className="text-[10px]">
             HRMS
           </Badge>
         </div>
-        <div className="flex gap-2">
+        <div className="flex gap-2 flex-wrap">
           {/* Three separate imports rather than one, because the three files
               are genuinely different shapes — a course catalogue, a schedule
               of sessions, and the matrix of who holds what. */}
@@ -366,7 +369,7 @@ export default function HrmsTrainingPage() {
       )}
 
       <Tabs value={tab} onValueChange={setTab}>
-        <TabsList className="h-auto flex-wrap">
+        <TabsList className="h-auto flex-wrap justify-start max-w-full">
           <TabsTrigger value="matrix" className="text-xs">
             Competency Matrix
           </TabsTrigger>
@@ -377,6 +380,7 @@ export default function HrmsTrainingPage() {
             Course Catalogue
           </TabsTrigger>
           <TabsTrigger value="directory" className="text-xs">Employee Training Directory</TabsTrigger>
+          <TabsTrigger value="annual" className="text-xs">Annual Training</TabsTrigger>
           <TabsTrigger value="targets" className="text-xs">
             Annual Targets
           </TabsTrigger>
@@ -574,7 +578,24 @@ export default function HrmsTrainingPage() {
             </Table>
           </div>
         </TabsContent>
-        <TabsContent value="directory" className="mt-3"><EmployeeTrainingDirectory onTargets={() => setTab("targets")} /></TabsContent>
+        {(tab === "directory" || tab === "annual") && (
+          <TabsContent value={tab} className="mt-3 min-w-0">
+            <AnnualTrainingManagement
+              view={tab}
+              onTargets={(year) => {
+                const params = new URLSearchParams(window.location.search);
+                params.set("year", String(year));
+                params.set("tab", "targets");
+                window.history.replaceState(
+                  null,
+                  "",
+                  `${window.location.pathname}?${params}`,
+                );
+                setTab("targets");
+              }}
+            />
+          </TabsContent>
+        )}
         {/* ── Annual training targets ── */}
         <TabsContent value="targets" className="mt-3">
           <TargetsPanel />

@@ -1,6 +1,10 @@
+import { SatisfactionActionTracker } from "./satisfaction-action-tracker";
+import {
+  SatisfactionSummary,
+  type SatisfactionSummaryData,
+} from "./satisfaction-summary";
 import {
   formatEsiPercentage,
-  respondentDisplay,
   surveyFindings,
 } from "@workspace/db/survey-sections";
 import { SatisfactionSections } from "./satisfaction-sections";
@@ -19,25 +23,6 @@ import {
   Cell,
 } from "recharts";
 
-type Summary = {
-  enpsResponses?: number | null;
-  esiResponses?: number | null;
-  uniqueRespondents?: number | null;
-  responseRate?: number | null;
-  eligibleWorkforce?: number | null;
-  responseRateReason?: string;
-  respondentBasis?: string;
-
-  esiPercentage?: number | null;
-  nps: number | null;
-  esi: number | null;
-  responses: number | null;
-  promoters: number | null;
-  passives: number | null;
-  detractors: number | null;
-  suppressedReason: string | null;
-  computed: boolean;
-};
 type Department = {
   esiPercentage?: number | null;
   department: string | null;
@@ -71,6 +56,8 @@ function Panel({
 }
 export function SatisfactionDashboard({
   summary,
+  roundId,
+  roundLabel,
   departments,
   trend,
   scores,
@@ -78,7 +65,9 @@ export function SatisfactionDashboard({
   error,
   retry,
 }: {
-  summary: Summary | null;
+  summary: SatisfactionSummaryData | null;
+  roundId?: number;
+  roundLabel?: string;
   departments: Department[];
   trend: {
     period: string;
@@ -114,66 +103,7 @@ export function SatisfactionDashboard({
   const findings = surveyFindings(scores ?? []);
   return (
     <div className="space-y-4 rounded-xl bg-muted/20 p-3">
-      <Panel number={1} title="Overall Survey Summary">
-        <div className="grid grid-cols-2 gap-2 md:grid-cols-4 2xl:grid-cols-7">
-          {[
-            [
-              "eNPS Score",
-              summary?.nps == null
-                ? "—"
-                : `${summary.nps > 0 ? "+" : ""}${summary.nps}`,
-              "Traditional eNPS (−100 to 100)",
-            ],
-            [
-              "ESI Score",
-              formatEsiPercentage(summary?.esiPercentage, summary?.esi),
-              "Satisfaction index",
-            ],
-            [
-              "Respondents",
-              respondentDisplay(summary),
-              summary?.uniqueRespondents == null
-                ? "eNPS / ESI submissions; unique employees unknown"
-                : "Distinct legacy respondents",
-            ],
-            [
-              "Response Rate",
-              summary?.responseRate == null ? "—" : `${summary.responseRate}%`,
-              summary?.responseRateReason ??
-                "Verified eligible workforce unavailable",
-            ],
-            ...distribution.map((d) => [
-              d.name.split(" (")[0],
-              d.value === null
-                ? "—"
-                : total
-                  ? `${Math.round((d.value / total) * 100)}%`
-                  : "—",
-              d.value === null
-                ? "Breakdown unavailable"
-                : `${d.value} · ${d.name.split(" (")[1]?.replace(")", "")}`,
-            ]),
-          ].map(([label, value, note]) => (
-            <div
-              key={label}
-              className="rounded-lg border bg-background px-3 py-4 text-center"
-            >
-              <p className="text-[10px] font-medium uppercase text-muted-foreground">
-                {label}
-              </p>
-              <p className="my-2 text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                {value}
-              </p>
-              <p className="text-[10px] text-muted-foreground">{note}</p>
-            </div>
-          ))}
-        </div>
-        {summary?.suppressedReason && (
-          <p className="mt-3 text-xs text-muted-foreground">
-            {summary.suppressedReason}
-          </p>
-        )}
-      </Panel>
+      <SatisfactionSummary summary={summary} />
       <SatisfactionSections
         scores={scores}
         loading={loading}
@@ -347,6 +277,7 @@ export function SatisfactionDashboard({
           population snapshot is available for department response rates.
         </p>
       </Panel>
+      <SatisfactionActionTracker key={roundId ?? "none"} roundId={roundId} roundLabel={roundLabel} />
     </div>
   );
 }

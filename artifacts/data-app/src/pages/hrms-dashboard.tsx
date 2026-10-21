@@ -1944,7 +1944,7 @@ export default function HrmsDashboardPage() {
             <p className="text-xs text-muted-foreground">Section charts follow the round and department filters. Employment type and grade do not apply to survey answers.</p>
           </div>
 
-          <SatisfactionDashboard summary={isPlaceholderData ? null : sat} departments={isPlaceholderData ? [] : data.satisfaction.byDepartment} trend={isPlaceholderData ? [] : data.satisfaction.trend}
+          <SatisfactionDashboard roundId={surveyRound.current?.id} roundLabel={surveyRound.current?.periodLabel} summary={isPlaceholderData ? null : sat} departments={isPlaceholderData ? [] : data.satisfaction.byDepartment} trend={isPlaceholderData ? [] : data.satisfaction.trend}
             scores={satisfactionSections.data}
             loading={surveyRound.isPending || (!!surveyRound.current && satisfactionSections.isPending)}
             error={surveyRound.isError || satisfactionSections.isError}

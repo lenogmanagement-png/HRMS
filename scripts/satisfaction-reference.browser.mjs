@@ -67,7 +67,7 @@ try {
   await ev(
     `[...document.querySelectorAll('[role=tab]')].find(e=>e.textContent.includes('Satisfaction')).dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}))`,
   );
-  await wait(`document.body.innerText.includes('Overall Survey Summary')`);
+  await wait(`document.body.innerText.includes('Overall eNPS Advocacy')`);
   await ev(`document.querySelector('#dashboard-survey-round').click()`);
   await wait(
     `!![...document.querySelectorAll('[role=option]')].find(e=>e.textContent.includes('Reference eNPS'))`,
@@ -101,7 +101,7 @@ try {
   );
   assert.equal(
     await ev(
-      `document.querySelector('[role=tabpanel][data-state=active]').innerText.includes('18 eNPS / 18 ESI')`,
+      `document.querySelector('[data-metric=\"enps-responses\"]').textContent==='18' && document.querySelector('[data-metric=\"esi-responses\"]').textContent==='18'`,
     ),
     true,
   );
@@ -113,7 +113,7 @@ try {
   );
   assert.equal(
     await ev(
-      `document.querySelector('[role=tabpanel][data-state=active]').innerText.includes('unique employees unknown')`,
+      `document.querySelector('[role=tabpanel][data-state=active]').innerText.includes('Anonymous questionnaire submissions cannot establish unique employees.')`,
     ),
     true,
   );

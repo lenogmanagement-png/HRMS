@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useAnnualTraining } from "@/hooks/use-annual-training";
 import { useLocation } from "wouter";
 import {
   BarChart,
@@ -14,11 +14,6 @@ import {
   ResponsiveContainer,
 } from "recharts";
 import {
-  getAnnualTraining,
-  saveAnnualTrainingBudget,
-  saveTrainingCostAllocation,
-} from "@/lib/hrms-api";
-import {
   useChartPalette,
   tooltipStyle,
   gridStyle,
@@ -32,130 +27,14 @@ import {
   SectionHeader,
   ReportCard,
 } from "@/components/report-ui";
-import { EmployeeTrainingDirectory } from "@/components/employee-training-directory";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { useToast } from "@/hooks/use-toast";
 const money = (n: number | null) =>
   n === null
     ? "Not Set"
     : `RM ${n.toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const percent = (n: number | null) => (n === null ? "Not Set" : `${n}%`);
 
-function BudgetEditor({
-  departmentId,
-  year,
-  amount,
-}: {
-  departmentId: number;
-  year: number;
-  amount: number | null;
-}) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const { toast } = useToast();
-  const save = useMutation({
-    mutationFn: () =>
-      saveAnnualTrainingBudget(departmentId, year, draft ?? String(amount)),
-    onSuccess: () => {
-      setDraft(null);
-      toast({ title: "Annual budget saved" });
-    },
-    onError: (e: Error) =>
-      toast({
-        title: "Budget not saved",
-        description: e.message,
-        variant: "destructive",
-      }),
-  });
-  return (
-    <form
-      className="flex gap-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        save.mutate();
-      }}
-    >
-      <Input
-        aria-label={`Annual budget for department ${departmentId}`}
-        type="number"
-        min="0"
-        step="0.01"
-        max="999999999999.99"
-        required
-        placeholder="Not Set"
-        value={draft ?? (amount === null ? "" : String(amount))}
-        onChange={(e) => setDraft(e.target.value)}
-        className="h-8 w-32"
-      />
-      <Button
-        size="sm"
-        variant="outline"
-        disabled={save.isPending || draft === null}
-      >
-        Save budget
-      </Button>
-    </form>
-  );
-}
-function AllocationEditor({
-  sessionId,
-  departments,
-}: {
-  sessionId: number;
-  departments: { id: number; name: string }[];
-}) {
-  const [department, setDepartment] = useState("");
-  const [amount, setAmount] = useState("");
-  const { toast } = useToast();
-  const save = useMutation({
-    mutationFn: () =>
-      saveTrainingCostAllocation(sessionId, Number(department), amount),
-    onSuccess: () => toast({ title: "Session cost allocation saved" }),
-    onError: (e: Error) =>
-      toast({
-        title: "Allocation not saved",
-        description: e.message,
-        variant: "destructive",
-      }),
-  });
-  return (
-    <form
-      className="flex gap-2 flex-wrap"
-      onSubmit={(e) => {
-        e.preventDefault();
-        save.mutate();
-      }}
-    >
-      <select
-        aria-label={`Cost department for session ${sessionId}`}
-        required
-        value={department}
-        onChange={(e) => setDepartment(e.target.value)}
-        className="border rounded bg-background p-1 text-xs"
-      >
-        <option value="">Select department</option>
-        {departments.map((d) => (
-          <option value={d.id} key={d.id}>
-            {d.name}
-          </option>
-        ))}
-      </select>
-      <Input
-        aria-label={`Department cost for session ${sessionId}`}
-        type="number"
-        min="0"
-        step="0.01"
-        required
-        value={amount}
-        onChange={(e) => setAmount(e.target.value)}
-        className="h-8 w-28"
-      />
-      <Button size="sm" variant="outline" disabled={save.isPending}>
-        Save allocation
-      </Button>
-    </form>
-  );
-}
 export function AnnualTrainingDashboard({
   departmentId,
   employmentType,
@@ -168,30 +47,12 @@ export function AnnualTrainingDashboard({
   const [year, setYear] = useState(new Date().getFullYear());
   const palette = useChartPalette();
   const [, navigate] = useLocation();
-  const { data, isPending, error, isFetching } = useQuery({
-    queryKey: [
-      "hrms-training-analytics",
-      year,
-      departmentId,
-      employmentType,
-      gradeId,
-    ],
-    queryFn: ({ signal }) =>
-      getAnnualTraining(
-        year,
-        {
-          departmentId:
-            departmentId === "all" ? undefined : Number(departmentId),
-          employmentType: employmentType === "all" ? undefined : employmentType,
-          gradeId: gradeId === "all" ? undefined : Number(gradeId),
-        },
-        signal,
-      ),
-    refetchInterval: 60000,
-    refetchOnWindowFocus: true,
-    refetchOnReconnect: "always",
-    staleTime: 0,
-  });
+  const { data, isPending, error, isFetching } = useAnnualTraining(
+    year,
+    departmentId,
+    employmentType,
+    gradeId,
+  );
   const years = Array.from(
     { length: Math.max(new Date().getFullYear() + 1, year) - 2024 + 1 },
     (_, i) => 2024 + i,
@@ -222,9 +83,13 @@ export function AnnualTrainingDashboard({
       <Button
         size="sm"
         variant="outline"
-        onClick={() => navigate("/hrms/training")}
+        onClick={() =>
+          navigate(
+            `/hrms/training?tab=annual&year=${year}&departmentId=${departmentId}&employmentType=${employmentType}&gradeId=${gradeId}`,
+          )
+        }
       >
-        Sessions, Course Catalogue & Annual Targets
+        Manage Training & Competency
       </Button>
       {isFetching && (
         <span role="status" className="text-xs">
@@ -279,7 +144,7 @@ export function AnnualTrainingDashboard({
   );
   return (
     <div className="space-y-3 min-w-0" aria-label="Annual training analytics">
-      <SectionHeader>Training Management</SectionHeader>
+      <SectionHeader>Training Analytics</SectionHeader>
       {controls}
       <p className="text-xs text-muted-foreground">
         Eligible workforce at {data.cutoff}: interns and employees who exited by
@@ -547,162 +412,6 @@ export function AnnualTrainingDashboard({
           shortfalls; excess hours from one employee do not satisfy another
           employee’s KPI. Unknown targets remain Not Set.
         </p>
-      </ReportCard>
-      <ReportCard title="No Training Attended" bodyClassName="overflow-x-auto">
-        <DataTable
-          cols={[
-            "Employee Code",
-            "Employee Name",
-            "Department",
-            "Position",
-            "Training Hours KPI",
-            "Review",
-          ]}
-          rows={data.noTraining.map((e) => [
-            e.empCode,
-            e.fullName,
-            e.departmentName,
-            e.position ?? "—",
-            e.requiredHours ?? "Not Set",
-            e.completedAttendance
-              ? "Attendance recorded with zero hours — review"
-              : "No completed attendance",
-          ])}
-          empty={
-            data.employees.length
-              ? "All eligible employees have completed training hours in this reporting year."
-              : "No eligible employees match this reporting scope."
-          }
-        />
-      </ReportCard>
-      <details className="border rounded p-3 overflow-x-auto" open>
-        <summary className="cursor-pointer font-medium text-sm">
-          Employee Training Directory — records, performance and certificates
-        </summary>
-        <p className="text-xs text-muted-foreground my-2">
-          The existing directory and its save/upload workflows are reused. This
-          view is scoped to the eligible reporting workforce and historical
-          department assignments above; full history remains available in
-          Training & Competency.
-        </p>
-        <EmployeeTrainingDirectory
-          reportingYear={year}
-          onReportingYearChange={(value) => {
-            if (value >= 2024) setYear(value);
-          }}
-          employeeIds={data.employees.map((e) => e.id)}
-          performance={data.employees}
-          onTargets={() => navigate(`/hrms/training?tab=targets&year=${year}`)}
-        />
-      </details>
-      <details className="border rounded p-3 overflow-x-auto">
-        <summary className="cursor-pointer font-medium text-sm">
-          Annual department budget allocations
-        </summary>
-        <DataTable
-          cols={[
-            "Department",
-            "Annual Budget",
-            ...(data.canManageBudgets ? ["Update allocation (RM)"] : []),
-          ]}
-          rows={rows
-            .filter((d) => d.departmentId !== null)
-            .map((d) => [
-              d.name,
-              money(d.annualBudget),
-              ...(data.canManageBudgets
-                ? [
-                    <div
-                      key={`${year}:${d.departmentId}`}
-                      className="space-y-2"
-                    >
-                      {(
-                        d.budgetAllocations ?? [
-                          {
-                            departmentId: d.departmentId,
-                            name: d.name,
-                            amount: d.annualBudget,
-                          },
-                        ]
-                      ).map((source) => (
-                        <div key={source.departmentId}>
-                          {(d.budgetAllocations?.length ?? 1) > 1 && (
-                            <p className="text-xs mb-1">{source.name}</p>
-                          )}
-                          <BudgetEditor
-                            departmentId={source.departmentId!}
-                            year={year}
-                            amount={
-                              source.amount === null
-                                ? null
-                                : Number(source.amount)
-                            }
-                          />
-                        </div>
-                      ))}
-                    </div>,
-                  ]
-                : []),
-            ])}
-        />
-        <p className="text-xs text-muted-foreground">
-          Only HR super admins and super admins can change financial
-          allocations. No row means Not Set; zero is an explicit allocation.
-        </p>
-      </details>
-      <details className="border rounded p-3 overflow-x-auto">
-        <summary className="cursor-pointer font-medium text-sm">
-          Company-wide recorded session costs and department allocations
-        </summary>
-        <DataTable
-          cols={[
-            "Session",
-            "Official Date",
-            "Recorded Cost",
-            "Department Splits",
-            "Unallocated",
-            ...(data.canManageBudgets ? ["Update department split (RM)"] : []),
-          ]}
-          rows={data.costs.map((s) => [
-            s.title,
-            s.sessionDate ?? "—",
-            s.cost === null ? "Cost not recorded" : money(Number(s.cost)),
-            s.allocations
-              .map(
-                (a) =>
-                  `${data.departmentOptions.find((d) => d.id === a.departmentId)?.name}: ${money(Number(a.amount))}`,
-              )
-              .join(", ") || "No valid allocation",
-            s.unallocated === null ? "Cost not recorded" : money(s.unallocated),
-            ...(data.canManageBudgets
-              ? [
-                  <AllocationEditor
-                    key={`${year}:${s.id}`}
-                    sessionId={s.id}
-                    departments={data.departmentOptions}
-                  />,
-                ]
-              : []),
-          ])}
-          empty="No completed session costs in this reporting year."
-        />
-        <p className="text-xs text-muted-foreground">
-          Enter an explicit amount for each department, including shared
-          sessions. Saving updates that department’s split; total splits cannot
-          exceed the session cost. A zero split releases that allocation. Costs
-          are never inferred from attendees, course categories or free-text
-          department scope.
-        </p>
-      </details>
-      <ReportCard title="Planned Training — Selected Year">
-        <DataTable
-          cols={["Session", "Official Date"]}
-          rows={data.plannedSessions.map((s) => [
-            s.title,
-            s.sessionDate ?? "—",
-          ])}
-          empty="No planned sessions for this reporting year."
-        />
       </ReportCard>
     </div>
   );

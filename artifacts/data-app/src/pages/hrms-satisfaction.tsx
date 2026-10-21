@@ -1,7 +1,6 @@
-import {
-  formatEsiPercentage,
-  respondentDisplay,
-} from "@workspace/db/survey-sections";
+import { SatisfactionActionTracker } from "@/components/satisfaction-action-tracker";
+import { SatisfactionSummary } from "@/components/satisfaction-summary";
+import { formatEsiPercentage } from "@workspace/db/survey-sections";
 import { SatisfactionExcelUpload } from "@/components/satisfaction-excel-upload";
 import { useSurveyRound } from "@/hooks/use-survey-round";
 import { useCanWrite } from "@/components/module-scope";
@@ -77,30 +76,6 @@ import {
   MIN_REPORTABLE_RESPONSES,
   type SurveyRound,
 } from "@/lib/hrms-api";
-
-function Tile({
-  label,
-  value,
-  sub,
-  tone,
-}: {
-  label: string;
-  value: string | number;
-  sub?: string;
-  tone?: string;
-}) {
-  return (
-    <div className="bg-card border rounded-lg p-3">
-      <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">
-        {label}
-      </p>
-      <p className={`text-xl font-bold mt-0.5 tabular-nums ${tone ?? ""}`}>
-        {value}
-      </p>
-      {sub && <p className="text-[10px] text-muted-foreground mt-0.5">{sub}</p>}
-    </div>
-  );
-}
 
 export default function HrmsSatisfactionPage() {
   const palette = useChartPalette();
@@ -330,54 +305,7 @@ export default function HrmsSatisfactionPage() {
             )}
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
-            <Tile
-              label="ENP Score"
-              value={current.nps ?? "—"}
-              sub="Traditional eNPS (−100 to 100)"
-              tone={
-                (current.nps ?? 0) >= 50
-                  ? "text-emerald-600"
-                  : (current.nps ?? 0) >= 0
-                    ? "text-amber-600"
-                    : "text-rose-600"
-              }
-            />
-            <Tile
-              label="ESI Score"
-              value={formatEsiPercentage(current.esiPercentage, current.esi)}
-              sub="Satisfaction index"
-            />
-            <Tile
-              label="Respondents"
-              value={respondentDisplay(current)}
-              sub={
-                current.uniqueRespondents == null
-                  ? "eNPS / ESI submissions; unique employees unknown"
-                  : "Distinct legacy respondents"
-              }
-            />
-            <Tile
-              label="Response Rate"
-              value={
-                current.responseRate != null ? `${current.responseRate}%` : "—"
-              }
-              sub={
-                current.responseRateReason ??
-                "Verified eligible workforce unavailable"
-              }
-            />
-            <Tile
-              label="Promoters"
-              value={current.promoters}
-              tone="text-emerald-600"
-            />
-            <Tile
-              label="Detractors"
-              value={current.detractors}
-              tone="text-rose-600"
-            />
-          </div>
+          <SatisfactionSummary summary={current} />
         </>
       )}
 
@@ -395,7 +323,7 @@ export default function HrmsSatisfactionPage() {
       <div className="bg-card border rounded-lg p-4">
         <div className="flex items-center gap-2 mb-3">
           <TrendingUp className="w-4 h-4 text-primary" />
-          <h2 className="text-sm font-semibold">ENP and ESI Trend Over Time</h2>
+          <h2 className="text-sm font-semibold"><span className="mr-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-700 text-xs text-white">4</span>ENP and ESI Trend Over Time</h2>
         </div>
         <div style={{ width: "100%", height: 260 }}>
           <ResponsiveContainer>
@@ -432,7 +360,7 @@ export default function HrmsSatisfactionPage() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="border rounded-lg overflow-hidden">
           <div className="px-3 py-2 border-b bg-muted/40">
-            <h3 className="text-xs font-semibold">Scores by Department</h3>
+            <h3 className="text-xs font-semibold"><span className="mr-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-700 text-xs text-white">7</span>Scores by Department</h3>
           </div>
           <Table>
             <TableHeader>
@@ -485,6 +413,8 @@ export default function HrmsSatisfactionPage() {
           </Table>
         </div>
       </div>
+
+      <SatisfactionActionTracker key={current?.id ?? "none"} roundId={current?.id} roundLabel={current?.periodLabel} />
 
       {/* New round */}
       <Dialog open={roundOpen} onOpenChange={setRoundOpen}>
