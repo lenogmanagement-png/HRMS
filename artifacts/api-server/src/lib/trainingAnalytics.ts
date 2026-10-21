@@ -1,3 +1,4 @@
+import { trainingDepartments } from "./trainingDepartments";
 import {
   selectTrainingAttendance,
   summarizeTraining,
@@ -65,6 +66,8 @@ export function annualTrainingAnalytics(
   today = new Date().toISOString().slice(0, 10),
 ) {
   const cutoff = `${year}-12-31` < today ? `${year}-12-31` : today;
+  const grouping = trainingDepartments(input.departments);
+  const filterDepartmentId = grouping.id(filters.departmentId ?? null);
   const names = new Map(input.departments.map((d) => [d.id, d.name]));
   const employees = input.employees.flatMap((employee) => {
     const matching = input.periods.filter(
@@ -82,16 +85,14 @@ export function annualTrainingAnalytics(
     )
       return [];
     if (!period && historical && !employee.joinDate) return [];
-    const departmentId = period
-      ? period.departmentId
-      : historical
-        ? null
-        : employee.departmentId;
+    const departmentId = grouping.id(
+      period ? period.departmentId : historical ? null : employee.departmentId,
+    );
     const employmentType = period?.employmentType ?? employee.employmentType;
     const gradeId = period ? period.gradeId : employee.gradeId;
     if (
       employmentType === "Intern" ||
-      (filters.departmentId != null && departmentId !== filters.departmentId) ||
+      (filterDepartmentId != null && departmentId !== filterDepartmentId) ||
       (filters.employmentType && employmentType !== filters.employmentType) ||
       (filters.gradeId != null && gradeId !== filters.gradeId)
     )
@@ -152,8 +153,8 @@ export function annualTrainingAnalytics(
       const valid = invalid ? [] : splits;
       for (const a of valid)
         allocated.set(
-          a.departmentId,
-          (allocated.get(a.departmentId) ?? 0) + cents(a.amount),
+          grouping.id(a.departmentId)!,
+          (allocated.get(grouping.id(a.departmentId)!) ?? 0) + cents(a.amount),
         );
       const remaining = Math.max(0, cost - (invalid ? 0 : total));
       unallocated += remaining;
@@ -165,10 +166,11 @@ export function annualTrainingAnalytics(
       };
     });
   const departmentIds = [
-    ...input.departments
-      .filter((d) => !filters.departmentId || d.id === filters.departmentId)
+    ...grouping.departments
+      .filter((d) => filterDepartmentId == null || d.id === filterDepartmentId)
       .map((d) => d.id),
-    ...(!filters.departmentId && employees.some((e) => e.departmentId === null)
+    ...(filterDepartmentId == null &&
+    employees.some((e) => e.departmentId === null)
       ? [null]
       : []),
   ];
@@ -178,8 +180,8 @@ export function annualTrainingAnalytics(
       input.targets.find(
         (t) => t.departmentId === departmentId && t.year === year,
       )?.targetHours ?? null;
-    const budget = input.budgets.find(
-      (b) => b.departmentId === departmentId && b.year === year,
+    const budgetRows = input.budgets.filter(
+      (b) => grouping.id(b.departmentId) === departmentId && b.year === year,
     );
     const actualHours = round(
       staff.reduce((sum, e) => sum + e.completedHours, 0),
@@ -193,7 +195,9 @@ export function annualTrainingAnalytics(
       requiredHours === null ? 0 : round(requiredHours - (remainingHours ?? 0));
     const spent =
       (departmentId === null ? 0 : (allocated.get(departmentId) ?? 0)) / 100;
-    const annualBudget = budget ? cents(budget.amount) / 100 : null;
+    const annualBudget = budgetRows.length
+      ? budgetRows.reduce((sum, b) => sum + cents(b.amount), 0) / 100
+      : null;
     return {
       departmentId,
       name:
@@ -210,6 +214,25 @@ export function annualTrainingAnalytics(
         ? trainingKpiProgress(credited, requiredHours)
         : null,
       annualBudget,
+      budgetAllocations: [
+        {
+          departmentId,
+          name:
+            departmentId === null
+              ? "Unassigned / unverified"
+              : names.get(departmentId)!,
+          amount:
+            budgetRows.find((b) => b.departmentId === departmentId)?.amount ??
+            null,
+        },
+        ...budgetRows
+          .filter((b) => b.departmentId !== departmentId)
+          .map((b) => ({
+            departmentId: b.departmentId,
+            name: names.get(b.departmentId)!,
+            amount: b.amount,
+          })),
+      ],
       spent,
       remainingBudget:
         annualBudget === null ? null : round(annualBudget - spent),

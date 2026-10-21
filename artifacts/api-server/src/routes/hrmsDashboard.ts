@@ -1,3 +1,4 @@
+import { trainingDepartmentId } from "../lib/trainingDepartments";
 import { surveyParticipation } from "@workspace/db/survey-sections";
 import { surveyEsiSql, surveyParticipationSql } from "../lib/surveyScores";
 import { Router, type IRouter } from "express";
@@ -604,6 +605,13 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
     `),
   );
 
+  function trainingEmpFilter(alias: string) {
+    const a = sql.raw(alias);
+    return sql`AND ${a}.exit_date IS NULL AND ${a}.employment_type <> 'Intern'
+      ${departmentId == null ? sql`` : sql`AND ${trainingDepartmentId(sql`${a}.department_id`)} = ${trainingDepartmentId(sql`${departmentId}`)}`}
+      ${employmentType == null ? sql`` : sql`AND ${a}.employment_type = ${employmentType}`}
+      ${gradeId == null ? sql`` : sql`AND ${a}.grade_id = ${gradeId}`}`;
+  }
   // ── Training ─────────────────────────────────────────────────────────
   const trainingByDepartment = rowsOf(
     await db.execute(sql`
@@ -613,8 +621,8 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
              count(*) FILTER (WHERE tr.status='planned')::int     AS planned,
              count(*) FILTER (WHERE tr.status='in_progress')::int AS in_progress
       FROM hrms_training_records tr
-      JOIN employees e ON e.id = tr.employee_id AND e.exit_date IS NULL ${empFilter("e")}
-      LEFT JOIN hrms_departments d ON d.id = e.department_id
+      JOIN employees e ON e.id = tr.employee_id AND e.exit_date IS NULL ${trainingEmpFilter("e")}
+      LEFT JOIN hrms_departments d ON d.id = ${trainingDepartmentId(sql`e.department_id`)}
       GROUP BY d.name ORDER BY actual_hours DESC
     `),
   );
@@ -624,7 +632,7 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
              count(*) FILTER (WHERE tr.status='completed')::int AS completed,
              COALESCE(SUM(tr.hours) FILTER (WHERE tr.status='completed'),0)::int AS hours
       FROM hrms_training_records tr
-      JOIN employees e ON e.id = tr.employee_id AND e.exit_date IS NULL ${empFilter("e")}
+      JOIN employees e ON e.id = tr.employee_id AND e.exit_date IS NULL ${trainingEmpFilter("e")}
       LEFT JOIN hrms_courses c ON c.id = tr.course_id
       GROUP BY c.category ORDER BY hours DESC
     `),
@@ -653,19 +661,19 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
              ON t.department_id = d.id
             AND t.year = EXTRACT(YEAR FROM CURRENT_DATE)::int
       LEFT JOIN (
-        SELECT e.department_id, count(*)::int AS headcount
-        FROM employees e WHERE e.exit_date IS NULL ${empFilter("e")}
-        GROUP BY e.department_id
+        SELECT ${trainingDepartmentId(sql`e.department_id`)} AS department_id, count(*)::int AS headcount
+        FROM employees e WHERE e.exit_date IS NULL ${trainingEmpFilter("e")}
+        GROUP BY ${trainingDepartmentId(sql`e.department_id`)}
       ) hc ON hc.department_id = d.id
       LEFT JOIN (
-        SELECT e.department_id,
+        SELECT ${trainingDepartmentId(sql`e.department_id`)} AS department_id,
                COALESCE(SUM(tr.hours),0)::int AS actual_hours
         FROM hrms_training_records tr
-        JOIN employees e ON e.id = tr.employee_id AND e.exit_date IS NULL ${empFilter("e")}
+        JOIN employees e ON e.id = tr.employee_id AND e.exit_date IS NULL ${trainingEmpFilter("e")}
         WHERE tr.status = 'completed'
-        GROUP BY e.department_id
+        GROUP BY ${trainingDepartmentId(sql`e.department_id`)}
       ) act ON act.department_id = d.id
-      WHERE true ${deptFilter("d", "id")}
+      WHERE d.id = ${trainingDepartmentId(sql`d.id`)} ${departmentId == null ? sql`` : sql`AND d.id = ${trainingDepartmentId(sql`${departmentId}`)}`}
       ORDER BY d.sort_order
     `),
   );
@@ -994,6 +1002,7 @@ router.get("/hrms/dashboard/targets", async (req, res): Promise<void> => {
     FROM hrms_departments d
     LEFT JOIN hrms_training_targets t
            ON t.department_id = d.id AND t.year = ${year}
+    WHERE lower(btrim(d.name)) <> 'ceo'
     ORDER BY d.sort_order, d.name
   `);
   res.json(rowsOf(rows));

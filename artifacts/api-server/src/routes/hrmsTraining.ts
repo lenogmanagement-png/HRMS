@@ -1,3 +1,4 @@
+import { trainingDepartmentId } from "../lib/trainingDepartments";
 import { Router, type IRouter } from "express";
 import { eq, asc, desc, sql } from "drizzle-orm";
 import {
@@ -517,7 +518,7 @@ router.get("/hrms/training/summary", async (_req, res): Promise<void> => {
            COALESCE(sum(tr.hours) FILTER (WHERE tr.status='completed'),0)::int AS actual_hours
     FROM hrms_training_records tr
     JOIN employees e ON e.id = tr.employee_id AND e.exit_date IS NULL
-    LEFT JOIN hrms_departments d ON d.id = e.department_id
+    LEFT JOIN hrms_departments d ON d.id = ${trainingDepartmentId(sql`e.department_id`)}
     GROUP BY d.name
     ORDER BY d.name
   `);

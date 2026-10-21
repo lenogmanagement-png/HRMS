@@ -1,3 +1,4 @@
+import { trainingDepartmentId } from "../lib/trainingDepartments";
 import { Router, raw, type IRouter, type ErrorRequestHandler } from "express";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -74,12 +75,12 @@ router.get("/hrms/training/directory", async (req, res) => {
     .from(employeesTable)
     .leftJoin(
       hrmsDepartmentsTable,
-      eq(employeesTable.departmentId, hrmsDepartmentsTable.id),
+      eq(trainingDepartmentId(sql`${employeesTable.departmentId}`), hrmsDepartmentsTable.id),
     )
     .leftJoin(
       hrmsTrainingTargetsTable,
       and(
-        eq(hrmsTrainingTargetsTable.departmentId, employeesTable.departmentId),
+        eq(hrmsTrainingTargetsTable.departmentId, trainingDepartmentId(sql`${employeesTable.departmentId}`)),
         eq(hrmsTrainingTargetsTable.year, year),
       ),
     )

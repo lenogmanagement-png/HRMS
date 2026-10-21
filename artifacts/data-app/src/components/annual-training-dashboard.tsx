@@ -612,12 +612,35 @@ export function AnnualTrainingDashboard({
               money(d.annualBudget),
               ...(data.canManageBudgets
                 ? [
-                    <BudgetEditor
+                    <div
                       key={`${year}:${d.departmentId}`}
-                      departmentId={d.departmentId!}
-                      year={year}
-                      amount={d.annualBudget}
-                    />,
+                      className="space-y-2"
+                    >
+                      {(
+                        d.budgetAllocations ?? [
+                          {
+                            departmentId: d.departmentId,
+                            name: d.name,
+                            amount: d.annualBudget,
+                          },
+                        ]
+                      ).map((source) => (
+                        <div key={source.departmentId}>
+                          {(d.budgetAllocations?.length ?? 1) > 1 && (
+                            <p className="text-xs mb-1">{source.name}</p>
+                          )}
+                          <BudgetEditor
+                            departmentId={source.departmentId!}
+                            year={year}
+                            amount={
+                              source.amount === null
+                                ? null
+                                : Number(source.amount)
+                            }
+                          />
+                        </div>
+                      ))}
+                    </div>,
                   ]
                 : []),
             ])}
