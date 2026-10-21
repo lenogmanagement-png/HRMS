@@ -124,7 +124,7 @@ export function SatisfactionActionTracker({
       data-satisfaction-actions
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <h2 id="improvement-action-heading" className="text-sm font-semibold">
+        <h2 id="improvement-action-heading" className="relative text-sm font-semibold">
           <span className="mr-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-emerald-700 text-xs text-white">
             8
           </span>

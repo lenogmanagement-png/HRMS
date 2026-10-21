@@ -102,7 +102,7 @@ export function SatisfactionDashboard({
     : 0;
   const findings = surveyFindings(scores ?? []);
   return (
-    <div className="space-y-4 rounded-xl bg-muted/20 p-3">
+    <div className="space-y-4 rounded-xl bg-muted/20 p-3 pb-1">
       <SatisfactionSummary summary={summary} />
       <SatisfactionSections
         scores={scores}

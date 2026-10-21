@@ -113,7 +113,7 @@ export function SatisfactionExcelUpload() {
   return (
     <section
       aria-label="Excel survey import"
-      className="rounded-lg border bg-card p-4 space-y-3 print:hidden"
+      className="relative rounded-lg border bg-card p-4 space-y-3 print:hidden"
       data-pdf-exclude
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
