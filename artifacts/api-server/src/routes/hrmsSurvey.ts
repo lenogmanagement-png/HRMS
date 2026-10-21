@@ -1,4 +1,5 @@
-import { surveyEsiSql } from "../lib/surveyScores";
+import { surveyParticipation } from "@workspace/db/survey-sections";
+import { surveyEsiSql, surveyParticipationSql } from "../lib/surveyScores";
 import { createHash } from "node:crypto";
 import {
   calculateSurveySections,
@@ -39,12 +40,12 @@ router.get("/hrms/survey/rounds", async (_req, res): Promise<void> => {
     .orderBy(asc(hrmsSurveyRoundsTable.endDate));
 
   const agg = await db.execute(sql`
-    SELECT round_id,
+    SELECT round_id, ${surveyParticipationSql()},
            count(*)::int                                   AS responses,
-           count(nps_score)::int                           AS nps_responses,
-           count(*) FILTER (WHERE nps_score >= 9)::int     AS promoters,
+           count(*) FILTER (WHERE nps_score BETWEEN 0 AND 10)::int                           AS nps_responses,
+           count(*) FILTER (WHERE nps_score BETWEEN 9 AND 10)::int     AS promoters,
            count(*) FILTER (WHERE nps_score BETWEEN 7 AND 8)::int AS passives,
-           count(*) FILTER (WHERE nps_score <= 6)::int     AS detractors,
+           count(*) FILTER (WHERE nps_score BETWEEN 0 AND 6)::int     AS detractors,
            ${surveyEsiSql()}                                  AS avg_esi
     FROM hrms_survey_responses
     GROUP BY round_id
@@ -64,6 +65,14 @@ router.get("/hrms/survey/rounds", async (_req, res): Promise<void> => {
         a && a.avg_esi != null ? Number(Number(a.avg_esi).toFixed(2)) : null;
       return {
         ...r,
+        ...surveyParticipation(
+          a ?? {
+            responses: 0,
+            nps_responses: 0,
+            esi_responses: 0,
+            unique_respondents: r.recordedRespondents == null ? 0 : null,
+          },
+        ),
         responses: a?.responses ?? 0,
         promoters: a?.promoters ?? 0,
         passives: a?.passives ?? 0,
@@ -78,7 +87,6 @@ router.get("/hrms/survey/rounds", async (_req, res): Promise<void> => {
         esi:
           computedEsi ?? (r.recordedEsi != null ? Number(r.recordedEsi) : null),
         source: a?.responses > 0 ? "computed" : "recorded",
-        responseRate: null,
       };
     }),
   );
@@ -340,9 +348,9 @@ router.get(
     const rows = await db.execute(sql`
     SELECT d.name                                         AS department,
            count(*)::int                                  AS responses,
-           count(*) FILTER (WHERE r.nps_score >= 9)::int   AS promoters,
-           count(*) FILTER (WHERE r.nps_score <= 6)::int   AS detractors,
-           count(r.nps_score)::int                         AS nps_responses,
+           count(*) FILTER (WHERE r.nps_score BETWEEN 9 AND 10)::int   AS promoters,
+           count(*) FILTER (WHERE r.nps_score BETWEEN 0 AND 6)::int   AS detractors,
+           count(*) FILTER (WHERE r.nps_score BETWEEN 0 AND 10)::int                         AS nps_responses,
            count(*) FILTER (WHERE r.nps_score BETWEEN 0 AND 10)::int AS valid_nps_responses,
            count(*) FILTER (WHERE r.esi_score BETWEEN 0 AND 5)::int AS valid_esi_responses,
            ${surveyEsiSql("r")}                                AS avg_esi

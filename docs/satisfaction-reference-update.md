@@ -1,5 +1,7 @@
 # Satisfaction module — Development update, 21 October 2026
 
+Follow-up findings and corrections: [Development data review](satisfaction-data-review.md).
+
 Unpublished. Production was not accessed or modified. No database migrations are required by this update: the existing `section_answers`, `import_key` and preview table are reused. No source records were imported, updated, backfilled or deleted. The configured Development database was inspected read-only; its schema alone was copied into an independent localhost test database.
 
 ## Module and reporting

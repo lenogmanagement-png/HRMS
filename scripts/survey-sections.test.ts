@@ -20,8 +20,11 @@ test("actual ratings normalize consistently; missing answers do not dilute avera
   const sections = calculateSurveySections(rows);
   assert.equal(sections.find((s) => s.id === "enps-culture")!.percentage, 70);
   assert.equal(sections.find((s) => s.id === "esi-role")!.percentage, 70);
-  assert.equal(sections.find((s) => s.id === "enps-advocacy")!.percentage, 50);
-  assert.equal(sections.find((s) => s.id === "enps-advocacy")!.respondents, 2);
+  assert.equal(
+    sections.find((s) => s.id === "enps-advocacy")!.percentage,
+    null,
+  );
+  assert.equal(sections.find((s) => s.id === "enps-advocacy")!.respondents, 0);
   assert.equal(
     sections.find((s) => s.id === "esi-environment")!.percentage,
     null,
@@ -31,8 +34,11 @@ test("actual ratings normalize consistently; missing answers do not dilute avera
 test("legacy and historical records never manufacture section answers; zero NPS is real data", () => {
   assert.ok(calculateSurveySections([]).every((s) => s.percentage === null));
   const sections = calculateSurveySections([{ npsScore: 0 }]);
-  assert.equal(sections.find((s) => s.id === "enps-advocacy")!.percentage, 0);
-  assert.equal(sections.filter((s) => s.percentage === null).length, 8);
+  assert.equal(
+    sections.find((s) => s.id === "enps-advocacy")!.percentage,
+    null,
+  );
+  assert.equal(sections.filter((s) => s.percentage === null).length, 9);
 });
 test("invalid recorded ratings are excluded and fractional ESI is retained", () => {
   const sections = calculateSurveySections([
@@ -52,7 +58,8 @@ test("invalid recorded ratings are excluded and fractional ESI is retained", () 
 test("department anonymity threshold applies independently to every section", () => {
   const records = Array.from({ length: 4 }, (_, index) => ({
     npsScore: 10,
-    sectionAnswers: index === 0 ? { esi_role_v1: 5 } : {},
+    sectionAnswers:
+      index === 0 ? { esi_role_v1: 5, enps_q11: 5 } : { enps_q11: 5 },
   }));
   const sections = calculateSurveySections(records, 4);
   assert.equal(sections.find((s) => s.id === "enps-advocacy")!.percentage, 100);

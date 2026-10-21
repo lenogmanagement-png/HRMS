@@ -11,3 +11,10 @@ export function surveyEsiSql(alias: "r" | "resp" | "" = "") {
     `CASE WHEN ${valid} > 0 THEN (${agree} * 5.0 / ${valid}) ELSE AVG(${prefix}esi_score) FILTER (WHERE ${prefix}esi_score BETWEEN 0 AND 5) END`,
   );
 }
+
+/** SQL aliases are constrained constants, never request input. */
+export function surveyParticipationSql(alias: "r" | "resp" | "" = "") {
+  const p = alias ? `${alias}.` : "";
+  return sql.raw(`count(*) FILTER (WHERE ${p}esi_score BETWEEN 0 AND 5)::int AS esi_responses,
+ CASE WHEN count(${p}id) = count(${p}employee_id) THEN count(DISTINCT ${p}employee_id)::int ELSE NULL END AS unique_respondents`);
+}

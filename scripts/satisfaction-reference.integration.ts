@@ -319,6 +319,59 @@ async function main() {
       "/hrms/dashboard?surveyRoundId=4&departmentId=2",
     );
     assert.equal(hiddenZero.data.satisfaction.latest.esiPercentage, null);
+    // The same anonymous population may answer both instruments. Do not sum into employees.
+    const mixed = await call("/hrms/survey/import/preview", {
+      roundId: 2,
+      rows: e,
+    });
+    assert.equal(mixed.data.valid, 18);
+    await call("/hrms/survey/import/confirm", { token: mixed.data.token });
+    const combined = (await call("/hrms/dashboard?surveyRoundId=2")).data
+      .satisfaction.latest;
+    assert.equal(combined.responses, 36);
+    assert.equal(combined.enpsResponses, 18);
+    assert.equal(combined.esiResponses, 18);
+    assert.equal(combined.uniqueRespondents, null);
+    assert.equal(combined.responseRate, null);
+    assert.equal(combined.eligibleWorkforce, null);
+    const sidebar = (await call("/hrms/survey/rounds")).data.find(
+      (r: any) => r.id === 2,
+    );
+    assert.equal(sidebar.responseRate, combined.responseRate);
+    assert.equal(sidebar.esiPercentage, combined.esiPercentage);
+    assert.equal(sidebar.uniqueRespondents, null);
+    const coverage = (await call("/hrms/survey/rounds/2/sections")).data;
+    assert.equal(coverage.filter((r: any) => r.percentage !== null).length, 9);
+    assert.equal(
+      coverage.find((r: any) => r.id === "enps-advocacy").percentage,
+      91.1,
+    );
+    const missing = (await call("/hrms/survey/rounds/1/sections")).data;
+    assert(
+      missing.every(
+        (r: any) =>
+          r.percentage === null && r.dataStatus === "missing-questions",
+      ),
+    );
+    // Validate distribution against deliberately invalid pre-validation legacy ratings.
+    await client.query(
+      "INSERT INTO hrms_survey_responses(round_id,nps_score) VALUES(5,-1),(5,11)",
+    );
+    const validated = (await call("/hrms/dashboard?surveyRoundId=5")).data
+      .satisfaction.latest;
+    assert.equal(validated.enpsResponses, 1);
+    assert.equal(validated.promoters, 1);
+    assert.equal(validated.passives, 0);
+    assert.equal(validated.detractors, 0);
+    // Both department interfaces use the same percentage, including legacy fallback.
+    const deptSidebar = (await call("/hrms/survey/rounds/4/by-department"))
+      .data;
+    const deptDashboard = (await call("/hrms/dashboard?surveyRoundId=4")).data
+      .satisfaction.byDepartment;
+    assert.deepEqual(
+      deptSidebar.map((r: any) => [r.department, r.esiPercentage]),
+      deptDashboard.map((r: any) => [r.department, r.esiPercentage]),
+    );
     assert.deepEqual(await history(), before);
     console.log(
       `PASS: API originals eNPS=18, ESI=18; cross-format duplicates=18; eNPS=${expected}; ESI index=${expectedESI}; feedback preserved; identities absent; sparse suppression 0/1/3/4; permissions; manual token retries; invalid rows; concurrent duplicates; historical preservation.`,

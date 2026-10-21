@@ -151,9 +151,11 @@ export function calculateSurveySections(
     const hasOriginal = responses.some((r) =>
       originals.some((q) => r.sectionAnswers?.[q.id] !== undefined),
     );
-    const questions = hasOriginal
-      ? originals
-      : section.questions.filter((q) => !originals.some((o) => o.id === q.id));
+    const questions = (
+      hasOriginal
+        ? originals
+        : section.questions.filter((q) => !originals.some((o) => o.id === q.id))
+    ).filter((q) => q.id !== "npsScore");
     for (const response of responses) {
       let answered = false;
       for (const question of questions) {
@@ -183,6 +185,14 @@ export function calculateSurveySections(
     const reportable = respondents >= minimumRespondents;
     return {
       reportable,
+      dataStatus: !reportable
+        ? ("withheld" as const)
+        : ratings.length
+          ? ("available" as const)
+          : ("missing-questions" as const),
+      missingReason: ratings.length
+        ? null
+        : "No valid question-level answers are stored for this category. Overall scores cannot supply category answers.",
       suppressedReason:
         !reportable && respondents > 0
           ? `Fewer than ${minimumRespondents} responses — scores withheld to protect respondent anonymity.`
@@ -208,3 +218,9 @@ export type SurveySectionScore = Omit<
   answers: number | null;
   respondents: number | null;
 };
+export {
+  formatEsiPercentage,
+  surveyFindings,
+  surveyParticipation,
+  respondentDisplay,
+} from "./survey-reporting";

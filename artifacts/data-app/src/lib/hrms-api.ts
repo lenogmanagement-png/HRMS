@@ -953,6 +953,13 @@ export type SurveyStatus = "draft" | "open" | "closed";
 export const MIN_REPORTABLE_RESPONSES = 4;
 
 export interface SurveyRound {
+  enpsResponses?: number | null;
+  esiResponses?: number | null;
+  uniqueRespondents?: number | null;
+  eligibleWorkforce?: number | null;
+  responseRateReason?: string;
+  respondentBasis?: string;
+
   esiPercentage?: number | null;
   id: number;
   name: string;

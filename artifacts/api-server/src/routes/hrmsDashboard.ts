@@ -1,4 +1,5 @@
-import { surveyEsiSql } from "../lib/surveyScores";
+import { surveyParticipation } from "@workspace/db/survey-sections";
+import { surveyEsiSql, surveyParticipationSql } from "../lib/surveyScores";
 import { Router, type IRouter } from "express";
 import { sql } from "drizzle-orm";
 import { db, MIN_REPORTABLE_RESPONSES } from "@workspace/db";
@@ -683,11 +684,11 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       )
       SELECT d.name                                          AS department,
              count(*)::int                                   AS responses,
-             count(r.nps_score)::int                         AS nps_responses,
+             count(*) FILTER (WHERE r.nps_score BETWEEN 0 AND 10)::int                         AS nps_responses,
              count(*) FILTER (WHERE r.nps_score BETWEEN 0 AND 10)::int AS valid_nps_responses,
              count(*) FILTER (WHERE r.esi_score BETWEEN 0 AND 5)::int AS valid_esi_responses,
-             count(*) FILTER (WHERE r.nps_score >= 9)::int    AS promoters,
-             count(*) FILTER (WHERE r.nps_score <= 6)::int    AS detractors,
+             count(*) FILTER (WHERE r.nps_score BETWEEN 9 AND 10)::int    AS promoters,
+             count(*) FILTER (WHERE r.nps_score BETWEEN 0 AND 6)::int    AS detractors,
              ${surveyEsiSql("r")}                                 AS avg_esi
       FROM hrms_survey_responses r
       JOIN latest l ON l.id = r.round_id
@@ -789,10 +790,10 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
              CASE WHEN ${departmentId !== null}
                        AND count(*) FILTER (WHERE resp.nps_score BETWEEN 0 AND 10) < ${MIN_REPORTABLE_RESPONSES}
                   THEN NULL ELSE COALESCE(
-               CASE WHEN count(resp.nps_score) > 0
-                    THEN ROUND(((count(*) FILTER (WHERE resp.nps_score >= 9)
-                               - count(*) FILTER (WHERE resp.nps_score <= 6))::numeric
-                               / NULLIF(count(resp.nps_score),0)) * 100)
+               CASE WHEN count(*) FILTER (WHERE resp.nps_score BETWEEN 0 AND 10) > 0
+                    THEN ROUND(((count(*) FILTER (WHERE resp.nps_score BETWEEN 9 AND 10)
+                               - count(*) FILTER (WHERE resp.nps_score BETWEEN 0 AND 6))::numeric
+                               / NULLIF(count(*) FILTER (WHERE resp.nps_score BETWEEN 0 AND 10),0)) * 100)
                END,
                r.recorded_nps
              ) END::int AS nps,
@@ -820,13 +821,13 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
         SELECT id, period_label, recorded_nps, recorded_esi, recorded_respondents
         FROM hrms_survey_rounds ${surveyRoundWhere} ORDER BY end_date DESC NULLS LAST LIMIT 1
       )
-      SELECT l.period_label                                       AS period,
+      SELECT ${surveyParticipationSql("r")}, l.period_label                                       AS period,
              count(r.id)::int                                     AS responses,
-             count(r.nps_score)::int                              AS nps_responses,
+             count(*) FILTER (WHERE r.nps_score BETWEEN 0 AND 10)::int                              AS nps_responses,
              count(*) FILTER (WHERE r.nps_score BETWEEN 0 AND 10)::int AS valid_nps_responses,
              count(*) FILTER (WHERE r.esi_score BETWEEN 0 AND 5)::int AS valid_esi_responses,
-             count(*) FILTER (WHERE r.nps_score >= 9)::int        AS promoters,
-             count(*) FILTER (WHERE r.nps_score <= 6)::int        AS detractors,
+             count(*) FILTER (WHERE r.nps_score BETWEEN 9 AND 10)::int        AS promoters,
+             count(*) FILTER (WHERE r.nps_score BETWEEN 0 AND 6)::int        AS detractors,
              ${surveyEsiSql("r")}                                     AS avg_esi,
              l.recorded_nps, l.recorded_esi, l.recorded_respondents
       FROM latest l
@@ -847,6 +848,10 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
     satisfactionLatestRow?.valid_esi_responses >= MIN_REPORTABLE_RESPONSES;
   const satisfactionLatest = satisfactionLatestRow
     ? {
+        ...surveyParticipation(
+          satisfactionLatestRow,
+          departmentSummary ? MIN_REPORTABLE_RESPONSES : 0,
+        ),
         period: satisfactionLatestRow.period as string,
         suppressedReason:
           departmentSummary &&

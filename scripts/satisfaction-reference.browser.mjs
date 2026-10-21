@@ -99,6 +99,30 @@ try {
     ),
     false,
   );
+  assert.equal(
+    await ev(
+      `document.querySelector('[role=tabpanel][data-state=active]').innerText.includes('18 eNPS / 18 ESI')`,
+    ),
+    true,
+  );
+  assert.equal(
+    await ev(
+      `Array.from(document.querySelectorAll('[data-section]')).every(e=>e.innerText.includes('%')&&!e.innerText.includes('No valid question-level'))`,
+    ),
+    true,
+  );
+  assert.equal(
+    await ev(
+      `document.querySelector('[role=tabpanel][data-state=active]').innerText.includes('unique employees unknown')`,
+    ),
+    true,
+  );
+  assert.equal(
+    await ev(
+      `document.querySelector('[role=tabpanel][data-state=active]').innerText.includes('No verified eligible-workforce denominator')`,
+    ),
+    true,
+  );
   await screenshot("satisfaction-reference-desktop");
   await cmd("Emulation.setDeviceMetricsOverride", {
     width: 390,
@@ -109,6 +133,28 @@ try {
   await screenshot("satisfaction-reference-mobile");
   assert.equal(
     await ev(`document.documentElement.scrollWidth > innerWidth+1`),
+    false,
+  );
+  await ev(`document.querySelector('#dashboard-survey-round').click()`);
+  await wait(
+    `!![...document.querySelectorAll('[role=option]')].find(e=>e.textContent.includes('Department QA'))`,
+  );
+  await ev(
+    `[...document.querySelectorAll('[role=option]')].find(e=>e.textContent.includes('Department QA')).click()`,
+  );
+  await wait(
+    `document.querySelector('[role=tabpanel][data-state=active]').innerText.includes('At least two category scores are needed')`,
+  );
+  assert.equal(
+    await ev(
+      `document.querySelector('[role=tabpanel][data-state=active]').innerText.includes('Highest recorded satisfaction')`,
+    ),
+    false,
+  );
+  assert.equal(
+    await ev(
+      `document.querySelector('[role=tabpanel][data-state=active]').innerText.includes('Lowest recorded satisfaction')`,
+    ),
     false,
   );
   await cmd("Page.navigate", {

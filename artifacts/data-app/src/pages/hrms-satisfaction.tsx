@@ -1,3 +1,7 @@
+import {
+  formatEsiPercentage,
+  respondentDisplay,
+} from "@workspace/db/survey-sections";
 import { SatisfactionExcelUpload } from "@/components/satisfaction-excel-upload";
 import { useSurveyRound } from "@/hooks/use-survey-round";
 import { useCanWrite } from "@/components/module-scope";
@@ -220,7 +224,7 @@ export default function HrmsSatisfactionPage() {
         period: r.periodLabel,
         ENP: r.nps,
         // ESI is 1–5; scaled to share the 0–100 axis, same as the original.
-        "ESI ×20": r.esi != null ? Math.round(r.esi * 20) : null,
+        "ESI %": r.esiPercentage ?? (r.esi != null ? r.esi * 20 : null),
       })),
     [rounds],
   );
@@ -341,25 +345,27 @@ export default function HrmsSatisfactionPage() {
             />
             <Tile
               label="ESI Score"
-              value={
-                current.esiPercentage != null
-                  ? `${current.esiPercentage}%`
-                  : current.esi != null
-                    ? `${current.esi * 20}%`
-                    : "—"
-              }
+              value={formatEsiPercentage(current.esiPercentage, current.esi)}
               sub="Satisfaction index"
             />
             <Tile
               label="Respondents"
-              value={current.responses || current.recordedRespondents || 0}
+              value={respondentDisplay(current)}
+              sub={
+                current.uniqueRespondents == null
+                  ? "eNPS / ESI submissions; unique employees unknown"
+                  : "Distinct legacy respondents"
+              }
             />
             <Tile
               label="Response Rate"
               value={
                 current.responseRate != null ? `${current.responseRate}%` : "—"
               }
-              sub="Eligible population snapshot unavailable"
+              sub={
+                current.responseRateReason ??
+                "Verified eligible workforce unavailable"
+              }
             />
             <Tile
               label="Promoters"
@@ -413,7 +419,7 @@ export default function HrmsSatisfactionPage() {
               />
               <Line
                 type="monotone"
-                dataKey="ESI ×20"
+                dataKey="ESI %"
                 stroke={palette[1]}
                 strokeWidth={2}
                 dot={{ r: 3 }}
@@ -469,7 +475,9 @@ export default function HrmsSatisfactionPage() {
                     )}
                   </TableCell>
                   <TableCell className="text-xs text-right tabular-nums">
-                    {d.reportable ? (d.esiPercentage != null ? `${d.esiPercentage}%` : d.esi?.toFixed(1) ?? "—") : "—"}
+                    {d.reportable
+                      ? formatEsiPercentage(d.esiPercentage, d.esi)
+                      : "—"}
                   </TableCell>
                 </TableRow>
               ))}

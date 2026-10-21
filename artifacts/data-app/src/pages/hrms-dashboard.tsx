@@ -292,6 +292,14 @@ interface DashboardData {
       nps: number | null; esi: number | null;
     }[];
     latest: {
+  enpsResponses?: number | null;
+  esiResponses?: number | null;
+  uniqueRespondents?: number | null;
+  responseRate?: number | null;
+  eligibleWorkforce?: number | null;
+  responseRateReason?: string;
+  respondentBasis?: string;
+
       esiPercentage?: number | null;
       period: string;
       responses: number | null;

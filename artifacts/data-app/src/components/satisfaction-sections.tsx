@@ -108,8 +108,9 @@ export function SatisfactionSections({
                         : error
                           ? "Section scores unavailable"
                           : available
-                            ? `${score!.respondents} respondent${score!.respondents === 1 ? "" : "s"} · ${score!.answers} answer${score!.answers === 1 ? "" : "s"}`
-                            : "No data available."}
+                            ? `${score!.respondents} submission${score!.respondents === 1 ? "" : "s"} · ${score!.answers} answer${score!.answers === 1 ? "" : "s"}`
+                            : (score?.missingReason ??
+                              "No valid question-level answers are stored for this category.")}
                     </p>
                     {score?.suppressedReason && (
                       <p className="text-xs text-muted-foreground mt-1">

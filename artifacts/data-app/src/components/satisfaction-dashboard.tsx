@@ -1,3 +1,8 @@
+import {
+  formatEsiPercentage,
+  respondentDisplay,
+  surveyFindings,
+} from "@workspace/db/survey-sections";
 import { SatisfactionSections } from "./satisfaction-sections";
 import type { SurveySectionScore } from "@workspace/db/survey-sections";
 import {
@@ -15,6 +20,14 @@ import {
 } from "recharts";
 
 type Summary = {
+  enpsResponses?: number | null;
+  esiResponses?: number | null;
+  uniqueRespondents?: number | null;
+  responseRate?: number | null;
+  eligibleWorkforce?: number | null;
+  responseRateReason?: string;
+  respondentBasis?: string;
+
   esiPercentage?: number | null;
   nps: number | null;
   esi: number | null;
@@ -56,8 +69,6 @@ function Panel({
     </section>
   );
 }
-const percent = (n: number | null) =>
-  n === null ? "—" : `${Math.round(n * 20)}%`;
 export function SatisfactionDashboard({
   summary,
   departments,
@@ -100,9 +111,7 @@ export function SatisfactionDashboard({
   const total = distribution.every((d) => d.value !== null)
     ? distribution.reduce((n, d) => n + (d.value ?? 0), 0)
     : 0;
-  const ranked = (scores ?? [])
-    .filter((s) => s.percentage !== null)
-    .sort((a, b) => b.percentage! - a.percentage!);
+  const findings = surveyFindings(scores ?? []);
   return (
     <div className="space-y-4 rounded-xl bg-muted/20 p-3">
       <Panel number={1} title="Overall Survey Summary">
@@ -117,17 +126,22 @@ export function SatisfactionDashboard({
             ],
             [
               "ESI Score",
-              summary?.esiPercentage == null
-                ? percent(summary?.esi ?? null)
-                : `${summary.esiPercentage}%`,
+              formatEsiPercentage(summary?.esiPercentage, summary?.esi),
               "Satisfaction index",
             ],
             [
               "Respondents",
-              summary?.responses ?? "—",
-              "Recorded survey submissions",
+              respondentDisplay(summary),
+              summary?.uniqueRespondents == null
+                ? "eNPS / ESI submissions; unique employees unknown"
+                : "Distinct legacy respondents",
             ],
-            ["Response Rate", "—", "Eligible population snapshot unavailable"],
+            [
+              "Response Rate",
+              summary?.responseRate == null ? "—" : `${summary.responseRate}%`,
+              summary?.responseRateReason ??
+                "Verified eligible workforce unavailable",
+            ],
             ...distribution.map((d) => [
               d.name.split(" (")[0],
               d.value === null
@@ -263,34 +277,35 @@ export function SatisfactionDashboard({
           )}
         </Panel>
         <Panel number={6} title="Key Findings" className="xl:col-span-3">
-          {ranked.length ? (
-            <>
-              <div className="rounded-lg bg-emerald-50 p-3 text-emerald-950 dark:bg-emerald-950 dark:text-emerald-50">
-                <h3 className="text-xs font-semibold">
-                  Highest recorded satisfaction
-                </h3>
-                <p className="mt-2 text-xs">
-                  {ranked[0].title}: {ranked[0].percentage}%
+          {findings.map((f) => (
+            <div
+              key={f.category}
+              className="mb-3 rounded-lg bg-muted/40 p-3 text-xs"
+            >
+              <h3 className="font-semibold">{f.category}</h3>
+              {f.highest && f.lowest ? (
+                <>
+                  <p className="mt-2">
+                    Highest recorded satisfaction: {f.highest.title} ·{" "}
+                    {f.highest.percentage}%
+                  </p>
+                  <p className="mt-2">
+                    Lowest recorded satisfaction: {f.lowest.title} ·{" "}
+                    {f.lowest.percentage}%
+                  </p>
+                </>
+              ) : (
+                <p className="mt-2 text-muted-foreground">
+                  {f.available} category score{f.available === 1 ? "" : "s"}{" "}
+                  available. {f.reason}
                 </p>
-              </div>
-              <div className="mt-3 rounded-lg bg-amber-50 p-3 text-amber-950 dark:bg-amber-950 dark:text-amber-50">
-                <h3 className="text-xs font-semibold">
-                  Lowest recorded satisfaction
-                </h3>
-                <p className="mt-2 text-xs">
-                  {ranked.at(-1)!.title}: {ranked.at(-1)!.percentage}%
-                </p>
-              </div>
-              <p className="mt-3 text-[10px] text-muted-foreground">
-                Based on available category scores. No confidential comments are
-                displayed.
-              </p>
-            </>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              Insufficient category data for findings.
-            </p>
-          )}
+              )}
+            </div>
+          ))}
+          <p className="text-[10px] text-muted-foreground">
+            Comparisons stay within each questionnaire. Confidential comments
+            are not displayed.
+          </p>
         </Panel>
       </div>
       <Panel number={7} title="Scores by Department">
@@ -312,11 +327,9 @@ export function SatisfactionDashboard({
                   <td className="p-3">{d.responses ?? "Withheld"}</td>
                   <td className="p-3">{d.nps ?? "Withheld / unavailable"}</td>
                   <td className="p-3">
-                    {d.esi === null
+                    {d.esi == null && d.esiPercentage == null
                       ? "Withheld / unavailable"
-                      : d.esiPercentage == null
-                        ? percent(d.esi)
-                        : `${d.esiPercentage}%`}
+                      : formatEsiPercentage(d.esiPercentage, d.esi)}
                   </td>
                 </tr>
               ))}

@@ -19,6 +19,11 @@ const norm = (v: unknown) =>
     .trim()
     .toLowerCase()
     .replace(/\s+/g, " ");
+const questionWording = (v: unknown) =>
+  norm(v)
+    .replace(/^\d+\.\s*/, "")
+    .replace(/[’‘]/g, "'")
+    .replace(/[.?!]+$/, "");
 const numericValue = (v: unknown): number | string | null => {
   const text = norm(v);
   if (!text) return null;
@@ -94,7 +99,9 @@ export function readSurveyExcel(data: ArrayBuffer) {
   for (const q of ORIGINAL_QUESTIONS) {
     const c = original
       ? enps === q.id.startsWith("enps") && (enps || esi)
-        ? q.column
+        ? headers.findIndex(
+            (h) => questionWording(h) === questionWording(q.label),
+          )
         : -1
       : headers.findIndex(
           (h) =>
