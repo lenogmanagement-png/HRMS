@@ -47,7 +47,8 @@ export const hrmsSurveyRoundsTable = pgTable("hrms_survey_rounds", {
 });
 
 /**
- * One response per employee per round.
+ * Legacy employee-linked responses are preserved. New responses are anonymous
+ * and use Department plus an opaque response token.
  *
  * `employeeId` is nullable so a round can accept genuinely anonymous
  * responses. Because of that — and because people change department between
@@ -73,7 +74,8 @@ export const hrmsSurveyResponsesTable = pgTable(
 
     // Standard NPS question, 0–10. Promoter 9–10, passive 7–8, detractor 0–6.
     npsScore: integer("nps_score"),
-    // Satisfaction index, 1.00–5.00.
+    // Legacy 1–5 index; original questionnaire percentage ×0.05 (0–5).
+    // Original report percentages are computed from sectionAnswers before rounding.
     esiScore: numeric("esi_score", { precision: 3, scale: 2 }),
     comment: text("comment"),
     // Optional question answers on the same response; legacy responses stay intact.
@@ -179,8 +181,11 @@ export const insertHrmsSurveyResponseSchema = createInsertSchema(
       .record(z.string(), z.number().min(1).max(5))
       .refine(
         (answers) =>
-          Object.keys(answers).every((id) =>
-            SECTION_QUESTIONS.some((q) => q.id === id),
+          Object.entries(answers).every(
+            ([id, v]) =>
+              SECTION_QUESTIONS.some((q) => q.id === id) &&
+              (!(id.startsWith("enps_q") || /^esi_[abcd]\d+$/.test(id)) ||
+                [1, 3, 5].includes(v)),
           ),
         "Unknown section question",
       )

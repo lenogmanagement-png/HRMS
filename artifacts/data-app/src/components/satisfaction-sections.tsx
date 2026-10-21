@@ -2,7 +2,6 @@ import {
   SURVEY_SECTIONS,
   type SurveySectionScore,
 } from "@workspace/db/survey-sections";
-import { useChartPalette } from "@/lib/chart-palette";
 
 export function SatisfactionSections({
   scores,
@@ -15,9 +14,8 @@ export function SatisfactionSections({
   error: boolean;
   retry: () => void;
 }) {
-  const palette = useChartPalette();
   return (
-    <div className="space-y-5">
+    <div className="grid gap-4 xl:grid-cols-[5fr_4fr]">
       {error && (
         <div role="alert" className="rounded-lg border p-3 text-sm">
           Could not load section scores.{" "}
@@ -30,11 +28,14 @@ export function SatisfactionSections({
         <section
           key={category}
           aria-labelledby={`category-${category}`}
-          className="space-y-3"
+          className="min-w-0 rounded-xl border bg-card p-3 space-y-3"
         >
           <div>
             <h2 id={`category-${category}`} className="text-base font-semibold">
-              {category}
+              <span className="mr-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-700 text-xs text-white">
+                {index + 2}
+              </span>
+              {category} Section Satisfaction
             </h2>
             <p className="text-xs text-muted-foreground">
               {category === "eNPS"
@@ -43,7 +44,9 @@ export function SatisfactionSections({
               · Section satisfaction
             </p>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+          <div
+            className={`grid grid-cols-1 sm:grid-cols-2 gap-2 ${category === "eNPS" ? "2xl:grid-cols-5" : "2xl:grid-cols-4"}`}
+          >
             {SURVEY_SECTIONS.filter((s) => s.category === category).map(
               (section) => {
                 const score = scores?.find((s) => s.id === section.id);
@@ -52,14 +55,14 @@ export function SatisfactionSections({
                 return (
                   <article
                     key={section.id}
-                    className="bg-card border rounded-lg p-4 flex flex-col items-center text-center"
+                    className="bg-card border rounded-lg p-2 flex flex-col items-center text-center"
                     data-section={section.id}
                   >
-                    <h3 className="text-sm font-semibold self-start text-left min-h-10">
+                    <h3 className="text-xs font-semibold min-h-16 flex items-start justify-center">
                       {section.title}
                     </h3>
                     <div
-                      className="relative w-36 h-36 my-2"
+                      className="relative w-24 h-24 my-2"
                       role="img"
                       aria-label={`${section.title}: ${available ? `${percentage}% satisfaction` : loading ? "Loading" : error ? "Unavailable" : "No responses"}`}
                     >
@@ -82,7 +85,7 @@ export function SatisfactionSections({
                             cy="60"
                             r="50"
                             fill="none"
-                            stroke={palette[index]}
+                            stroke="#159565"
                             strokeWidth="10"
                             pathLength="100"
                             strokeDasharray={`${percentage} ${100 - percentage}`}
@@ -91,7 +94,7 @@ export function SatisfactionSections({
                         )}
                       </svg>
                       <div className="absolute inset-0 flex flex-col items-center justify-center">
-                        <span className="text-2xl font-bold tabular-nums">
+                        <span className="text-lg font-bold tabular-nums">
                           {available ? `${percentage}%` : "—"}
                         </span>
                         <span className="text-[10px] text-muted-foreground">
@@ -120,12 +123,12 @@ export function SatisfactionSections({
           </div>
         </section>
       ))}
-      <p className="text-xs text-muted-foreground">
-        Satisfaction % is the average recorded rating as a percentage of its
-        maximum: NPS advocacy ratings ÷ 10, section satisfaction ratings ÷ 5.
-        The traditional eNPS score is (promoters − detractors) ÷ NPS responses ×
-        100; it is separate from Advocacy satisfaction %. Historical overall
-        scores are not used to fill missing section answers.
+      <p className="text-[10px] text-muted-foreground xl:col-span-2">
+        Original questionnaire category scores use percentage Agree among valid
+        Agree / Neutral / Disagree answers (pending HR scoring confirmation).
+        Legacy sections retain their recorded rating/max basis and are used only
+        where original question data is absent. eNPS recommendation is scored
+        separately. Missing history is never filled.
       </p>
     </div>
   );

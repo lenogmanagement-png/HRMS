@@ -36,6 +36,7 @@ app.use(
 // required for the session cookie to be sent on cross-origin requests
 // (e.g. the Vite dev server on a different port than the API in dev).
 app.use(cors({ origin: true, credentials: true }));
+app.use("/api/hrms/survey", express.json({ limit: "1mb" }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());

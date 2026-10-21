@@ -133,13 +133,13 @@ export function SatisfactionExcelUpload() {
         <strong>
           {current
             ? `${current.periodLabel} — ${current.name}`
-            : "Select a survey round below"}
+            : "Select a survey round"}
         </strong>
       </p>
       {!canUpload && (
         <p className="text-xs text-muted-foreground">
-          Select an open survey round below to upload responses. Historical and
-          closed rounds remain preserved.
+          Select an open survey round to upload responses. Historical and closed
+          rounds remain preserved.
         </p>
       )}
       <div
@@ -171,7 +171,7 @@ export function SatisfactionExcelUpload() {
           </button>
         </p>
         <p className="mt-1 text-xs text-muted-foreground">
-          .xlsx / .xls · Up to 5 MB and 200 responses · First worksheet only
+          .xlsx / .xls · Up to 5 MB and 200 responses · Response worksheet
         </p>
         <input
           ref={input}
@@ -187,9 +187,9 @@ export function SatisfactionExcelUpload() {
         />
       </div>
       <p className="text-xs text-muted-foreground">
-        Use Employee Code or a stable anonymous Response ID for duplicate
-        detection. Preview shows aggregates only. Uploaded workbooks are not
-        stored.
+        Use Department and a stable anonymous Response ID for duplicate
+        detection. Original exports and organized workbooks are supported.
+        Preview shows aggregates only. Uploaded workbooks are not stored.
       </p>
       {busy && (
         <p role="status" className="flex gap-2 text-sm">
@@ -218,8 +218,14 @@ export function SatisfactionExcelUpload() {
           <p className="text-xs">
             Valid new responses only: Traditional eNPS{" "}
             <strong>{activePreview.nps ?? "—"}</strong> · Overall ESI{" "}
-            <strong>{activePreview.esi ?? "—"}</strong>/5. Section percentages
-            below are separate from eNPS.
+            <strong>
+              {activePreview.esiPercentage != null
+                ? `${activePreview.esiPercentage}%`
+                : activePreview.esi != null
+                  ? `${activePreview.esi}/5`
+                  : "—"}
+            </strong>
+            . Section percentages below are separate from eNPS.
           </p>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {activePreview.sections.map((s) => (

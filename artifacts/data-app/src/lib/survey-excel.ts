@@ -1,199 +1,222 @@
 import * as XLSX from "xlsx";
-import { SURVEY_SECTIONS } from "@workspace/db/survey-sections";
+import {
+  ORIGINAL_QUESTIONS,
+  agreementPercentage,
+} from "@workspace/db/survey-sections";
 
 export const SURVEY_EXCEL_COLUMNS = [
-  { key: "employeeCode", label: "Employee Code" },
-  { key: "responseId", label: "Response ID" },
-  { key: "npsScore", label: "eNPS - Advocacy & Company Promotion (0-10)" },
-  { key: "esiScore", label: "Overall ESI (1-5)" },
-  ...SURVEY_SECTIONS.filter((s) => s.id !== "enps-advocacy").map((s) => ({
-    key: s.questions[0].id,
-    label: `${s.category} - ${s.title} (1-5)`,
+  { key: "responseId", label: "Anonymous Response ID" },
+  { key: "department", label: "Department (Anonymous)" },
+  { key: "npsScore", label: "Recommendation Score (0-10)" },
+  ...ORIGINAL_QUESTIONS.map((q) => ({
+    key: q.id,
+    label: `${q.section} | ${q.id.startsWith("enps") ? "Q" + q.id.slice(-2) : q.id}`,
   })),
   { key: "comment", label: "Comment" },
 ];
-const normalize = (s: unknown) =>
-  String(s ?? "")
+const norm = (v: unknown) =>
+  String(v ?? "")
     .trim()
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+const numericValue = (v: unknown): number | string | null => {
+  const text = norm(v);
+  if (!text) return null;
+  return typeof v === "number"
+    ? v
+    : /^\d+(\.\d+)?$/.test(text)
+      ? Number(text)
+      : String(v);
+};
+const value = (v: unknown): number | string | null => {
+  const text = norm(v);
+  if (text === "agree") return 5;
+  if (text === "neutral") return 3;
+  if (text === "disagree") return 1;
+  return numericValue(v);
+};
 export function readSurveyExcel(data: ArrayBuffer) {
   const bytes = new Uint8Array(data);
   if (!(
     (bytes[0] === 0x50 && bytes[1] === 0x4b) ||
     (bytes[0] === 0xd0 && bytes[1] === 0xcf)
   ))
-    throw new Error(
-      "This is not an Excel workbook. Use the .xlsx template or an Excel .xls workbook.",
-    );
-  const workbook = XLSX.read(data, { type: "array", sheetRows: 202 });
-  if (!workbook.SheetNames.length)
-    throw new Error("The workbook has no worksheets.");
-  const sheet = workbook.Sheets[workbook.SheetNames[0]];
-  // Check full dimension even when parsing a bounded number of rows.
-  const range = XLSX.utils.decode_range(
-    sheet["!fullref"] || sheet["!ref"] || "A1",
-  );
-  if (range.e.r > 200)
-    throw new Error(
-      "Use at most 200 response rows per file. Split larger files into smaller uploads.",
-    );
+    throw new Error("This is not an Excel workbook.");
+  const book = XLSX.read(data, { type: "array", sheetRows: 1002 });
+  // Original exports have a category banner above their actual headers.
+  const name =
+    book.SheetNames.find((n) => /responses/i.test(n)) ?? book.SheetNames[0];
+  if (!name) throw new Error("The workbook has no worksheets.");
+  const sheet = book.Sheets[name];
   const grid = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
     header: 1,
     defval: "",
     blankrows: true,
     raw: true,
   });
-  const headers = (grid[0] ?? []).map(normalize);
-  if (new Set(headers.filter(Boolean)).size !== headers.filter(Boolean).length)
-    throw new Error("Duplicate column headers. Use the Excel template.");
-  if (
-    SURVEY_EXCEL_COLUMNS.some(
-      (c) =>
-        headers.filter(
-          (h) => h === normalize(c.label) || h === normalize(c.key),
-        ).length > 1,
-    )
-  )
-    throw new Error(
-      "Duplicate survey column mappings. Keep only one column for each survey question.",
-    );
-  const indices = new Map(
-    SURVEY_EXCEL_COLUMNS.map((c) => [
-      c.key,
-      headers.findIndex(
-        (h) => h === normalize(c.label) || h === normalize(c.key),
+  const headerRow = grid.findIndex((r) =>
+    r.some((c) =>
+      /timestamp|anonymous response id|response id|recommendation score|npsscore/i.test(
+        String(c),
       ),
-    ]),
+    ),
   );
-  const unknown = headers.filter(
-    (h) =>
-      h &&
-      !SURVEY_EXCEL_COLUMNS.some(
-        (c) => h === normalize(c.label) || h === normalize(c.key),
-      ),
-  );
-  if (unknown.length)
-    throw new Error(
-      "Unrecognized column headers. Download the Excel template to use the correct survey columns.",
-    );
+  if (headerRow < 0) throw new Error("Unrecognized questionnaire headers.");
+  const headers = grid[headerRow].map(norm);
   if (
-    (indices.get("employeeCode")! < 0 && indices.get("responseId")! < 0) ||
-    !SURVEY_EXCEL_COLUMNS.some(
-      (c) =>
-        (c.key === "npsScore" ||
-          c.key === "esiScore" ||
-          c.key.endsWith("_v1")) &&
-        indices.get(c.key)! >= 0,
-    )
+    new Set(headers.filter(Boolean)).size !== headers.filter(Boolean).length &&
+    headers[0] !== "timestamp"
   )
-    throw new Error(
-      "Missing response identification or survey columns. Use the Excel template.",
-    );
-  const rows = grid.slice(1).flatMap((cells, i) => {
-    if (!cells.some((c) => String(c).trim())) return [];
-    const get = (key: string) => cells[indices.get(key) ?? -1] ?? "";
-    const rating = (key: string) => {
-      const value = get(key);
-      if (String(value).trim() === "") return null;
-      // Preserve invalid text as text for the server to flag; never coerce it to zero/null.
-      return typeof value === "number"
-        ? value
-        : /^\d+(\.\d+)?$/.test(String(value).trim())
-          ? Number(value)
-          : String(value);
-    };
-    for (const col of SURVEY_EXCEL_COLUMNS) {
-      const colIndex = indices.get(col.key)!;
-      if (
-        colIndex >= 0 &&
-        sheet[XLSX.utils.encode_cell({ r: i + 1, c: colIndex })]?.f
-      )
-        throw new Error(
-          `Row ${i + 2}: formulas are not accepted. Paste survey results as values.`,
+    throw new Error("Duplicate column headers.");
+  const original = headers[0] === "timestamp";
+  const enps = original && headers.some((h) => h.includes("0-10"));
+  const esi =
+    original && !enps && headers.some((h) => h.includes("leadership"));
+  const find = (...names: string[]) =>
+    headers.findIndex((h) => names.some((n) => h === norm(n)));
+  const responseCol = find(
+    "Anonymous Response ID",
+    "Response ID",
+    "responseId",
+  );
+  const deptCol = find("Department (Anonymous)", "Department", "department");
+  const npsCol = original
+    ? enps
+      ? 1
+      : -1
+    : find(
+        "Recommendation Score (0-10)",
+        "npsScore",
+        "eNPS - Advocacy & Company Promotion (0-10)",
+      );
+  const esiCol = find("Overall ESI (1-5)", "esiScore");
+  const columns = new Map<string, number>();
+  for (const q of ORIGINAL_QUESTIONS) {
+    const c = original
+      ? enps === q.id.startsWith("enps") && (enps || esi)
+        ? q.column
+        : -1
+      : headers.findIndex(
+          (h) =>
+            h === q.id ||
+            (q.id.startsWith("enps")
+              ? new RegExp(`\\|\\s*q${q.id.slice(-2)}$`, "i").test(h)
+              : h.endsWith("| " + q.id)),
         );
+    if (c >= 0) columns.set(q.id, c);
+  }
+  if (npsCol < 0 && esiCol < 0 && !columns.size)
+    throw new Error("No recognized survey questions.");
+  const mapped = [
+    ...columns.values(),
+    npsCol,
+    esiCol,
+    deptCol,
+    responseCol,
+  ].filter((c) => c >= 0);
+  if (new Set(mapped).size !== mapped.length)
+    throw new Error("Duplicate survey column mappings.");
+  const commentsCol = find("Comment");
+  const restricted = book.Sheets["HR Restricted Comments"];
+  const comments = new Map<string, string[]>();
+  if (restricted)
+    for (const r of XLSX.utils
+      .sheet_to_json<unknown[]>(restricted, { header: 1, defval: "" })
+      .slice(1)) {
+      if (String(r[3] ?? "").trim())
+        comments.set(String(r[0]), [
+          ...(comments.get(String(r[0])) ?? []),
+          `${r[1]}: ${r[3]}`,
+        ]);
     }
+  let ordinal = 0;
+  const rows = grid.slice(headerRow + 1).flatMap((cells, index) => {
+    const answers = Object.fromEntries(
+      [...columns].flatMap(([id, c]) =>
+        value(cells[c]) === null ? [] : [[id, value(cells[c])]],
+      ),
+    );
+    const npsScore = npsCol < 0 ? null : numericValue(cells[npsCol]);
+    const overall = esiCol < 0 ? null : numericValue(cells[esiCol]);
+    // Ignore blank, category legends and non-response rows, even when formatted.
+    if (npsScore === null && overall === null && !Object.keys(answers).length)
+      return [];
+    if (original && !cells[0]) return [];
+    ordinal++;
+    const row = headerRow + index + 2;
+    for (let c = 0; c < cells.length; c++)
+      if (sheet[XLSX.utils.encode_cell({ r: row - 1, c })]?.f)
+        throw new Error(`Row ${row}: formulas are not accepted. Paste values.`);
+    const responseId = original
+      ? `${enps ? "ENPS" : "ESI"}-ANON-${String(ordinal).padStart(3, "0")}`
+      : String(cells[responseCol] ?? "").trim();
+    const commentParts: string[] = [];
+    if (original) {
+      const ratingCols = new Set([...columns.values(), npsCol, 0]);
+      cells.forEach((v, c) => {
+        if (!ratingCols.has(c) && String(v ?? "").trim())
+          commentParts.push(`${grid[headerRow][c] || "Feedback"}: ${v}`);
+      });
+    } else if (commentsCol >= 0 && cells[commentsCol])
+      commentParts.push(String(cells[commentsCol]));
+    commentParts.push(...(comments.get(responseId) ?? []));
+    const esiValues = Object.entries(answers)
+      .filter(([id]) => id.startsWith("esi_"))
+      .map(([, v]) => v);
+    const validEsi =
+      esiValues.length &&
+      esiValues.every((v) => typeof v === "number" && [1, 3, 5].includes(v));
+    const pct = validEsi ? agreementPercentage(esiValues as number[]) : null;
     return [
       {
-        row: i + 2,
-        employeeCode: String(get("employeeCode")).trim(),
-        responseId: String(get("responseId")).trim(),
-        npsScore: rating("npsScore"),
-        esiScore: rating("esiScore"),
-        comment: String(get("comment")).trim(),
-        sectionAnswers: Object.fromEntries(
-          SURVEY_EXCEL_COLUMNS.filter((c) => c.key.endsWith("_v1")).flatMap(
-            (c) => {
-              const value = rating(c.key);
-              return value === null ? [] : [[c.key, value]];
-            },
-          ),
-        ),
+        row,
+        responseId,
+        department: String(cells[deptCol] ?? "").trim(),
+        npsScore,
+        esiScore:
+          overall ?? (pct === null ? null : Math.round((pct / 20) * 100) / 100),
+        sectionAnswers: answers,
+        comment: commentParts.join("\n"),
       },
     ];
   });
-  if (!rows.length)
-    throw new Error(
-      "No response rows found. Fill in the first worksheet and upload it again.",
-    );
+  if (!rows.length) throw new Error("No response rows found.");
+  if (rows.length > 200)
+    throw new Error("Use at most 200 response rows per file.");
   if (
     new TextEncoder().encode(JSON.stringify({ roundId: 1, rows })).length >
-    90_000
+    900_000
   )
-    throw new Error(
-      "Response data is too large. Split it into smaller files or shorten comments.",
-    );
+    throw new Error("Response data is too large. Split the workbook.");
   return rows;
 }
 export function downloadSurveyTemplate() {
   const book = XLSX.utils.book_new();
-  const sheet = XLSX.utils.aoa_to_sheet([
-    SURVEY_EXCEL_COLUMNS.map((c) => c.label),
-  ]);
-  sheet["!cols"] = SURVEY_EXCEL_COLUMNS.map((c) => ({
-    wch: Math.min(60, Math.max(18, c.label.length)),
-  }));
-  XLSX.utils.book_append_sheet(book, sheet, "Responses");
-  const instructions = [
-    ["LENOG Satisfaction import"],
-    [
-      "Fill Responses (first sheet). One response per row; maximum 200 rows, 5 MB file.",
-    ],
-    [
-      "Use Employee Code for identified responses OR a stable, unique Response ID for anonymous responses.",
-    ],
-    [
-      "Keep anonymous Response IDs unchanged across uploads; do not use employee names or emails as IDs.",
-    ],
-    [
-      "An employee can respond once per round. A Response ID can occur once per round.",
-    ],
-    [
-      "Select an open round in the dashboard. Closed rounds cannot receive imports.",
-    ],
-    [
-      "All ratings are optional, but each row must contain at least one rating. Blank means unanswered, never zero.",
-    ],
-    [
-      "Advocacy is 0–10 (integer). Overall ESI and the other eight section ratings are 1–5.",
-    ],
-    [
-      "Do not substitute aggregate percentages for individual answers. Paste values, not formulas.",
-    ],
-    [
-      "Traditional eNPS = (promoters − detractors) / NPS answers × 100; section % = mean(rating / maximum × 100).",
-    ],
-    [
-      "Preview includes only valid new rows. Confirm saves them without changing existing responses.",
-    ],
-    ...SURVEY_SECTIONS.map((s) => [
-      `${s.category}: ${s.title}`,
-      s.questions[0].label,
-    ]),
-  ];
   XLSX.utils.book_append_sheet(
     book,
-    XLSX.utils.aoa_to_sheet(instructions),
+    XLSX.utils.aoa_to_sheet([SURVEY_EXCEL_COLUMNS.map((c) => c.label)]),
+    "Responses",
+  );
+  XLSX.utils.book_append_sheet(
+    book,
+    XLSX.utils.aoa_to_sheet([
+      ["LENOG anonymous questionnaire"],
+      ["Record Department only. Never enter employee names, codes or emails."],
+      [
+        "Use an opaque unique Response ID and keep it unchanged on repeat uploads.",
+      ],
+      [
+        "Recommendation: integer 0–10. Original questionnaire: Agree, Neutral or Disagree. Blank means unanswered.",
+      ],
+      [
+        "Proposed ESI/category rule: percentage Agree among valid answers. Pending HR confirmation.",
+      ],
+      [
+        "Import only into the correct open round in Employee Satisfaction. Missing historical departments stay Unspecified.",
+      ],
+      ...ORIGINAL_QUESTIONS.map((q) => [q.id, q.label]),
+    ]),
     "Instructions",
   );
-  XLSX.writeFile(book, "LENOG_Satisfaction_Template.xlsx");
+  XLSX.writeFile(book, "LENOG_Anonymous_Satisfaction_Template.xlsx");
 }

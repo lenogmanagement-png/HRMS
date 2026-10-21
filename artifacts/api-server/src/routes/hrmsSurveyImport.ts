@@ -4,7 +4,7 @@ import { and, eq, lt, sql } from "drizzle-orm";
 import { z } from "zod/v4";
 import {
   db,
-  employeesTable,
+  hrmsDepartmentsTable,
   hrmsSurveyRoundsTable,
   hrmsSurveyResponsesTable,
   hrmsSurveyImportPreviewsTable,
@@ -12,6 +12,8 @@ import {
 } from "@workspace/db";
 import {
   SECTION_QUESTIONS,
+  ORIGINAL_QUESTIONS,
+  agreementPercentage,
   calculateSurveySections,
 } from "@workspace/db/survey-sections";
 import { requireModule } from "../middlewares/auth";
@@ -34,23 +36,26 @@ const questionIds = new Set(SECTION_QUESTIONS.map((q) => q.id));
 const rowSchema = z
   .object({
     row: z.number().int().min(2),
-    employeeCode: z.string().trim().max(100).optional(),
+    department: z.string().trim().max(200).optional(),
     responseId: z.string().trim().max(200).optional(),
     npsScore: z.number().int().min(0).max(10).nullable(),
-    esiScore: z.number().min(1).max(5).nullable(),
+    esiScore: z.number().min(0).max(5).nullable(),
     sectionAnswers: z
       .record(z.string(), z.number().min(1).max(5))
       .refine(
-        (a) => Object.keys(a).every((id) => questionIds.has(id)),
+        (a) =>
+          Object.entries(a).every(
+            ([id, v]) =>
+              questionIds.has(id) &&
+              (!(id.startsWith("enps_q") || /^esi_[abcd]\d+$/.test(id)) ||
+                [1, 3, 5].includes(v)),
+          ),
         "Unknown section question",
       ),
-    comment: z.string().max(4000).optional(),
+    comment: z.string().max(50000).optional(),
   })
   .strict()
-  .refine(
-    (r) => r.employeeCode || r.responseId,
-    "Provide Employee Code or a stable anonymous Response ID",
-  )
+  .refine((r) => r.responseId, "Provide a stable anonymous Response ID")
   .refine(
     (r) =>
       r.npsScore !== null ||
@@ -78,11 +83,9 @@ router.post("/hrms/survey/import/preview", async (req, res): Promise<void> => {
       .strict()
       .safeParse(req.body);
     if (!envelope.success) {
-      res
-        .status(400)
-        .json({
-          error: "Select a survey round and upload 1–200 response rows.",
-        });
+      res.status(400).json({
+        error: "Select a survey round and upload 1–200 response rows.",
+      });
       return;
     }
     const { roundId, rows } = envelope.data;
@@ -97,15 +100,9 @@ router.post("/hrms/survey/import/preview", async (req, res): Promise<void> => {
       });
       return;
     }
-    const employees = await db
-      .select({
-        id: employeesTable.id,
-        code: employeesTable.empCode,
-        departmentId: employeesTable.departmentId,
-      })
-      .from(employeesTable);
-    const employeeLookup = new Map(
-      employees.map((e) => [e.code.toLowerCase(), e]),
+    const departments = await db.select().from(hrmsDepartmentsTable);
+    const departmentLookup = new Map(
+      departments.map((d) => [d.name.trim().toLowerCase(), d.id]),
     );
     const existing = await db
       .select({
@@ -114,7 +111,6 @@ router.post("/hrms/survey/import/preview", async (req, res): Promise<void> => {
       })
       .from(hrmsSurveyResponsesTable)
       .where(eq(hrmsSurveyResponsesTable.roundId, roundId));
-    const employeeIds = new Set(existing.map((r) => r.employeeId));
     const importKeys = new Set(existing.map((r) => r.importKey));
     const valid: Insert[] = [];
     const issues: {
@@ -143,15 +139,17 @@ router.post("/hrms/survey/import/preview", async (req, res): Promise<void> => {
         continue;
       }
       const r = parsed.data;
-      const employee = r.employeeCode
-        ? employeeLookup.get(r.employeeCode.toLowerCase())
-        : undefined;
-      if (r.employeeCode && !employee) {
+      const departmentId =
+        r.department && r.department.toLowerCase() !== "unspecified"
+          ? departmentLookup.get(r.department.toLowerCase())
+          : null;
+      if (departmentId === undefined) {
         invalid++;
         issues.push({
           row: r.row,
           status: "invalid",
-          message: "Employee code was not found.",
+          message:
+            "Department was not found. Select an existing department or leave historical data Unspecified.",
         });
         continue;
       }
@@ -161,10 +159,7 @@ router.post("/hrms/survey/import/preview", async (req, res): Promise<void> => {
             .update(`${roundId}\0${r.responseId}`)
             .digest("hex")
         : null;
-      if (
-        (employee && employeeIds.has(employee.id)) ||
-        (importKey && importKeys.has(importKey))
-      ) {
+      if (importKey && importKeys.has(importKey)) {
         duplicates++;
         issues.push({
           row: r.row,
@@ -173,15 +168,25 @@ router.post("/hrms/survey/import/preview", async (req, res): Promise<void> => {
         });
         continue;
       }
-      if (employee) employeeIds.add(employee.id);
       if (importKey) importKeys.add(importKey);
+      const esiAnswers = ORIGINAL_QUESTIONS.filter((q) =>
+        q.id.startsWith("esi_"),
+      ).flatMap((q) =>
+        r.sectionAnswers[q.id] === undefined ? [] : [r.sectionAnswers[q.id]],
+      );
+      const percentage = agreementPercentage(esiAnswers);
       valid.push({
         roundId,
-        employeeId: employee?.id ?? null,
-        departmentId: employee?.departmentId ?? null,
+        employeeId: null,
+        departmentId: departmentId ?? null,
         importKey,
         npsScore: r.npsScore,
-        esiScore: r.esiScore === null ? null : String(r.esiScore),
+        esiScore:
+          percentage !== null
+            ? String(percentage / 20)
+            : r.esiScore === null
+              ? null
+              : String(r.esiScore),
         sectionAnswers: r.sectionAnswers,
         comment: r.comment || null,
       });
@@ -192,12 +197,10 @@ router.post("/hrms/survey/import/preview", async (req, res): Promise<void> => {
       .from(hrmsSurveyImportPreviewsTable)
       .where(eq(hrmsSurveyImportPreviewsTable.userId, req.user!.id));
     if (count >= 20) {
-      res
-        .status(429)
-        .json({
-          error:
-            "Too many pending previews. Cancel an unused preview or wait 15 minutes.",
-        });
+      res.status(429).json({
+        error:
+          "Too many pending previews. Cancel an unused preview or wait 15 minutes.",
+      });
       return;
     }
     const token = randomUUID();
@@ -217,7 +220,13 @@ router.post("/hrms/survey/import/preview", async (req, res): Promise<void> => {
     const esi = valid.flatMap((r) =>
       r.esiScore == null ? [] : [Number(r.esiScore)],
     );
+    const esiAnswers = valid.flatMap((r) =>
+      Object.entries(r.sectionAnswers ?? {})
+        .filter(([id]) => /^esi_[abcd]\d+$/.test(id))
+        .map(([, v]) => v),
+    );
     res.json({
+      esiPercentage: agreementPercentage(esiAnswers),
       token,
       roundId,
       expiresAt: new Date(expires).toISOString(),
@@ -238,12 +247,10 @@ router.post("/hrms/survey/import/preview", async (req, res): Promise<void> => {
       ),
     });
   } catch {
-    res
-      .status(500)
-      .json({
-        error:
-          "Unable to validate the import. No survey responses were imported. Please try again.",
-      });
+    res.status(500).json({
+      error:
+        "Unable to validate the import. No survey responses were imported. Please try again.",
+    });
   }
 });
 
@@ -308,12 +315,10 @@ router.post("/hrms/survey/import/confirm", async (req, res): Promise<void> => {
     res.status(outcome.status).json(outcome.body);
   } catch {
     // Never expose SQL parameters, comments or individual answers through the shared error handler.
-    res
-      .status(500)
-      .json({
-        error:
-          "Import could not be saved. No responses from this import were changed. Please retry.",
-      });
+    res.status(500).json({
+      error:
+        "Import could not be saved. No responses from this import were changed. Please retry.",
+    });
   }
 });
 router.delete(

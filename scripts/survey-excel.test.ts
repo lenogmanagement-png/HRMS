@@ -1,27 +1,38 @@
 import assert from "node:assert/strict";
-import * as XLSX from "../artifacts/data-app/node_modules/xlsx/xlsx.mjs";
+import * as XLSX from "../artifacts/data-app/node_modules/xlsx";
 import {
   readSurveyExcel,
   SURVEY_EXCEL_COLUMNS,
 } from "../artifacts/data-app/src/lib/survey-excel";
+const headers = SURVEY_EXCEL_COLUMNS.map((c) => c.label);
+const ratings = SURVEY_EXCEL_COLUMNS.map((c) =>
+  c.key === "responseId"
+    ? "anon-stable"
+    : c.key === "department"
+      ? "QA"
+      : c.key === "npsScore"
+        ? 0
+        : c.key === "comment"
+          ? "Confidential fixture"
+          : "Agree",
+);
 function workbook(
   rows: unknown[][],
-  type: "xlsx" | "xls" = "xlsx",
+  type: "xls" | "xlsx" = "xlsx",
   formula = false,
 ) {
-  const book = XLSX.utils.book_new();
-  const sheet = XLSX.utils.aoa_to_sheet(rows);
-  if (formula) sheet.C2 = { t: "n", v: 10, f: "5+5" };
-  XLSX.utils.book_append_sheet(book, sheet, "Responses");
-  return XLSX.write(book, { type: "array", bookType: type });
+  const b = XLSX.utils.book_new();
+  const s = XLSX.utils.aoa_to_sheet(rows);
+  if (formula) s.C2 = { t: "n", v: 10, f: "5+5" };
+  XLSX.utils.book_append_sheet(b, s, "Responses");
+  return XLSX.write(b, { type: "array", bookType: type });
 }
-const headers = SURVEY_EXCEL_COLUMNS.map((c) => c.label);
-const ratings = ["", "stable-anon", 0, 4, ...Array(8).fill(4), ""];
-for (const type of ["xlsx", "xls"] as const) {
-  const result = readSurveyExcel(workbook([headers, ratings], type));
-  assert.equal(result.length, 1);
-  assert.equal(result[0].npsScore, 0);
-  assert.equal(Object.keys(result[0].sectionAnswers).length, 8);
+for (const type of ["xls", "xlsx"] as const) {
+  const rows = readSurveyExcel(workbook([headers, ratings], type));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].npsScore, 0);
+  assert.equal(Object.keys(rows[0].sectionAnswers).length, 55);
+  assert.equal(rows[0].esiScore, 5);
 }
 assert.throws(
   () => readSurveyExcel(workbook([headers, ratings], "xlsx", true)),
@@ -40,13 +51,16 @@ assert.throws(
   () => readSurveyExcel(new TextEncoder().encode("not excel").buffer),
   /not an Excel/,
 );
-const invalid = readSurveyExcel(
-  workbook([headers, ["", "bad", "invalid", 0, ...Array(8).fill(6)]]),
-)[0];
-assert.equal(invalid.npsScore, "invalid");
-assert.equal(invalid.esiScore, 0);
-const blanks = readSurveyExcel(workbook([headers, [], ratings]));
-assert.equal(blanks[0].row, 3);
+const bad = ratings.map((v, i) => (i === 2 ? "invalid" : v));
+assert.equal(readSurveyExcel(workbook([headers, bad]))[0].npsScore, "invalid");
+assert.equal(readSurveyExcel(workbook([headers, [], ratings]))[0].row, 3);
+const invalidRecommendation = ratings.map((v, i) => (i === 2 ? "Agree" : v));
+assert.equal(
+  readSurveyExcel(workbook([headers, invalidRecommendation]))[0].npsScore,
+  "Agree",
+);
+const neutral = ratings.map((v) => (v === "Agree" ? "Neutral" : v));
+assert.equal(readSurveyExcel(workbook([headers, neutral]))[0].esiScore, 0);
 console.log(
-  "PASS: .xlsx and .xls parsing, nine section columns, zero advocacy, missing answers, invalid values, formulas, headers, size limits and Excel row numbers.",
+  "PASS: XLS/XLSX, 55 original questions, zero recommendation, formulas, headers, limits, invalid values, and row numbers.",
 );

@@ -953,6 +953,7 @@ export type SurveyStatus = "draft" | "open" | "closed";
 export const MIN_REPORTABLE_RESPONSES = 4;
 
 export interface SurveyRound {
+  esiPercentage?: number | null;
   id: number;
   name: string;
   periodLabel: string;
@@ -975,6 +976,7 @@ export interface SurveyRound {
 }
 
 export interface DepartmentScore {
+  esiPercentage?: number | null;
   department: string | null;
   responses: number | null;
   reportable: boolean;
@@ -1013,6 +1015,8 @@ export function getRoundSections(id: number, departmentId?: number): Promise<Sur
 
 export function submitResponse(input: {
   roundId: number;
+  responseId?: string;
+  departmentId?: number | null;
   employeeId?: number | null;
   sectionAnswers?: SectionAnswers | null;
   npsScore?: number | null;
@@ -1192,6 +1196,7 @@ export function saveTrainingCostAllocation(sessionId:number,departmentId:number,
 }
 
 export interface SurveyImportPreview {
+  esiPercentage?: number | null;
   token: string; roundId: number; expiresAt: string; total: number; valid: number;
   duplicates: number; invalid: number; nps: number | null; esi: number | null;
   issues: { row: number; status: "invalid" | "duplicate"; message: string }[];

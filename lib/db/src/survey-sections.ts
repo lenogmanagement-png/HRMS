@@ -1,3 +1,8 @@
+import { ORIGINAL_QUESTIONS } from "./survey-questionnaire";
+export {
+  ORIGINAL_QUESTIONS,
+  agreementPercentage,
+} from "./survey-questionnaire";
 /** Stable question IDs are persisted on the existing response, never inferred from comments. */
 export interface SurveySectionDefinition {
   id: string;
@@ -5,7 +10,7 @@ export interface SurveySectionDefinition {
   title: string;
   questions: readonly { id: string; label: string; source?: "npsScore" }[];
 }
-export const SURVEY_SECTIONS: readonly SurveySectionDefinition[] = [
+const LEGACY_SECTIONS: readonly SurveySectionDefinition[] = [
   {
     id: "enps-culture",
     category: "eNPS",
@@ -110,6 +115,15 @@ export const SURVEY_SECTIONS: readonly SurveySectionDefinition[] = [
   },
 ];
 
+export const SURVEY_SECTIONS: readonly SurveySectionDefinition[] =
+  LEGACY_SECTIONS.map((section) => ({
+    ...section,
+    questions: [
+      ...section.questions,
+      ...ORIGINAL_QUESTIONS.filter((q) => q.section === section.id),
+    ],
+  }));
+
 export type SectionAnswers = Record<string, number>;
 export const SECTION_QUESTIONS = SURVEY_SECTIONS.flatMap(
   (s) => s.questions,
@@ -119,8 +133,8 @@ export interface SectionResponse {
   sectionAnswers?: SectionAnswers | null;
 }
 
-/** Mean percentage of the rating maximum, matching the existing ESI ×20 convention.
- * NPS advocacy ratings use /10; new satisfaction items use /5. These percentages
+/** Original questionnaire: percentage Agree among valid agreement answers.
+ * Legacy questions retain their rating/max convention. These percentages
  * describe satisfaction, not the signed promoters-minus-detractors summary score.
  * Missing/invalid answers never become zero or borrow an overall/historical score.
  */
@@ -131,9 +145,18 @@ export function calculateSurveySections(
   return SURVEY_SECTIONS.map((section) => {
     const ratings: number[] = [];
     let respondents = 0;
+    const originals = ORIGINAL_QUESTIONS.filter(
+      (q) => q.section === section.id,
+    );
+    const hasOriginal = responses.some((r) =>
+      originals.some((q) => r.sectionAnswers?.[q.id] !== undefined),
+    );
+    const questions = hasOriginal
+      ? originals
+      : section.questions.filter((q) => !originals.some((o) => o.id === q.id));
     for (const response of responses) {
       let answered = false;
-      for (const question of section.questions) {
+      for (const question of questions) {
         const nps = question.id === "npsScore";
         const value = nps
           ? response.npsScore
@@ -145,7 +168,14 @@ export function calculateSurveySections(
           value > (nps ? 10 : 5)
         )
           continue;
-        ratings.push((value / (nps ? 10 : 5)) * 100);
+        if (hasOriginal && ![1, 3, 5].includes(value)) continue;
+        ratings.push(
+          hasOriginal
+            ? value === 5
+              ? 100
+              : 0
+            : (value / (nps ? 10 : 5)) * 100,
+        );
         answered = true;
       }
       if (answered) respondents++;
@@ -171,7 +201,10 @@ export function calculateSurveySections(
     };
   });
 }
-export type SurveySectionScore = Omit<ReturnType<typeof calculateSurveySections>[number], "answers" | "respondents"> & {
+export type SurveySectionScore = Omit<
+  ReturnType<typeof calculateSurveySections>[number],
+  "answers" | "respondents"
+> & {
   answers: number | null;
   respondents: number | null;
 };

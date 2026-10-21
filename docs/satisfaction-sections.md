@@ -1,5 +1,7 @@
 # Satisfaction enhancement — unpublished
 
+Current implementation: [21 October Development update](satisfaction-reference-update.md). The earlier implementation details below are historical and may be superseded.
+
 Dashboard → Satisfaction and the separate Employee Satisfaction page now both contain
 five eNPS and four ESI section cards, rendered by the same component.
 All six summary cards, shared round selection, trend, department suppression,

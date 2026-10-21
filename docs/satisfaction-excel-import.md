@@ -1,5 +1,7 @@
 # Satisfaction Excel import — unpublished
 
+Current implementation: [21 October Development update](satisfaction-reference-update.md). The earlier implementation details below are historical and may be superseded.
+
 The upload area is in **Dashboard → Satisfaction**, above the shared round selector and existing summary cards. No additional Satisfaction page or module was created. The separate Employee Satisfaction page retains its legacy importer; its department table now displays withheld counts consistently with the corrected API.
 
 HR super admins and super admins use: select an existing open round → drop/browse Excel → automatic validation → aggregate preview → Confirm import. The existing permissions middleware and an additional server role check protect preview, confirmation, and cancellation. Read-only users retain the existing charts without the importer. No role assignments were changed.

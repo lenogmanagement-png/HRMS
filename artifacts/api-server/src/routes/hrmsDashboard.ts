@@ -1,3 +1,4 @@
+import { surveyEsiSql } from "../lib/surveyScores";
 import { Router, type IRouter } from "express";
 import { sql } from "drizzle-orm";
 import { db, MIN_REPORTABLE_RESPONSES } from "@workspace/db";
@@ -48,7 +49,8 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
     return;
   }
   // Only the Satisfaction panels use this selection; the historical trend stays intact.
-  const surveyRoundWhere = surveyRoundId === null ? sql`` : sql`WHERE id = ${surveyRoundId}`;
+  const surveyRoundWhere =
+    surveyRoundId === null ? sql`` : sql`WHERE id = ${surveyRoundId}`;
   const departmentId = asId(req.query["departmentId"]);
   const gradeId = asId(req.query["gradeId"]);
   const employmentTypeRaw = req.query["employmentType"];
@@ -78,8 +80,10 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
   function userFilter(alias: string) {
     const a = sql.raw(alias);
     const parts = [];
-    if (departmentId != null) parts.push(sql` AND ${a}.department_id = ${departmentId}`);
-    if (employmentType != null) parts.push(sql` AND ${a}.employment_type = ${employmentType}`);
+    if (departmentId != null)
+      parts.push(sql` AND ${a}.department_id = ${departmentId}`);
+    if (employmentType != null)
+      parts.push(sql` AND ${a}.employment_type = ${employmentType}`);
     if (gradeId != null) parts.push(sql` AND ${a}.grade_id = ${gradeId}`);
     return parts.length ? sql.join(parts, sql``) : sql``;
   }
@@ -681,10 +685,10 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
              count(*)::int                                   AS responses,
              count(r.nps_score)::int                         AS nps_responses,
              count(*) FILTER (WHERE r.nps_score BETWEEN 0 AND 10)::int AS valid_nps_responses,
-             count(*) FILTER (WHERE r.esi_score BETWEEN 1 AND 5)::int AS valid_esi_responses,
+             count(*) FILTER (WHERE r.esi_score BETWEEN 0 AND 5)::int AS valid_esi_responses,
              count(*) FILTER (WHERE r.nps_score >= 9)::int    AS promoters,
              count(*) FILTER (WHERE r.nps_score <= 6)::int    AS detractors,
-             AVG(r.esi_score)                                 AS avg_esi
+             ${surveyEsiSql("r")}                                 AS avg_esi
       FROM hrms_survey_responses r
       JOIN latest l ON l.id = r.round_id
       LEFT JOIN hrms_departments d ON d.id = r.department_id
@@ -694,12 +698,16 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
   ).map((r: any) => {
     const reportable = r.responses >= MIN_REPORTABLE_RESPONSES;
     return {
-      department: r.department,
+      department: r.department ?? "Unspecified",
       responses: reportable ? r.responses : null,
       reportable,
       nps:
         r.valid_nps_responses >= MIN_REPORTABLE_RESPONSES && r.nps_responses > 0
           ? Math.round(((r.promoters - r.detractors) / r.nps_responses) * 100)
+          : null,
+      esiPercentage:
+        r.valid_esi_responses >= MIN_REPORTABLE_RESPONSES && r.avg_esi != null
+          ? Number((Number(r.avg_esi) * 20).toFixed(1))
           : null,
       esi:
         r.valid_esi_responses >= MIN_REPORTABLE_RESPONSES && r.avg_esi != null
@@ -789,8 +797,8 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
                r.recorded_nps
              ) END::int AS nps,
              CASE WHEN ${departmentId !== null}
-                       AND count(*) FILTER (WHERE resp.esi_score BETWEEN 1 AND 5) < ${MIN_REPORTABLE_RESPONSES}
-                  THEN NULL ELSE COALESCE(ROUND(AVG(resp.esi_score),2), r.recorded_esi) END::numeric AS esi,
+                       AND count(*) FILTER (WHERE resp.esi_score BETWEEN 0 AND 5) < ${MIN_REPORTABLE_RESPONSES}
+                  THEN NULL ELSE COALESCE(${surveyEsiSql("resp")}, r.recorded_esi) END::numeric AS esi,
              CASE WHEN count(resp.id) > 0 THEN 'computed' ELSE 'recorded' END AS source
       FROM hrms_survey_rounds r
       LEFT JOIN hrms_survey_responses resp
@@ -816,10 +824,10 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
              count(r.id)::int                                     AS responses,
              count(r.nps_score)::int                              AS nps_responses,
              count(*) FILTER (WHERE r.nps_score BETWEEN 0 AND 10)::int AS valid_nps_responses,
-             count(*) FILTER (WHERE r.esi_score BETWEEN 1 AND 5)::int AS valid_esi_responses,
+             count(*) FILTER (WHERE r.esi_score BETWEEN 0 AND 5)::int AS valid_esi_responses,
              count(*) FILTER (WHERE r.nps_score >= 9)::int        AS promoters,
              count(*) FILTER (WHERE r.nps_score <= 6)::int        AS detractors,
-             AVG(r.esi_score)                                     AS avg_esi,
+             ${surveyEsiSql("r")}                                     AS avg_esi,
              l.recorded_nps, l.recorded_esi, l.recorded_respondents
       FROM latest l
       LEFT JOIN hrms_survey_responses r ON r.round_id = l.id ${deptFilter("r")}
@@ -828,45 +836,77 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
   );
 
   const departmentSummary = departmentId !== null;
-  const summaryReportable = !departmentSummary || satisfactionLatestRow?.responses >= MIN_REPORTABLE_RESPONSES;
-  const npsReportable = !departmentSummary || satisfactionLatestRow?.valid_nps_responses >= MIN_REPORTABLE_RESPONSES;
-  const esiReportable = !departmentSummary || satisfactionLatestRow?.valid_esi_responses >= MIN_REPORTABLE_RESPONSES;
+  const summaryReportable =
+    !departmentSummary ||
+    satisfactionLatestRow?.responses >= MIN_REPORTABLE_RESPONSES;
+  const npsReportable =
+    !departmentSummary ||
+    satisfactionLatestRow?.valid_nps_responses >= MIN_REPORTABLE_RESPONSES;
+  const esiReportable =
+    !departmentSummary ||
+    satisfactionLatestRow?.valid_esi_responses >= MIN_REPORTABLE_RESPONSES;
   const satisfactionLatest = satisfactionLatestRow
     ? {
         period: satisfactionLatestRow.period as string,
-        suppressedReason: departmentSummary && (!summaryReportable || !npsReportable || !esiReportable)
-          ? `Department scores and breakdowns require at least ${MIN_REPORTABLE_RESPONSES} valid responses per measure. Results below this threshold are withheld to protect respondent anonymity.`
-          : null,
+        suppressedReason:
+          departmentSummary &&
+          (!summaryReportable || !npsReportable || !esiReportable)
+            ? `Department scores and breakdowns require at least ${MIN_REPORTABLE_RESPONSES} valid responses per measure. Results below this threshold are withheld to protect respondent anonymity.`
+            : null,
         // A round with no individual responses still has its recorded
         // respondent count, so the tile is not blank for historical rounds.
-        responses:
-          !summaryReportable ? null : satisfactionLatestRow.responses > 0
+        responses: !summaryReportable
+          ? null
+          : satisfactionLatestRow.responses > 0
             ? satisfactionLatestRow.responses
-            : departmentSummary ? 0 : (satisfactionLatestRow.recorded_respondents ?? 0),
+            : departmentSummary
+              ? 0
+              : (satisfactionLatestRow.recorded_respondents ?? 0),
         computed: satisfactionLatestRow.responses > 0,
-        nps:
-          !npsReportable ? null : satisfactionLatestRow.nps_responses > 0
+        nps: !npsReportable
+          ? null
+          : satisfactionLatestRow.nps_responses > 0
             ? Math.round(
                 ((satisfactionLatestRow.promoters -
                   satisfactionLatestRow.detractors) /
                   satisfactionLatestRow.nps_responses) *
                   100,
               )
-            : departmentSummary ? null : (satisfactionLatestRow.recorded_nps ?? null),
-        esi:
-          !esiReportable ? null : satisfactionLatestRow.avg_esi != null
+            : departmentSummary
+              ? null
+              : (satisfactionLatestRow.recorded_nps ?? null),
+        esiPercentage: !esiReportable
+          ? null
+          : satisfactionLatestRow.avg_esi != null
+            ? Number((Number(satisfactionLatestRow.avg_esi) * 20).toFixed(1))
+            : !departmentSummary && satisfactionLatestRow.recorded_esi != null
+              ? Number(
+                  (Number(satisfactionLatestRow.recorded_esi) * 20).toFixed(1),
+                )
+              : null,
+        esi: !esiReportable
+          ? null
+          : satisfactionLatestRow.avg_esi != null
             ? Number(Number(satisfactionLatestRow.avg_esi).toFixed(2))
             : !departmentSummary && satisfactionLatestRow.recorded_esi != null
               ? Number(satisfactionLatestRow.recorded_esi)
               : null,
         // Null rather than 0 when the breakdown is unavailable, so the client
         // can show "—" instead of claiming there were no promoters.
-        promoters: npsReportable && satisfactionLatestRow.nps_responses > 0
-          ? satisfactionLatestRow.promoters
-          : null,
-        detractors: npsReportable && satisfactionLatestRow.nps_responses > 0
-          ? satisfactionLatestRow.detractors
-          : null,
+        promoters:
+          npsReportable && satisfactionLatestRow.nps_responses > 0
+            ? satisfactionLatestRow.promoters
+            : null,
+        passives:
+          npsReportable && satisfactionLatestRow.nps_responses > 0
+            ? satisfactionLatestRow.nps_responses -
+              satisfactionLatestRow.promoters -
+              satisfactionLatestRow.detractors
+            : null,
+        detractors:
+          npsReportable && satisfactionLatestRow.nps_responses > 0
+            ? satisfactionLatestRow.detractors
+            : null,
       }
     : null;
 
@@ -963,7 +1003,11 @@ router.put("/hrms/dashboard/targets", async (req, res): Promise<void> => {
     res.status(400).json({ error: "departmentId and year must be integers" });
     return;
   }
-  if (!Number.isInteger(targetHours) || targetHours < 0 || targetHours > 10000) {
+  if (
+    !Number.isInteger(targetHours) ||
+    targetHours < 0 ||
+    targetHours > 10000
+  ) {
     res.status(400).json({ error: "targetHours must be between 0 and 10000" });
     return;
   }

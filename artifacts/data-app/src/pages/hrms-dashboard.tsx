@@ -1,6 +1,6 @@
 import { AnnualTrainingDashboard } from "@/components/annual-training-dashboard";
 import { SatisfactionSections } from "@/components/satisfaction-sections";
-import { SatisfactionExcelUpload } from "@/components/satisfaction-excel-upload";
+import { SatisfactionDashboard } from "@/components/satisfaction-dashboard";
 import { useSurveyRound } from "@/hooks/use-survey-round";
 import { getRoundSections } from "@/lib/hrms-api";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
@@ -287,10 +287,12 @@ interface DashboardData {
   satisfaction: {
     trend: { period: string; nps: number | null; esi: string | null; source: string }[];
     byDepartment: {
+      esiPercentage?: number | null;
       department: string | null; responses: number | null; reportable: boolean;
       nps: number | null; esi: number | null;
     }[];
     latest: {
+      esiPercentage?: number | null;
       period: string;
       responses: number | null;
       computed: boolean;
@@ -299,6 +301,7 @@ interface DashboardData {
       esi: number | null;
       promoters: number | null;
       detractors: number | null;
+      passives: number | null;
     } | null;
   };
 }
@@ -579,7 +582,7 @@ export default function HrmsDashboardPage() {
     queryFn: listGrades,
   });
 
-  const { data, isLoading, isFetching, refetch } = useQuery<DashboardData>({
+  const { data, isLoading, isFetching, isPlaceholderData, refetch } = useQuery<DashboardData>({
     queryKey: ["hrms-dashboard", departmentId, employmentType, gradeId, surveyRound.current?.id],
     queryFn: async () => {
       const qs = new URLSearchParams();
@@ -1915,7 +1918,7 @@ export default function HrmsDashboardPage() {
             right={
               sat && (
                 <span className="text-[11px] text-muted-foreground normal-case">
-                  Survey round: {sat.period}
+                  Survey round: {surveyRound.current?.periodLabel ?? sat.period}
                 </span>
               )
             }
@@ -1923,7 +1926,6 @@ export default function HrmsDashboardPage() {
             Employee Satisfaction
           </SectionHeader>
 
-          <SatisfactionExcelUpload />
 
           <div className="flex items-center gap-3 flex-wrap">
             <label htmlFor="dashboard-survey-round" className="text-xs font-medium">Survey round</label>
@@ -1934,213 +1936,13 @@ export default function HrmsDashboardPage() {
             <p className="text-xs text-muted-foreground">Section charts follow the round and department filters. Employment type and grade do not apply to survey answers.</p>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-            <StatTile
-              icon={<TrendingUp className="w-5 h-5" />}
-              label="ENP Score"
-              value={sat?.nps ?? "—"}
-              sub="Traditional eNPS (−100 to 100)"
-              accent="teal"
-            />
-            <StatTile
-              icon={<ClipboardList className="w-5 h-5" />}
-              label="ESI Score"
-              value={sat?.esi?.toFixed(1) ?? "—"}
-              sub="Satisfaction Index"
-              accent="blue"
-            />
-            <StatTile
-              icon={<Users className="w-5 h-5" />}
-              label="Respondents"
-              value={sat?.responses ?? "—"}
-              sub="Total responses"
-              accent="purple"
-            />
-            <StatTile
-              icon={<Send className="w-5 h-5" />}
-              label="Response Rate"
-              value={
-                sat && sat.responses !== null && headcount > 0
-                  ? `${Math.round((sat.responses / headcount) * 100)}%`
-                  : "—"
-              }
-              sub="Of active workforce"
-              accent="amber"
-            />
-            <StatTile
-              icon={<Smile className="w-5 h-5" />}
-              label="Promoters"
-              value={sat?.promoters ?? "—"}
-              sub="Scored 9–10"
-              accent="green"
-            />
-            <StatTile
-              icon={<Frown className="w-5 h-5" />}
-              label="Detractors"
-              value={sat?.detractors ?? "—"}
-              sub="Scored 0–6"
-              accent="orange"
-            />
-          </div>
-
-          {sat?.suppressedReason && (
-            <p role="status" className="text-xs text-muted-foreground">{sat.suppressedReason}</p>
-          )}
-
-          {sat && !sat.computed && departmentId === "all" && (
-            <p className="text-[10px] text-muted-foreground mt-2">
-              The latest round carries a company-wide score only — individual
-              responses were not captured for it, so the promoter and detractor
-              split is unavailable.
-            </p>
-          )}
-
-          <SatisfactionSections
+          <SatisfactionDashboard summary={isPlaceholderData ? null : sat} departments={isPlaceholderData ? [] : data.satisfaction.byDepartment} trend={isPlaceholderData ? [] : data.satisfaction.trend}
             scores={satisfactionSections.data}
             loading={surveyRound.isPending || (!!surveyRound.current && satisfactionSections.isPending)}
             error={surveyRound.isError || satisfactionSections.isError}
             retry={() => { void surveyRound.refetch(); if (surveyRound.current) void satisfactionSections.refetch(); }}
           />
 
-          <Row className="mt-3">
-            <ChartCard
-              className={COL_6}
-              title="ENP by Department"
-              height={CH}
-              table={
-                <DataTable
-                  cols={["Department", "Responses", "ENP"]}
-                  rows={data.satisfaction.byDepartment.map((r) => [
-                    r.department ?? "—",
-                    r.responses ?? "withheld",
-                    r.reportable ? (r.nps ?? "—") : "withheld",
-                  ])}
-                />
-              }
-            >
-              {data.satisfaction.byDepartment.length === 0 ? (
-                <EmptyPlot>
-                  No individual responses recorded yet. Historical rounds carry a
-                  company-wide score only, so there is nothing to split by
-                  department.
-                </EmptyPlot>
-              ) : (
-                <ResponsiveContainer>
-                  <BarChart
-                    barCategoryGap={2}
-                    barGap={2}
-                    data={data.satisfaction.byDepartment.filter((r) => r.reportable)}
-                    margin={{ top: 10, right: 6, left: -20, bottom: 0 }}
-                  >
-                    <CartesianGrid {...gridStyle} vertical={false} />
-                    <XAxis dataKey="department" tick={axisTick} interval={0} angle={-18} textAnchor="end" height={52} />
-                    <YAxis tick={axisTick} />
-                    <RTooltip contentStyle={tooltipStyle} cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }} />
-                    <Bar dataKey="nps" name="ENP" fill={palette[0]} radius={[4, 4, 0, 0]}>
-                      <LabelList dataKey="nps" position="top" style={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }} />
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              )}
-            </ChartCard>
-
-            <ChartCard
-              className={COL_6}
-              title="ESI by Department"
-              height={CH}
-              table={
-                <DataTable
-                  cols={["Department", "Responses", "ESI"]}
-                  rows={data.satisfaction.byDepartment.map((r) => [
-                    r.department ?? "—",
-                    r.responses ?? "withheld",
-                    r.reportable ? (r.esi?.toFixed(1) ?? "—") : "withheld",
-                  ])}
-                />
-              }
-            >
-              {data.satisfaction.byDepartment.length === 0 ? (
-                <EmptyPlot>
-                  Fills in once individual responses are recorded for a round.
-                </EmptyPlot>
-              ) : (
-                <ResponsiveContainer>
-                  <BarChart
-                    barCategoryGap={2}
-                    barGap={2}
-                    data={data.satisfaction.byDepartment.filter((r) => r.reportable)}
-                    margin={{ top: 10, right: 6, left: -20, bottom: 0 }}
-                  >
-                    <CartesianGrid {...gridStyle} vertical={false} />
-                    <XAxis dataKey="department" tick={axisTick} interval={0} angle={-18} textAnchor="end" height={52} />
-                    <YAxis domain={[0, 5]} tick={axisTick} />
-                    <RTooltip contentStyle={tooltipStyle} cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }} />
-                    <Bar dataKey="esi" name="ESI" fill={palette[1]} radius={[4, 4, 0, 0]}>
-                      <LabelList dataKey="esi" position="top" style={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }} />
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              )}
-            </ChartCard>
-          </Row>
-
-          <div className="mt-3">
-            <ChartCard
-              title="ENP and ESI Trend Over Time"
-              height={CH_LG}
-              table={
-                <DataTable
-                  cols={["Period", "ENP", "ESI", "Source"]}
-                  rows={data.satisfaction.trend.map((r) => [
-                    r.period,
-                    r.nps ?? "—",
-                    r.esi ?? "—",
-                    r.source,
-                  ])}
-                />
-              }
-            >
-              <ResponsiveContainer>
-                <LineChart data={satTrend} margin={{ top: 10, right: 12, left: -20, bottom: 0 }}>
-                  <CartesianGrid {...gridStyle} vertical={false} />
-                  <XAxis dataKey="period" tick={axisTick} />
-                  <YAxis domain={[50, 100]} tick={axisTick} />
-                  <RTooltip contentStyle={tooltipStyle} />
-                  <Legend formatter={legendCaps} wrapperStyle={{ fontSize: 11, paddingTop: 2 }} iconSize={9} iconType="circle" />
-                  <Line
-                    type="monotone"
-                    dataKey="ENP"
-                    stroke={palette[0]}
-                    strokeWidth={2}
-                    dot={{ r: 4 }}
-                    connectNulls
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="ESI ×20"
-                    stroke={palette[1]}
-                    strokeWidth={2}
-                    dot={{ r: 4 }}
-                    connectNulls
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            </ChartCard>
-          </div>
-
-          {data.satisfaction.byDepartment.some((r) => !r.reportable) && (
-            <p className="text-[10px] text-muted-foreground mt-2">
-              Departments with fewer than 4 responses are omitted from these two
-              charts and shown as "withheld" in the table — a team score from two
-              or three answers identifies the individuals who gave it.
-            </p>
-          )}
-
-          <p className="text-[10px] text-muted-foreground mt-2">
-            ESI is 1–5, scaled ×20 to share the ENP axis. Rows marked "recorded"
-            are historical aggregates carried over from the previous system;
-            individual responses were not captured for those rounds.
-          </p>
         </TabsContent>
 
         {/* ── Training ────────────────────────────────────────────────── */}
