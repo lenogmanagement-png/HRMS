@@ -204,3 +204,24 @@ export function adminDeleteSubDepartment(id: number) {
 }
 
 export { AuthApiError };
+
+// ─── Lenog data connection (super admin) ───────────────────────────────
+// Runs the HRMS → Lenog check on the server; the token never reaches here.
+export type LenogConnectionCheck =
+  | {
+      ok: true;
+      status: { issuer: string; system: { id: string; name: string }; time: string };
+    }
+  | {
+      ok: false;
+      stage: "config" | "token" | "status" | "network";
+      httpStatus?: number;
+      error: string;
+      message: string;
+    };
+
+export function adminTestLenogConnection() {
+  return request<LenogConnectionCheck>("/api/admin/lenog-integration/test", {
+    method: "POST",
+  });
+}

@@ -3,6 +3,7 @@ import healthRouter from "./health";
 import authRouter from "./auth";
 import ssoAuthRouter from "./ssoAuth";
 import devAuthRouter from "./devAuth";
+import lenogIntegrationRouter from "./lenogIntegration";
 import adminUsersRouter from "./adminUsers";
 import companiesRouter from "./companies";
 import subDepartmentsRouter from "./subDepartments";
@@ -24,6 +25,9 @@ router.use(healthRouter);
 router.use(authRouter);
 router.use(ssoAuthRouter);
 router.use(devAuthRouter);
+// Lenog's server-to-server calls carry their own Bearer JWT instead of a
+// session; the admin test route in the same router guards itself.
+router.use(lenogIntegrationRouter);
 // Everything below requires an approved, authenticated user. View-only is
 // enforced by each HRMS router's requireModule("hrms") gate.
 router.use(requireAuth);

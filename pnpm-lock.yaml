@@ -175,6 +175,9 @@ importers:
       express:
         specifier: ^5
         version: 5.2.1
+      jose:
+        specifier: ^6.2.12
+        version: 6.2.12
       openid-client:
         specifier: 6.8.8
         version: 6.8.8

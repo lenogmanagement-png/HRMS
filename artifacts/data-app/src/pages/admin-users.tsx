@@ -15,6 +15,7 @@ import {
   Users2,
   Briefcase,
   Settings,
+  PlugZap,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -52,6 +53,7 @@ import {
   adminListSubDepartments,
   adminAddSubDepartment,
   adminDeleteSubDepartment,
+  adminTestLenogConnection,
   type PublicUser,
   type UserStatus,
   type ModuleKey,
@@ -769,6 +771,52 @@ function AllUsersDirectory({ users }: { users: PublicUser[] }) {
   );
 }
 
+function LenogConnectionPanel() {
+  const test = useMutation({ mutationFn: adminTestLenogConnection });
+  const result = test.data;
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base">Lenog data connection</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          Checks that HRMS can sign in to Lenog's data connection. No data is
+          exchanged yet.
+        </p>
+        <Button
+          variant="outline"
+          size="sm"
+          className="gap-1.5"
+          disabled={test.isPending}
+          onClick={() => test.mutate()}
+        >
+          <PlugZap className="h-4 w-4" />
+          {test.isPending ? "Testing…" : "Test HRMS → Lenog"}
+        </Button>
+        {test.isError && (
+          <p className="text-sm text-destructive">{String(test.error)}</p>
+        )}
+        {result?.ok === true && (
+          <p className="text-sm text-green-700 dark:text-green-400">
+            Connected — Lenog knows this system as “{result.status.system.name}”.
+          </p>
+        )}
+        {result?.ok === false && (
+          <p className="text-sm text-destructive">
+            {result.message}{" "}
+            <span className="text-muted-foreground">
+              ({result.httpStatus ? `${result.httpStatus} ` : ""}
+              {result.error})
+            </span>
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 function SubDepartmentsPanel() {
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -939,11 +987,13 @@ export default function AdminUsers() {
           <DialogHeader>
             <DialogTitle>User Settings</DialogTitle>
             <DialogDescription>
-              Sub-departments available to assign to users.
+              Sub-departments available to assign to users, and the Lenog
+              data connection.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <SubDepartmentsPanel />
+            <LenogConnectionPanel />
           </div>
         </DialogContent>
       </Dialog>

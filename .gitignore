@@ -69,3 +69,4 @@ uploads-*/
 
 # Git bundles used to import code
 *.bundle
+.test-dist

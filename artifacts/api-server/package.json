@@ -7,7 +7,8 @@
     "dev": "export NODE_ENV=development && pnpm run build && pnpm run start",
     "build": "node ./build.mjs",
     "start": "node --enable-source-maps ./dist/index.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node ./test.mjs"
   },
   "dependencies": {
     "@workspace/db": "workspace:*",
@@ -15,6 +16,7 @@
     "cors": "^2",
     "drizzle-orm": "catalog:",
     "express": "^5",
+    "jose": "^6.2.12",
     "openid-client": "6.8.8",
     "pino": "^9",
     "pino-http": "^10",
