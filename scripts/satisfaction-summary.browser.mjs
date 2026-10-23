@@ -406,7 +406,7 @@ try {
   await metric("promoter-percentage", "12.5%");
   await metric("traditional-enps", "-50");
   await metric("esi-percentage", "60%");
-  await metric("response-rate", "No Data Available");
+  await metric("response-rate", "Not Calculable");
   await metric("respondent-workforce", "Unknown / Unknown");
   await select("main [role=combobox]", "Historical");
   await metric("promoter-percentage", "No Data Available");

@@ -9,6 +9,7 @@ export interface TrainingDirectoryFilters {
   training: string;
   certificate: string;
   kpi: string;
+  employmentStatus?: string;
 }
 
 export function filterTrainingEmployees(
@@ -30,6 +31,8 @@ export function filterTrainingEmployees(
     );
     return (
       text.includes(search) &&
+      (!filters.employmentStatus ||
+        (e.employmentStatus ?? "Active") === filters.employmentStatus) &&
       (!filters.department ||
         (e.departmentName ?? UNASSIGNED_DEPARTMENT) === filters.department) &&
       // The independent training filter follows the selected year's eligible attendance.

@@ -1,3 +1,4 @@
+import { trainingPriceStorageReady } from "../lib/trainingPrices";
 import { Router, type IRouter } from "express";
 import { desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -12,6 +13,7 @@ import {
   hrmsTrainingTargetsTable as targets,
   hrmsTrainingBudgetsTable as budgets,
   hrmsTrainingCostAllocationsTable as allocations,
+  hrmsTrainingRecordPricesTable as prices,
 } from "@workspace/db";
 import {
   requireModule,
@@ -39,6 +41,7 @@ router.get("/hrms/dashboard/training", async (req, res) => {
       departmentId: z.coerce.number().int().positive().optional(),
       employmentType: z.enum(["FTE", "ICS"]).optional(),
       gradeId: z.coerce.number().int().positive().optional(),
+      employmentStatus: z.enum(["Active", "Resigned"]).optional(),
     })
     .safeParse(req.query);
   if (!parsed.success) {
@@ -50,6 +53,7 @@ router.get("/hrms/dashboard/training", async (req, res) => {
   const data = await db.transaction(
     async (tx) => {
       const ready = await storageReady(tx);
+      const priceReady = await trainingPriceStorageReady(tx);
       const [
         staff,
         history,
@@ -71,6 +75,7 @@ router.get("/hrms/dashboard/training", async (req, res) => {
             gradeId: employees.gradeId,
             joinDate: employees.joinDate,
             exitDate: employees.exitDate,
+            exitType: employees.exitType,
           })
           .from(employees),
         await tx.select().from(periods),
@@ -114,10 +119,15 @@ router.get("/hrms/dashboard/training", async (req, res) => {
         ready ? await tx.select().from(budgets) : [],
         ready ? await tx.select().from(allocations) : [],
       ];
+      const priceRows = priceReady ? await tx.select().from(prices) : [];
+      const byRecord = new Map(priceRows.map((p) => [p.recordId, p.price]));
       const input = {
         employees: staff,
         periods: history,
-        records: attendance,
+        records: attendance.map((r) => ({
+          ...r,
+          trainingPrice: byRecord.get(r.id) ?? null,
+        })),
         departments: dept,
         targets: hourTargets,
         sessions: deliveries,
@@ -134,6 +144,7 @@ router.get("/hrms/dashboard/training", async (req, res) => {
         ...report,
         trend,
         storageReady: ready,
+        priceStorageReady: priceReady,
         canManageBudgets: ready && canDeleteEmployee(req.user!),
         departmentOptions: dept,
       };

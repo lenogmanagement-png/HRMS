@@ -1147,6 +1147,9 @@ export function setTrainingTarget(
 }
 
 export interface DirectoryTrainingRecord {
+  historicalDepartmentName?: string | null;
+  outsideEmployment?: boolean;
+  trainingPrice?: string | null;
   potentialDuplicateRecordIds?: number[];
   sessionDate: string | null; dateReview: string | null;
   id: number; employeeId: number; courseId: number | null; trainingName: string;
@@ -1154,6 +1157,9 @@ export interface DirectoryTrainingRecord {
   certificateRequired: boolean; certificateReceived: boolean; fileName: string | null;
 }
 export interface TrainingDirectoryEmployee {
+  employmentStatus?: "Active" | "Resigned" | "Exited";
+  effectiveExitDate?: string | null;
+  classificationBasis?: string;
   potentialDuplicateCount?: number;
   dateReviewCount: number;
   id: number; empCode: string; fullName: string; departmentName: string | null; position: string | null;
@@ -1163,11 +1169,12 @@ export interface TrainingDirectoryEmployee {
   history: DirectoryTrainingRecord[];
 }
 export interface DirectoryTrainingInput {
+  trainingPrice?: string | null;
   employeeId: number; courseId: number | null; trainingName: string; completedDate: string; hours: number;
   certificateRequired: boolean; certificateReceived: boolean;
 }
 export function getTrainingDirectory(year: number, signal?: AbortSignal) {
-  return request<{ year: number; canEdit: boolean; employees: TrainingDirectoryEmployee[] }>(`/api/hrms/training/directory?year=${year}`, { signal });
+  return request<{ year: number; canEdit: boolean; priceStorageReady?: boolean; employees: TrainingDirectoryEmployee[] }>(`/api/hrms/training/directory?year=${year}`, { signal });
 }
 export function saveDirectoryTraining(input: DirectoryTrainingInput, id?: number) {
   return request<{ id: number }>(`/api/hrms/training/directory/records${id ? `/${id}` : ""}`, {
@@ -1190,7 +1197,7 @@ export type AnnualTrainingReport = ReturnType<typeof import("../../../api-server
   trend: ({year:number} & ReturnType<typeof import("../../../api-server/src/lib/trainingAnalytics").annualTrainingAnalytics>["summary"])[];
   storageReady:boolean;canManageBudgets:boolean;departmentOptions:{id:number;name:string}[];
 };
-export function getAnnualTraining(year:number, filters:{departmentId?:number;employmentType?:string;gradeId?:number}, signal?:AbortSignal):Promise<AnnualTrainingReport> {
+export function getAnnualTraining(year:number, filters:{departmentId?:number;employmentType?:string;gradeId?:number;employmentStatus?:"Active"|"Resigned"}, signal?:AbortSignal):Promise<AnnualTrainingReport> {
   const qs=new URLSearchParams({year:String(year)});
   for(const [key,value] of Object.entries(filters))if(value!==undefined)qs.set(key,String(value));
   return request(`/api/hrms/dashboard/training?${qs}`,{signal});

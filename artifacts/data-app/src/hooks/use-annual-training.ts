@@ -6,6 +6,7 @@ export function useAnnualTraining(
   departmentId: string,
   employmentType: string,
   gradeId: string,
+  employmentStatus = "all",
 ) {
   return useQuery({
     queryKey: [
@@ -14,6 +15,7 @@ export function useAnnualTraining(
       departmentId,
       employmentType,
       gradeId,
+      employmentStatus,
     ],
     queryFn: ({ signal }) =>
       getAnnualTraining(
@@ -23,6 +25,10 @@ export function useAnnualTraining(
             departmentId === "all" ? undefined : Number(departmentId),
           employmentType: employmentType === "all" ? undefined : employmentType,
           gradeId: gradeId === "all" ? undefined : Number(gradeId),
+          employmentStatus:
+            employmentStatus === "Active" || employmentStatus === "Resigned"
+              ? employmentStatus
+              : undefined,
         },
         signal,
       ),

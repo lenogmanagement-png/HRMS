@@ -43,6 +43,7 @@ const blank = {
   trainingName: "",
   completedDate: "",
   hours: "",
+  trainingPrice: "0.00",
   certificateRequired: false,
   certificateReceived: false,
 };
@@ -62,6 +63,8 @@ export function EmployeeTrainingDirectory({
   performance?: Pick<
     TrainingDirectoryEmployee,
     | "id"
+    | "employmentStatus"
+    | "effectiveExitDate"
     | "departmentName"
     | "requiredHours"
     | "completedHours"
@@ -74,7 +77,9 @@ export function EmployeeTrainingDirectory({
   >[];
 }) {
   const { toast } = useToast();
-  const [localYear, setLocalYear] = useState(initialYear ?? new Date().getFullYear());
+  const [localYear, setLocalYear] = useState(
+    initialYear ?? new Date().getFullYear(),
+  );
   const year = reportingYear ?? localYear;
   const setYear = (value: number) => {
     setLocalYear(value);
@@ -82,6 +87,7 @@ export function EmployeeTrainingDirectory({
   };
   const [search, setSearch] = useState("");
   const [department, setDepartment] = useState("");
+  const [employmentStatus, setEmploymentStatus] = useState("");
   const [training, setTraining] = useState("");
   const [certificate, setCertificate] = useState("");
   const [kpi, setKpi] = useState("");
@@ -144,6 +150,9 @@ export function EmployeeTrainingDirectory({
         trainingName: form.trainingName,
         completedDate: form.completedDate,
         hours: Number(form.hours),
+        ...(data?.priceStorageReady && !editing?.sessionId
+          ? { trainingPrice: form.trainingPrice.trim() || null }
+          : {}),
         certificateRequired: form.certificateRequired,
         certificateReceived: form.certificateReceived,
       };
@@ -189,6 +198,7 @@ export function EmployeeTrainingDirectory({
             trainingName: r.trainingName,
             completedDate: r.completedDate ?? "",
             hours: r.hours ?? "0",
+            trainingPrice: r.trainingPrice ?? "",
             certificateRequired: r.certificateRequired,
             certificateReceived: r.certificateReceived,
           }
@@ -211,6 +221,7 @@ export function EmployeeTrainingDirectory({
   ].sort();
   const rows = filterTrainingEmployees(employees, {
     search,
+    employmentStatus,
     department,
     training,
     certificate,
@@ -226,6 +237,16 @@ export function EmployeeTrainingDirectory({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
+        <select
+          aria-label="Employment Status"
+          className={selectStyle}
+          value={employmentStatus}
+          onChange={(e) => setEmploymentStatus(e.target.value)}
+        >
+          <option value="">All Employees</option>
+          <option value="Active">Active</option>
+          <option value="Resigned">Resigned</option>
+        </select>
         <select
           aria-label="Department"
           className={selectStyle}
@@ -301,6 +322,7 @@ export function EmployeeTrainingDirectory({
           onClick={() => {
             setSearch("");
             setDepartment("");
+            setEmploymentStatus("");
             setTraining("");
             setCertificate("");
             setKpi("");
@@ -311,7 +333,10 @@ export function EmployeeTrainingDirectory({
       </div>
       <p className="text-xs text-muted-foreground">
         Training Name filters completed attendance in the selected reporting
-        year. Completed hours and certificate status cover {year}.{" "}
+        year. Completed hours and certificate status cover {year}. Employment
+        status follows the selected reporting cutoff; training on the effective
+        exit date is included, later training is excluded from totals. Resigned
+        employees do not contribute to active KPIs.{" "}
         {reportingYear === undefined
           ? "Open an employee for their full history."
           : "Employee history follows the selected year; turn off the eligible workforce limit to view full history."}{" "}
@@ -333,6 +358,7 @@ export function EmployeeTrainingDirectory({
                 {[
                   "Employee Code",
                   "Employee Name",
+                  "Employment Status",
                   "Department",
                   "Position",
                   "Training Hours KPI (Required Hours)",
@@ -352,7 +378,7 @@ export function EmployeeTrainingDirectory({
             <TableBody>
               {rows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={11} className="text-center py-8">
+                  <TableCell colSpan={12} className="text-center py-8">
                     No employees match these filters.
                   </TableCell>
                 </TableRow>
@@ -383,17 +409,42 @@ export function EmployeeTrainingDirectory({
                     )}
                   </TableCell>
                   <TableCell className="text-xs">
+                    <Badge
+                      variant="outline"
+                      className={
+                        e.employmentStatus === "Resigned"
+                          ? "text-orange-700 dark:text-orange-300 border-orange-400"
+                          : e.employmentStatus === "Exited"
+                            ? "text-muted-foreground"
+                            : "text-green-700 dark:text-green-300 border-green-400"
+                      }
+                    >
+                      {e.employmentStatus === "Exited"
+                        ? "Exited (end of tenure)"
+                        : (e.employmentStatus ?? "Active")}
+                    </Badge>
+                    {e.effectiveExitDate && (
+                      <span className="block text-muted-foreground text-[10px]">
+                        Effective exit: {e.effectiveExitDate}
+                      </span>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-xs">
                     {e.departmentName ?? "—"}
                   </TableCell>
                   <TableCell className="text-xs">{e.position ?? "—"}</TableCell>
                   <TableCell className="text-xs">
-                    {e.requiredHours ?? "Not set"}
+                    {e.employmentStatus && e.employmentStatus !== "Active"
+                      ? "Not applicable"
+                      : (e.requiredHours ?? "Not set")}
                   </TableCell>
                   <TableCell className="text-xs tabular-nums">
                     {e.completedHours}
                   </TableCell>
                   <TableCell className="text-xs min-w-32">
-                    {e.progress === null ? (
+                    {e.employmentStatus && e.employmentStatus !== "Active" ? (
+                      "Historical contribution · excluded from active KPI"
+                    ) : e.progress === null ? (
                       "Target not set"
                     ) : (
                       <>
@@ -480,6 +531,7 @@ export function EmployeeTrainingDirectory({
                     "Training Name",
                     "Training Date",
                     "Hours",
+                    "Training Price (RM)",
                     "Status / Source",
                     "Certificate Required",
                     "Certificate Received",
@@ -495,7 +547,7 @@ export function EmployeeTrainingDirectory({
               <TableBody>
                 {!employee?.history.length && (
                   <TableRow>
-                    <TableCell colSpan={8}>
+                    <TableCell colSpan={9}>
                       No training history recorded.
                     </TableCell>
                   </TableRow>
@@ -505,6 +557,15 @@ export function EmployeeTrainingDirectory({
                     <TableCell className="text-xs">{r.trainingName}</TableCell>
                     <TableCell className="text-xs">
                       {r.completedDate ?? "—"}
+                      <span className="block text-muted-foreground">
+                        Department at training:{" "}
+                        {r.historicalDepartmentName ?? "Unverified"}
+                      </span>
+                      {r.outsideEmployment && (
+                        <span className="block text-orange-700 dark:text-orange-300">
+                          Outside employment · excluded from reported hours
+                        </span>
+                      )}
                       {r.sessionId !== null && (
                         <span className="block text-muted-foreground">
                           Official session: {r.sessionDate ?? "Missing"}
@@ -524,6 +585,13 @@ export function EmployeeTrainingDirectory({
                       )}
                     </TableCell>
                     <TableCell className="text-xs">{r.hours ?? "—"}</TableCell>
+                    <TableCell className="text-xs tabular-nums">
+                      {r.sessionId
+                        ? "Managed in Sessions"
+                        : r.trainingPrice == null
+                          ? "Not assigned"
+                          : `RM ${Number(r.trainingPrice).toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                    </TableCell>
                     <TableCell className="text-xs">
                       {r.status} ·{" "}
                       {r.sessionId ? "Session attendance" : "Individual record"}
@@ -698,6 +766,35 @@ export function EmployeeTrainingDirectory({
                 onChange={(e) => setForm({ ...form, hours: e.target.value })}
               />
             </label>
+            <div className="space-y-1">
+              <label htmlFor="training-record-price" className="block text-xs">
+                Training Price (RM)
+              </label>
+              <Input
+                id="training-record-price"
+                type="text"
+                inputMode="decimal"
+                pattern="(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:[.][0-9]{1,2})?"
+                maxLength={18}
+                placeholder="0.00"
+                aria-describedby="training-record-price-help"
+                disabled={!data?.priceStorageReady || !!editing?.sessionId}
+                value={form.trainingPrice}
+                onChange={(e) =>
+                  setForm({ ...form, trainingPrice: e.target.value })
+                }
+              />
+              <p
+                id="training-record-price-help"
+                className="text-xs text-muted-foreground"
+              >
+                {editing?.sessionId
+                  ? "Session costs are managed in Sessions and departmental allocations, not charged per attendee."
+                  : !data?.priceStorageReady
+                    ? "Price entry is awaiting database migration approval. You can still save training details."
+                    : "Optional. Enter 250.00 or 1,500.00. Leave blank if no price has been assigned."}
+              </p>
+            </div>
             <label className="flex items-center gap-2 text-xs">
               <input
                 type="checkbox"

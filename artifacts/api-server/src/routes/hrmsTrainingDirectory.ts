@@ -1,4 +1,15 @@
-import { trainingDepartmentId } from "../lib/trainingDepartments";
+import {
+  trainingEmploymentAt,
+  trainingWithinEmployment,
+} from "../lib/trainingEmployment";
+import {
+  trainingPriceInput,
+  trainingPriceStorageReady,
+} from "../lib/trainingPrices";
+import {
+  trainingDepartments,
+  trainingDepartmentId,
+} from "../lib/trainingDepartments";
 import { Router, raw, type IRouter, type ErrorRequestHandler } from "express";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -12,6 +23,8 @@ import {
   hrmsCoursesTable as courses,
   hrmsTrainingSessionsTable as sessions,
   expiryFrom,
+  hrmsTrainingRecordPricesTable as prices,
+  employeeEmploymentHistoryTable as periods,
 } from "@workspace/db";
 import { requireModule, isModuleViewOnly } from "../middlewares/auth";
 import {
@@ -20,7 +33,10 @@ import {
   validateTrainingDocument,
 } from "../lib/trainingDirectory";
 
-import { duplicateAttendance, potentialDuplicateIds } from "../lib/trainingDuplicates";
+import {
+  duplicateAttendance,
+  potentialDuplicateIds,
+} from "../lib/trainingDuplicates";
 
 const router: IRouter = Router();
 router.use("/hrms/training/directory", requireModule("hrms"));
@@ -49,6 +65,7 @@ const input = z
     trainingName: z.string().trim().min(1).max(250),
     completedDate: date,
     hours: z.coerce.number().finite().min(0).max(10000),
+    trainingPrice: trainingPriceInput,
     certificateRequired: z.boolean(),
     certificateReceived: z.boolean(),
   })
@@ -69,22 +86,58 @@ router.get("/hrms/training/directory", async (req, res) => {
       empCode: employeesTable.empCode,
       fullName: employeesTable.fullName,
       departmentName: hrmsDepartmentsTable.name,
+      departmentId: employeesTable.departmentId,
+      exitDate: employeesTable.exitDate,
+      exitType: employeesTable.exitType,
+      joinDate: employeesTable.joinDate,
+      employmentType: employeesTable.employmentType,
+      gradeId: employeesTable.gradeId,
       position: employeesTable.position,
       requiredHours: hrmsTrainingTargetsTable.targetHours,
     })
     .from(employeesTable)
     .leftJoin(
       hrmsDepartmentsTable,
-      eq(trainingDepartmentId(sql`${employeesTable.departmentId}`), hrmsDepartmentsTable.id),
+      eq(
+        trainingDepartmentId(sql`${employeesTable.departmentId}`),
+        hrmsDepartmentsTable.id,
+      ),
     )
     .leftJoin(
       hrmsTrainingTargetsTable,
       and(
-        eq(hrmsTrainingTargetsTable.departmentId, trainingDepartmentId(sql`${employeesTable.departmentId}`)),
+        eq(
+          hrmsTrainingTargetsTable.departmentId,
+          trainingDepartmentId(sql`${employeesTable.departmentId}`),
+        ),
         eq(hrmsTrainingTargetsTable.year, year),
       ),
     )
     .orderBy(asc(employeesTable.empCode));
+  const employmentPeriods = await db
+    .select({
+      id: periods.id,
+      employeeId: periods.employeeId,
+      departmentId: periods.departmentId,
+      employmentType: periods.employmentType,
+      gradeId: periods.gradeId,
+      startDate: periods.startDate,
+      endDate: periods.endDate,
+    })
+    .from(periods);
+  const departments = await db
+    .select({ id: hrmsDepartmentsTable.id, name: hrmsDepartmentsTable.name })
+    .from(hrmsDepartmentsTable);
+  const grouping = trainingDepartments(departments);
+  const targets = await db
+    .select({
+      departmentId: hrmsTrainingTargetsTable.departmentId,
+      targetHours: hrmsTrainingTargetsTable.targetHours,
+    })
+    .from(hrmsTrainingTargetsTable)
+    .where(eq(hrmsTrainingTargetsTable.year, year));
+  const today = new Date().toISOString().slice(0, 10);
+  const cutoff = `${year}-12-31` < today ? `${year}-12-31` : today;
   const history = await db
     .select({
       id: records.id,
@@ -106,27 +159,67 @@ router.get("/hrms/training/directory", async (req, res) => {
     .leftJoin(sessions, eq(records.sessionId, sessions.id))
     .leftJoin(documents, eq(records.id, documents.recordId))
     .orderBy(desc(records.completedDate), desc(records.id));
+  const priceStorageReady = await trainingPriceStorageReady(db);
+  const priceRows = priceStorageReady ? await db.select().from(prices) : [];
+  const byRecord = new Map(priceRows.map((p) => [p.recordId, p.price]));
   res.json({
     year,
+    priceStorageReady,
     canEdit: !isModuleViewOnly(req.user!, "hrms"),
-    employees: employees.map((e) => ({
-      ...e,
-      potentialDuplicateCount: history.filter(
-        (r) => r.employeeId === e.id && potentialDuplicateIds(r, history).length > 0,
-      ).length,
-      history: history
-        .filter((r) => r.employeeId === e.id)
-        .map((r) => ({
-          ...r,
-          dateReview: trainingDateReview(r),
-          potentialDuplicateRecordIds: potentialDuplicateIds(r, history),
-        })),
-      ...summarizeTraining(
-        history.filter((r) => r.employeeId === e.id),
-        year,
-        e.requiredHours,
-      ),
-    })),
+    employees: employees.map((e) => {
+      const snapshot = trainingEmploymentAt(
+        e,
+        employmentPeriods,
+        cutoff,
+        today,
+      );
+      const departmentId = grouping.id(snapshot.departmentId);
+      const departmentName =
+        departments.find((d) => d.id === departmentId)?.name ?? null;
+      const requiredHours =
+        snapshot.employmentStatus !== "Active"
+          ? null
+          : (targets.find((t) => t.departmentId === departmentId)
+              ?.targetHours ?? null);
+      const own = history.filter((r) => r.employeeId === e.id);
+      return {
+        ...e,
+        ...snapshot,
+        departmentId,
+        departmentName,
+        requiredHours,
+        potentialDuplicateCount: own.filter(
+          (r) => potentialDuplicateIds(r, own).length > 0,
+        ).length,
+        history: own.map((r) => {
+          const date = r.sessionId === null ? r.completedDate : r.sessionDate;
+          const atTraining = date
+            ? trainingEmploymentAt(e, employmentPeriods, date, today)
+            : null;
+          return {
+            ...r,
+            trainingPrice: byRecord.get(r.id) ?? null,
+            dateReview: trainingDateReview(r),
+            historicalDepartmentName:
+              departments.find(
+                (d) => d.id === grouping.id(atTraining?.departmentId ?? null),
+              )?.name ?? null,
+            outsideEmployment: !trainingWithinEmployment(
+              r,
+              e,
+              employmentPeriods,
+            ),
+            potentialDuplicateRecordIds: potentialDuplicateIds(r, own),
+          };
+        }),
+        ...summarizeTraining(
+          own.filter((r) => trainingWithinEmployment(r, e, employmentPeriods)),
+          year,
+          requiredHours,
+          today,
+        ),
+      };
+    }),
   });
 });
 
@@ -137,7 +230,7 @@ router.post("/hrms/training/directory/records", async (req, res) => {
     res.status(400).json({ error: parsed.error.message });
     return;
   }
-  const data = parsed.data;
+  const { trainingPrice, ...data } = parsed.data;
   const [employee] = await db
     .select({ id: employeesTable.id })
     .from(employeesTable)
@@ -154,6 +247,9 @@ router.post("/hrms/training/directory/records", async (req, res) => {
     return;
   }
   const result = await db.transaction(async (tx) => {
+    const priceReady = await trainingPriceStorageReady(tx);
+    if (trainingPrice !== undefined && !priceReady)
+      return "price_storage_pending" as const;
     // The same lock is used by existing attendance/record writers, including concurrent requests.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(73102)`);
     const matches = await tx
@@ -165,8 +261,7 @@ router.post("/hrms/training/directory/records", async (req, res) => {
           eq(records.completedDate, data.completedDate),
         ),
       );
-    if (matches.some((r) => duplicateAttendance(data, r)))
-      return null;
+    if (matches.some((r) => duplicateAttendance(data, r))) return null;
     const [created] = await tx
       .insert(records)
       .values({
@@ -179,8 +274,20 @@ router.post("/hrms/training/directory/records", async (req, res) => {
         ),
       })
       .returning();
+    if (priceReady)
+      await tx.insert(prices).values({
+        recordId: created.id,
+        price: trainingPrice === undefined ? "0.00" : trainingPrice,
+      });
     return created;
   });
+  if (result === "price_storage_pending") {
+    res.status(503).json({
+      error:
+        "Training price storage is awaiting migration approval. The record was not saved.",
+    });
+    return;
+  }
   if (!result) {
     res.status(409).json({
       error:
@@ -205,7 +312,21 @@ router.patch("/hrms/training/directory/records/:id", async (req, res) => {
       .where(eq(records.id, Number(req.params.id)));
     if (!existing || existing.employeeId !== parsed.data.employeeId)
       return { code: 404, error: "Record not found" };
-    const data = parsed.data;
+    const { trainingPrice, ...data } = parsed.data;
+    if (trainingPrice !== undefined) {
+      if (!(await trainingPriceStorageReady(tx)))
+        return {
+          code: 503,
+          error:
+            "Training price storage is awaiting migration approval. The record was not saved.",
+        };
+      if (existing.sessionId && trainingPrice !== null)
+        return {
+          code: 409,
+          error:
+            "Session training costs are managed through Sessions and department allocations, not per attendee.",
+        };
+    }
     if (
       existing.sessionId &&
       (existing.courseId !== data.courseId ||
@@ -232,8 +353,11 @@ router.patch("/hrms/training/directory/records/:id", async (req, res) => {
         ),
       );
     if (
-      matches.some((r) => r.id !== existing.id &&
-        duplicateAttendance({ ...data, sessionId: existing.sessionId }, r))
+      matches.some(
+        (r) =>
+          r.id !== existing.id &&
+          duplicateAttendance({ ...data, sessionId: existing.sessionId }, r),
+      )
     )
       return {
         code: 409,
@@ -256,6 +380,15 @@ router.patch("/hrms/training/directory/records/:id", async (req, res) => {
       })
       .where(eq(records.id, existing.id))
       .returning();
+    if (trainingPrice !== undefined && !existing.sessionId) {
+      await tx
+        .insert(prices)
+        .values({ recordId: existing.id, price: trainingPrice })
+        .onConflictDoUpdate({
+          target: prices.recordId,
+          set: { price: trainingPrice, updatedAt: new Date() },
+        });
+    }
     return { code: 200, record: updated };
   });
   res

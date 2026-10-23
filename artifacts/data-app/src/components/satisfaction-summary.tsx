@@ -65,6 +65,31 @@ export function SatisfactionSummary({
   const esiValue =
     summary?.esiPercentage ?? (summary?.esi == null ? null : summary.esi * 20);
   const esiAvailable = esiValue != null && Number.isFinite(esiValue);
+  const hasSurveyData =
+    esiAvailable ||
+    summary?.nps != null ||
+    (summary?.enpsResponses ?? 0) > 0 ||
+    (summary?.esiResponses ?? 0) > 0 ||
+    (summary?.uniqueRespondents ?? 0) > 0;
+  const knownRespondents = summary?.uniqueRespondents;
+  const knownWorkforce = summary?.eligibleWorkforce;
+  const verifiedRespondents =
+    knownRespondents != null &&
+    Number.isInteger(knownRespondents) &&
+    knownRespondents >= 0;
+  const verifiedWorkforce =
+    knownWorkforce != null &&
+    Number.isInteger(knownWorkforce) &&
+    knownWorkforce > 0;
+  const reportableRate =
+    verifiedRespondents &&
+    verifiedWorkforce &&
+    knownRespondents! <= knownWorkforce! &&
+    summary?.responseRate != null &&
+    Number.isFinite(summary.responseRate) &&
+    summary.responseRate >= 0 &&
+    summary.responseRate <= 100;
+
   const panel =
     "min-w-0 rounded-2xl border p-5 shadow-sm ring-1 ring-inset ring-white/60 sm:p-6 dark:ring-white/5";
   const largeValue =
@@ -93,7 +118,9 @@ export function SatisfactionSummary({
                 id="overall-enps-heading"
                 className="flex items-center gap-2 text-base font-semibold tracking-tight"
               >
-                <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-700 text-xs text-white">1</span>
+                <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-700 text-xs text-white">
+                  1
+                </span>
                 Overall eNPS Advocacy
                 <Info
                   className="h-3.5 w-3.5 shrink-0 opacity-60"
@@ -274,10 +301,12 @@ export function SatisfactionSummary({
                 data-metric="response-rate"
                 className="mt-1 text-xl font-semibold tabular-nums"
               >
-                {summary?.responseRate == null ? (
-                  <span className="text-sm">{noData}</span>
+                {reportableRate ? (
+                  percentage(summary!.responseRate!)
                 ) : (
-                  percentage(summary.responseRate)
+                  <span className="text-sm">
+                    {hasSurveyData ? "Not Calculable" : noData}
+                  </span>
                 )}
               </p>
               <p className="mt-1 text-[11px] text-slate-600 dark:text-blue-100/70">
@@ -292,13 +321,27 @@ export function SatisfactionSummary({
               </p>
             </div>
           </div>
-          {summary?.responseRate == null && (
+          {!reportableRate && hasSurveyData && (
             <p className="text-[11px] leading-relaxed text-slate-600 dark:text-blue-100/70">
-              {summary?.responseRateReason ??
-                "Verified eligible workforce unavailable."}{" "}
-              {summary?.uniqueRespondents == null &&
-                (summary?.respondentBasis ??
-                  "Anonymous submissions cannot establish unique respondents.")}
+              {!verifiedRespondents && (
+                <>
+                  {summary?.respondentBasis ??
+                    "A unique respondent count cannot be verified from anonymous submissions or historical totals."}{" "}
+                </>
+              )}
+              {!verifiedWorkforce && (
+                <>
+                  No verified eligible workforce is recorded for this survey
+                  period. Current Employee Directory headcount is not used as a
+                  historical survey denominator.
+                </>
+              )}
+              {verifiedRespondents && verifiedWorkforce && (
+                <>
+                  {summary?.responseRateReason ??
+                    "The respondent count and response rate have not been verified against the eligible survey population."}
+                </>
+              )}
             </p>
           )}
         </div>

@@ -14,3 +14,5 @@ export * from "./users";
 export * from "./hrmsTrainingBudgets";
 
 export * from "./hrmsSurveyActions";
+
+export * from "./hrmsTrainingRecordPrices";

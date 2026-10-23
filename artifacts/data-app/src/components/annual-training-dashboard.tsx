@@ -1,4 +1,10 @@
+import {
+  TrainingEmploymentLegend,
+  TrainingContributionsTooltip,
+  useTrainingEmploymentColors,
+} from "@/components/training-employment-legend";
 import { useState } from "react";
+import { DepartmentTrainingSummary } from "@/components/department-training-summary";
 import { useAnnualTraining } from "@/hooks/use-annual-training";
 import { useLocation } from "wouter";
 import {
@@ -25,7 +31,6 @@ import {
   KpiRow,
   KpiTile,
   SectionHeader,
-  ReportCard,
 } from "@/components/report-ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -46,12 +51,15 @@ export function AnnualTrainingDashboard({
 }) {
   const [year, setYear] = useState(new Date().getFullYear());
   const palette = useChartPalette();
+  const colors = useTrainingEmploymentColors();
+  const [employmentStatus, setEmploymentStatus] = useState("all");
   const [, navigate] = useLocation();
   const { data, isPending, error, isFetching } = useAnnualTraining(
     year,
     departmentId,
     employmentType,
     gradeId,
+    employmentStatus,
   );
   const years = Array.from(
     { length: Math.max(new Date().getFullYear() + 1, year) - 2024 + 1 },
@@ -79,6 +87,19 @@ export function AnnualTrainingDashboard({
             <option key={y} value={y} />
           ))}
         </datalist>
+      </label>
+      <label className="flex gap-2 items-center text-xs">
+        Employment status
+        <select
+          aria-label="Training employment status"
+          className="h-9 rounded-md border border-input bg-background px-2"
+          value={employmentStatus}
+          onChange={(e) => setEmploymentStatus(e.target.value)}
+        >
+          <option value="all">All Employees</option>
+          <option value="Active">Active</option>
+          <option value="Resigned">Resigned</option>
+        </select>
       </label>
       <Button
         size="sm"
@@ -151,8 +172,10 @@ export function AnnualTrainingDashboard({
         the reporting cutoff are excluded. Reliable employment periods determine
         historical departments; missing historical assignments remain
         unverified. Names and positions come from Employee Directory. Finance
-        follows department and year; employment type and grade filters apply to
-        workforce figures only.
+        follows department and year; individual prices use employment history at
+        the training date (current-year directory fallback only), with
+        unverified departments kept unallocated; employment type and grade
+        filters apply to workforce figures only.
       </p>
       {!data.storageReady && (
         <p role="status" className="text-amber-700 text-xs">
@@ -171,7 +194,7 @@ export function AnnualTrainingDashboard({
         <KpiTile
           label="Budget Utilised (RM)"
           value={money(summary.allocatedSpend)}
-          sub="Explicit departmental cost allocations"
+          sub="Session allocations + individual training prices"
           accent="amber"
         />
         <KpiTile
@@ -194,7 +217,7 @@ export function AnnualTrainingDashboard({
                 : "Explicit zero budget; ratio not applicable"
               : summary.budgetsNotSet
                 ? "Known budget allocations only"
-                : "Allocated session spending / annual budget"
+                : "Allocated training spending / annual budget"
           }
           accent="purple"
         />
@@ -207,14 +230,23 @@ export function AnnualTrainingDashboard({
         <KpiTile
           label="Training Hours Completed"
           value={summary.completedHours}
-          sub="Completed attendance; official reporting dates"
+          sub="Active eligible workforce; official reporting dates"
           accent="orange"
         />
       </KpiRow>
+      <TrainingEmploymentLegend />
+      <p className="text-xs text-muted-foreground">
+        Selected-year historical contributions: Active{" "}
+        {summary.activeTrainingEmployees} trained employees /{" "}
+        {summary.activeTrainingHours} h; Resigned{" "}
+        {summary.resignedTrainingEmployees} trained employees /{" "}
+        {summary.resignedTrainingHours} h. Resigned contributions are excluded
+        from eligible headcount, required hours and KPI completion.
+      </p>
       <p className="text-xs text-amber-700 dark:text-amber-400">
         Company-wide unallocated spending: {money(summary.unallocatedSpend)} of{" "}
-        {money(summary.totalRecordedSpend)} recorded session costs in {year}.
-        These expenses are counted once and are not assigned to filtered
+        {money(summary.totalRecordedSpend)} recorded training costs in {year}.
+        Unallocated expenses are counted once and are not assigned to filtered
         departments. {summary.missingCostCount} completed sessions have no cost
         recorded; {summary.invalidAllocationCount} cost splits require review;{" "}
         {summary.undatedCompletedSessions} undated completed sessions are
@@ -263,11 +295,21 @@ export function AnnualTrainingDashboard({
         )}
         {chart(
           "Target vs Actual Training Hours by Department",
-          ["Department", "Required", "Actual", "Remaining", "Completion"],
+          [
+            "Department",
+            "Active required",
+            "Active KPI hours",
+            "Active historical hours",
+            "Resigned historical hours",
+            "Remaining",
+            "Active KPI completion",
+          ],
           rows.map((d) => [
             d.name,
             d.requiredHours,
             d.actualHours,
+            d.activeTrainingHours,
+            d.resignedTrainingHours,
             d.remainingHours,
             d.eligibleEmployees ? percent(d.completionPercentage) : "N/A",
           ]),
@@ -276,48 +318,74 @@ export function AnnualTrainingDashboard({
               <CartesianGrid {...gridStyle} vertical={false} />
               <XAxis dataKey="name" tick={axisTick} />
               <YAxis tick={axisTick} />
-              <Tooltip contentStyle={tooltipStyle} />
+              <Tooltip content={<TrainingContributionsTooltip />} />
               <Legend />
               <Bar
                 dataKey="requiredHours"
-                name="Required Hours"
-                fill={palette[2]}
+                name="Active required hours (KPI)"
+                fill="#94a3b8"
               />
               <Bar
-                dataKey="actualHours"
-                name="Completed Hours"
-                fill={palette[0]}
+                dataKey="activeTrainingHours"
+                name="Active completed hours"
+                stackId="contributions"
+                fill={colors.active}
+              />
+              <Bar
+                dataKey="resignedTrainingHours"
+                name="Resigned completed hours"
+                stackId="contributions"
+                fill={colors.resigned}
               />
             </BarChart>
           </ResponsiveContainer>,
         )}
         {chart(
           "Employees Trained vs Not Trained by Department",
-          ["Department", "Eligible", "Trained", "Zero hours"],
+          [
+            "Department",
+            "Active eligible",
+            "Active trained (historical)",
+            "Resigned trained",
+            "Active eligible zero hours",
+          ],
           rows.map((d) => [
             d.name,
             d.eligibleEmployees,
-            d.employeesTrained,
-            d.employeesNotTrained,
+            d.activeTrainingEmployees,
+            d.resignedTrainingEmployees,
+            employmentStatus === "Resigned" ? 0 : d.employeesNotTrained,
           ]),
           <ResponsiveContainer>
-            <BarChart data={rows}>
+            <BarChart
+              data={rows.map((d) => ({
+                ...d,
+                activeZeroHours:
+                  employmentStatus === "Resigned" ? 0 : d.employeesNotTrained,
+              }))}
+            >
               <CartesianGrid {...gridStyle} vertical={false} />
               <XAxis dataKey="name" tick={axisTick} />
               <YAxis tick={axisTick} allowDecimals={false} />
-              <Tooltip contentStyle={tooltipStyle} />
+              <Tooltip content={<TrainingContributionsTooltip />} />
               <Legend />
               <Bar
-                dataKey="employeesTrained"
-                name="Trained"
+                dataKey="activeTrainingEmployees"
+                name="Active trained"
                 stackId="employees"
-                fill={palette[0]}
+                fill={colors.active}
               />
               <Bar
-                dataKey="employeesNotTrained"
-                name="Zero completed hours"
+                dataKey="activeZeroHours"
+                name="Active eligible — zero hours"
+                fill={colors.active}
+                fillOpacity={0.35}
+              />
+              <Bar
+                dataKey="resignedTrainingEmployees"
+                name="Resigned trained"
                 stackId="employees"
-                fill={palette[2]}
+                fill={colors.resigned}
               />
             </BarChart>
           </ResponsiveContainer>,
@@ -329,7 +397,11 @@ export function AnnualTrainingDashboard({
             "Eligible",
             "Trained",
             "Zero hours",
-            "Completed hours",
+            "Active KPI hours",
+            "Active historical hours",
+            "Resigned historical hours",
+            "Active trained (historical)",
+            "Resigned trained",
             "Known budget",
             "Allocated spending",
             "Unallocated spending",
@@ -340,6 +412,10 @@ export function AnnualTrainingDashboard({
             t.employeesTrained,
             t.employeesNotTrained,
             t.completedHours,
+            t.activeTrainingHours,
+            t.resignedTrainingHours,
+            t.activeTrainingEmployees,
+            t.resignedTrainingEmployees,
             money(t.annualBudget),
             money(t.allocatedSpend),
             money(t.unallocatedSpend),
@@ -355,64 +431,43 @@ export function AnnualTrainingDashboard({
                 tick={axisTick}
                 allowDecimals={false}
               />
-              <Tooltip contentStyle={tooltipStyle} />
+              <Tooltip content={<TrainingContributionsTooltip />} />
               <Legend />
               <Line
                 yAxisId="hours"
                 type="monotone"
-                dataKey="completedHours"
-                name="Completed Hours"
-                stroke={palette[0]}
+                dataKey="activeTrainingHours"
+                name="Active completed hours"
+                stroke={colors.active}
               />
               <Line
                 yAxisId="people"
                 type="monotone"
-                dataKey="employeesTrained"
-                name="Employees Trained"
-                stroke={palette[2]}
+                dataKey="activeTrainingEmployees"
+                name="Active trained employees"
+                stroke={colors.active}
+                strokeDasharray="4 3"
+              />
+              <Line
+                yAxisId="hours"
+                type="monotone"
+                dataKey="resignedTrainingHours"
+                name="Resigned completed hours"
+                stroke={colors.resigned}
+              />
+              <Line
+                yAxisId="people"
+                type="monotone"
+                dataKey="resignedTrainingEmployees"
+                name="Resigned trained employees"
+                stroke={colors.resigned}
+                strokeDasharray="4 3"
               />
             </LineChart>
           </ResponsiveContainer>,
         )}
       </div>
-      <ReportCard
-        title="Department Training Summary"
-        bodyClassName="overflow-x-auto"
-      >
-        <DataTable
-          cols={[
-            "Department",
-            "Eligible Employees",
-            "Employees Trained",
-            "Employees Not Trained",
-            "Required Hours",
-            "Actual Completed Hours",
-            "Remaining Hours",
-            "Completion",
-            "Annual Budget",
-            "Budget Utilised",
-            "Remaining Budget",
-          ]}
-          rows={rows.map((d) => [
-            d.name,
-            d.eligibleEmployees,
-            d.employeesTrained,
-            d.employeesNotTrained,
-            d.requiredHours ?? "Not Set",
-            d.actualHours,
-            d.remainingHours ?? "Not Set",
-            d.eligibleEmployees ? percent(d.completionPercentage) : "N/A",
-            money(d.annualBudget),
-            money(d.spent),
-            money(d.remainingBudget),
-          ])}
-        />
-        <p className="text-xs text-muted-foreground mt-2">
-          Trained means positive completed hours. Remaining hours sum employee
-          shortfalls; excess hours from one employee do not satisfy another
-          employee’s KPI. Unknown targets remain Not Set.
-        </p>
-      </ReportCard>
+      <DepartmentTrainingSummary data={data} />
     </div>
   );
 }

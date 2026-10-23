@@ -119,7 +119,7 @@ try {
   );
   assert.equal(
     await ev(
-      `document.querySelector('[role=tabpanel][data-state=active]').innerText.includes('No verified eligible-workforce denominator')`,
+      `document.querySelector('[role=tabpanel][data-state=active]').innerText.includes('No verified eligible workforce is recorded for this survey period')`,
     ),
     true,
   );

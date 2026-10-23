@@ -230,7 +230,8 @@ export function AnnualTrainingManagement({
             checked={reportingScope}
             onChange={(e) => setReportingScope(e.target.checked)}
           />
-          Limit to eligible reporting workforce and selected-year history
+          Limit to reporting workforce and selected-year history (including
+          resigned contributions)
         </label>
       )}
       {view === "directory" && !reportingScope ? (
@@ -267,8 +268,10 @@ export function AnnualTrainingManagement({
             <EmployeeTrainingDirectory
               reportingYear={year}
               onReportingYearChange={setYear}
-              employeeIds={data.employees.map((e) => e.id)}
-              performance={data.employees}
+              employeeIds={[...data.employees, ...data.resignedEmployees].map(
+                (e) => e.id,
+              )}
+              performance={[...data.employees, ...data.resignedEmployees]}
               onTargets={() => onTargets(year)}
             />
           ) : (
@@ -411,6 +414,36 @@ export function AnnualTrainingManagement({
                   cannot exceed the session cost. A zero split releases that
                   allocation. Costs are never inferred from attendees, course
                   categories or free-text department scope.
+                </p>
+              </details>
+              <details className="border rounded p-3 overflow-x-auto">
+                <summary className="cursor-pointer font-medium text-sm">
+                  Company-wide individual training expenses
+                </summary>
+                <DataTable
+                  cols={[
+                    "Training",
+                    "Date",
+                    "Price (RM)",
+                    "Department",
+                    "Classification",
+                  ]}
+                  rows={(data.recordExpenses ?? []).map((r) => [
+                    r.trainingName,
+                    r.completedDate,
+                    money(r.price),
+                    r.departmentName,
+                    r.classificationBasis,
+                  ])}
+                  empty="No individual training prices recorded for this reporting year."
+                />
+                <p className="text-xs text-muted-foreground">
+                  Prices are saved against individual training records.
+                  Session-linked attendance uses session costs and existing
+                  allocations only. Historical department assignments use
+                  employment history at the training date; unverified expenses
+                  remain unallocated. Workforce-only filters do not change
+                  finance totals.
                 </p>
               </details>
               <details className="border rounded p-3 overflow-x-auto">
