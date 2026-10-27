@@ -309,8 +309,6 @@ export default function HrmsSatisfactionPage() {
         </>
       )}
 
-      <SatisfactionExcelUpload />
-
       <SatisfactionSections
         scores={sectionsQuery.data}
         loading={!!current && sectionsQuery.isPending}
@@ -415,6 +413,8 @@ export default function HrmsSatisfactionPage() {
       </div>
 
       <SatisfactionActionTracker key={current?.id ?? "none"} roundId={current?.id} roundLabel={current?.periodLabel} />
+
+      <SatisfactionExcelUpload />
 
       {/* New round */}
       <Dialog open={roundOpen} onOpenChange={setRoundOpen}>
