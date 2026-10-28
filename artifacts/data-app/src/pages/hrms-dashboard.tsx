@@ -1,3 +1,4 @@
+import type { WorkforceYearReport } from "../../../api-server/src/lib/workforceReporting";
 import { AnnualTrainingDashboard } from "@/components/annual-training-dashboard";
 import { SatisfactionSections } from "@/components/satisfaction-sections";
 import { SatisfactionDashboard } from "@/components/satisfaction-dashboard";
@@ -136,21 +137,22 @@ interface DashboardData {
     active: boolean;
     unfiltered: string[];
   };
+  reporting?: WorkforceYearReport["reporting"];
   headline: {
     /** Active headcount EXCLUDING interns — see `intern` for those. */
-    total: number;
-    fte: number;
-    ics: number;
+    total: number | null;
+    fte: number | null;
+    ics: number | null;
     /**
      * Active interns. The only figure on this page that counts them: every
      * chart and every other tile excludes internships, because a cohort
      * arriving or finishing on an academic calendar moves those numbers for
      * reasons that say nothing about the workforce they measure.
      */
-    intern: number;
-    exited: number;
+    intern: number | null;
+    exited: number | null;
     /** Exits the attrition rate is built from — end-of-tenure excluded. */
-    attrition_exited?: number;
+    attrition_exited?: number | null;
     avg_age: string | null;
     attrition_rate: string | null;
     /** Average years of service — join date to exit date, or to today. */
@@ -170,6 +172,8 @@ interface DashboardData {
     byDepartment: { name: string; value: number }[];
     byGender: { name: string; value: number }[];
     byLocation: { name: string; value: number }[];
+    byWorkBase?: { name: string; value: number }[];
+    byEmploymentType?: { name: string; value: number }[];
     byEducation: { name: string; value: number }[];
     byEducationLevel?: {
       name: string;
@@ -343,17 +347,25 @@ function CategoryBar({
   data,
   color,
   labelled = true,
+  reserveLabelSpace = false,
 }: {
   data: { name: string; value: number }[];
   color: string;
   labelled?: boolean;
+  reserveLabelSpace?: boolean;
 }) {
   return (
     <ResponsiveContainer>
-      <BarChart barCategoryGap={2} barGap={2} data={data} margin={{ top: 10, right: 6, left: -20, bottom: 0 }}>
+      <BarChart barCategoryGap={2} barGap={2} data={data} margin={{ top: reserveLabelSpace ? 24 : 10, right: 6, left: -20, bottom: 0 }}>
         <CartesianGrid {...gridStyle} vertical={false} />
         <XAxis dataKey="name" tick={axisTick} interval={0} angle={-18} textAnchor="end" height={52} />
-        <YAxis tick={axisTick} allowDecimals={false} />
+        <YAxis
+          tick={axisTick}
+          allowDecimals={false}
+          // Recalculate from the visible grade counts after every filter change.
+          domain={reserveLabelSpace ? [0, (maximum: number) => Math.max(1, Math.ceil(maximum * 1.25))] : undefined}
+          tickCount={reserveLabelSpace ? 6 : undefined}
+        />
         <RTooltip contentStyle={tooltipStyle} cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }} />
         <Bar dataKey="value" fill={color} radius={[4, 4, 0, 0]}>
           {labelled && (
@@ -397,12 +409,12 @@ function shadeHex(hex: string, amount: number): string {
 function ShareDonut({
   data,
   colors,
-  showGenderShares = false,
+  showShares = false,
 }: {
   data: { name: string; value: number }[];
   colors: readonly string[];
-  /** Keep the gender shares visible even when a filtered slice is tiny. */
-  showGenderShares?: boolean;
+  /** Keep every category share visible in the legend, including tiny slices. */
+  showShares?: boolean;
 }) {
   const total = data.reduce((s, r) => s + r.value, 0);
   const pct = (v: number) => (total > 0 ? (v / total) * 100 : 0);
@@ -440,9 +452,9 @@ function ShareDonut({
           labelLine={false}
           label={(props: PieLabelRenderProps) => {
             const share = pct(props.value);
-            if (!showGenderShares) return share >= 6 ? `${share.toFixed(0)}%` : "";
+            if (!showShares) return share >= 6 ? `${share.toFixed(0)}%` : "";
             // Returning a string uses Recharts' default OUTSIDE position
-            // (outerRadius + 20), which clips the upper gender label. Draw
+            // (outerRadius + 20), which can clip the upper label. Draw
             // the text at the ring's midpoint instead. Small slices retain
             // their exact share in the legend without crowding the ring.
             if (share < 6) return <g />;
@@ -478,7 +490,7 @@ function ShareDonut({
             name,
           ]}
         />
-        <Legend formatter={showGenderShares
+        <Legend formatter={showShares
           ? (name: string) => {
               const row = data.find((r) => r.name === name);
               return (
@@ -509,7 +521,7 @@ function WaterfallTooltip({ active, payload }: any) {
     <div style={tooltipStyle as React.CSSProperties} className="text-xs">
       <p className="font-medium mb-1">{r.label}</p>
       {r.isTotal ? (
-        <p>Current headcount: {r.total}</p>
+        <p>{r.snapshot ? "Snapshot" : "Current"} headcount: {r.total}</p>
       ) : (
         <>
           <p>Opened at {r.opening}</p>
@@ -553,6 +565,12 @@ function EmptyPlot({
   );
 }
 
+const HISTORICAL_UNAVAILABLE = "Historical Data Unavailable";
+function ReportingChartCard({ message, children, table, ...props }: React.ComponentProps<typeof ChartCard> & { message?: string }) {
+  const state = message ? <p role="status" className="p-4 text-xs text-muted-foreground">{message}</p> : null;
+  return <ChartCard {...props} table={state ?? table}>{state ?? children}</ChartCard>;
+}
+
 export default function HrmsDashboardPage() {
   const palette = useChartPalette();
   const surveyRound = useSurveyRound();
@@ -563,6 +581,7 @@ export default function HrmsDashboardPage() {
   // see DashboardPdfButton and `.dashboard-print-prep` in index.css.
   const [pdfPreparing, setPdfPreparing] = useState(false);
   const [activeTab, setActiveTab] = useState("summary");
+  const [reportingYear, setReportingYear] = useState("overview");
   const [departmentId, setDepartmentId] = useState("all");
   const [employmentType, setEmploymentType] = useState("all");
   const [gradeId, setGradeId] = useState("all");
@@ -590,7 +609,7 @@ export default function HrmsDashboardPage() {
     queryFn: listGrades,
   });
 
-  const { data, isLoading, isFetching, isPlaceholderData, refetch } = useQuery<DashboardData>({
+  const { data: overviewData, isLoading, isFetching, isPlaceholderData, refetch } = useQuery<DashboardData>({
     queryKey: ["hrms-dashboard", departmentId, employmentType, gradeId, surveyRound.current?.id],
     queryFn: async () => {
       const qs = new URLSearchParams();
@@ -612,6 +631,33 @@ export default function HrmsDashboardPage() {
     refetchInterval: activeTab === "hiring" || activeTab === "demographics" || activeTab === "satisfaction" ? 60_000 : false,
     refetchOnWindowFocus: true,
   });
+
+  const workforceVisible = activeTab === "summary" || activeTab === "demographics";
+  const yearly = useQuery<WorkforceYearReport>({
+    queryKey: ["hrms-dashboard", "workforce-year", reportingYear, departmentId, employmentType, gradeId],
+    queryFn: async ({ signal }) => {
+      const qs = new URLSearchParams({ reportingYear });
+      if (departmentId !== "all") qs.set("departmentId", departmentId);
+      if (employmentType !== "all") qs.set("employmentType", employmentType);
+      if (gradeId !== "all") qs.set("gradeId", gradeId);
+      const response = await fetch(`/api/hrms/dashboard?${qs}`, { credentials: "include", signal });
+      if (!response.ok) throw new Error("Could not load reporting year");
+      const result = await response.json();
+      if (result.reporting?.year !== Number(reportingYear)) throw new Error("Reporting-year data unavailable");
+      return result;
+    },
+    enabled: reportingYear !== "overview" && (workforceVisible || pdfPreparing),
+    refetchOnWindowFocus: true,
+    refetchInterval: workforceVisible && reportingYear !== "overview" ? 60_000 : false,
+  });
+  // The base response remains the source for Hiring, Satisfaction and Training.
+  const data = useMemo(() => overviewData && reportingYear !== "overview" && yearly.data
+    ? { ...overviewData, ...yearly.data }
+    : overviewData, [overviewData, reportingYear, yearly.data]);
+  const reportingMessage = (key: string) => reportingYear === "overview" ? undefined
+    : yearly.isError ? "Reporting-year data could not be loaded. Try again."
+    : !yearly.data ? "Loading reporting-year data…"
+    : yearly.data.reporting.unavailable.includes(key) ? HISTORICAL_UNAVAILABLE : undefined;
 
   const satisfactionSections = useQuery({
     queryKey: ["hrms-survey-sections", surveyRound.current?.id, departmentId],
@@ -705,15 +751,16 @@ export default function HrmsDashboardPage() {
         opening: prev,
         closing: r.value,
         net,
-        hires: hires.get(r.year) ?? 0,
-        exits: exits.get(r.year) ?? 0,
+        hires: hires.get(r.year) ?? (reportingYear === "overview" ? 0 : HISTORICAL_UNAVAILABLE),
+        exits: exits.get(r.year) ?? (reportingYear === "overview" ? 0 : HISTORICAL_UNAVAILABLE),
         isTotal: false,
       });
       prev = r.value;
     }
     if (rows.length > 0) {
       rows.push({
-        label: "Current",
+        label: reportingYear === "overview" ? "Current" : `${reportingYear} total`,
+        snapshot: reportingYear !== "overview",
         base: 0,
         rise: 0,
         fall: 0,
@@ -722,7 +769,7 @@ export default function HrmsDashboardPage() {
       });
     }
     return rows;
-  }, [data]);
+  }, [data, reportingYear]);
 
   /** New hires per month, stacked by employment type. */
   const hiresByMonth = useMemo(
@@ -892,7 +939,10 @@ export default function HrmsDashboardPage() {
   }
 
   const h = data.headline;
-  const headcount = h.total;
+  const kpiValue = (value: React.ReactNode, key: string) => {
+    const message = reportingMessage(key) ?? (value === HISTORICAL_UNAVAILABLE ? HISTORICAL_UNAVAILABLE : undefined);
+    return message ? <span className="block font-sans text-[10.5px] font-medium leading-tight">{message.includes("could not be loaded") ? "Unable to load" : message.startsWith("Loading") ? "Loading…" : message}</span> : value;
+  };
   const sat = data.satisfaction.latest;
   const selectedEducationData = (data.demographics.byEducationLevel ?? [])
     .find((level) => level.name === selectedEducationLevel);
@@ -914,7 +964,7 @@ export default function HrmsDashboardPage() {
             Live data
           </Badge>
         }
-        status={isFetching ? "Updating…" : undefined}
+        status={isFetching || (workforceVisible && yearly.isFetching) ? "Updating…" : undefined}
         right={
           <>
             <span className="text-[11px] font-semibold text-primary bg-primary/10 border border-primary/20 rounded-md px-3 py-1.5 whitespace-nowrap">
@@ -1004,6 +1054,33 @@ export default function HrmsDashboardPage() {
             Training
           </ReportTab>
         </ReportTabsList>
+        {(workforceVisible || pdfPreparing) && (
+          <div className="mt-4 space-y-2" data-workforce-reporting>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label htmlFor="workforce-reporting-year" className="text-xs font-medium">Reporting Year</label>
+              <Select value={reportingYear} onValueChange={(value) => {
+                setReportingYear(value); setSelectedEducationLevel(null); setSelectedGradeDepartment(null);
+              }}>
+                <SelectTrigger id="workforce-reporting-year" className="h-9 w-40 border-primary/20"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="overview">Overview</SelectItem>
+                  {[2024, 2025, 2026, 2027].map(year => <SelectItem key={year} value={String(year)}>{year}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {yearly.isError && reportingYear !== "overview" && <button className="text-xs text-primary underline" onClick={() => void yearly.refetch()}>Try again</button>}
+            </div>
+            {reportingYear !== "overview" && yearly.data && <>
+              <p role="status" className="text-[11px] leading-relaxed text-muted-foreground">
+                {yearly.data.reporting.cutoff ? `Workforce snapshot: ${yearly.data.reporting.cutoff} · Annual events from ${reportingYear}-01-01.` : "Historical Data Unavailable — this reporting year is in the future. Only actual records through today can be reported."}
+              </p>
+              <details className="text-[11px] text-muted-foreground">
+                <summary className="w-fit cursor-pointer hover:text-primary">Reporting basis and historical availability</summary>
+                <p className="mt-1 leading-relaxed">{yearly.data.reporting.notes}</p>
+              </details>
+            </>}
+          </div>
+        )}
+
 
         {/* ── Summary ─────────────────────────────────────────────────── */}
         <TabsContent value="summary"
@@ -1013,23 +1090,23 @@ export default function HrmsDashboardPage() {
           <KpiRow cols={7}>
             <KpiTile
               label="Total Headcount"
-              value={h.total}
+              value={kpiValue(h.total, "headline")}
               sub="Active FTE + ICS"
               accent="teal"
             />
-            <KpiTile label="Active FTE" value={h.fte} sub="Full-time employees" accent="teal" />
-            <KpiTile label="Active ICS" value={h.ics} sub="Contract staff" accent="blue" />
+            <KpiTile label="Active FTE" value={kpiValue(h.fte, "headline")} sub="Full-time employees" accent="teal" />
+            <KpiTile label="Active ICS" value={kpiValue(h.ics, "headline")} sub="Contract staff" accent="blue" />
             {/* The one tile that counts interns. Everything else on this page,
                 this row's Total Headcount included, leaves them out. */}
             <KpiTile
               label="Active Interns"
-              value={h.intern}
+              value={kpiValue(h.intern, "headline")}
               sub="Not in any other figure"
               accent="amber"
             />
             <KpiTile
               label="Average Age"
-              value={h.avg_age ?? "—"}
+              value={kpiValue(h.avg_age ?? (reportingYear === "overview" ? "—" : HISTORICAL_UNAVAILABLE), "age")}
               sub={h.avg_age ? "Years" : "Needs dates of birth"}
               accent="purple"
             />
@@ -1040,22 +1117,22 @@ export default function HrmsDashboardPage() {
                 would report how long the survivors have stayed. */}
             <KpiTile
               label="Average Employee Tenure"
-              value={
+              value={kpiValue(
                 h.avg_tenure_years != null
                   ? `${Number(h.avg_tenure_years).toFixed(1)} yrs`
-                  : "—"
+                  : reportingYear === "overview" ? "—" : HISTORICAL_UNAVAILABLE, "tenure")
               }
               sub={
                 h.avg_tenure_years != null
-                  ? "Join date to exit, or to today"
+                  ? reportingYear === "overview" ? "Join date to exit, or to today" : "Snapshot workforce service at reporting date"
                   : "Needs join dates"
               }
               accent="green"
             />
             <KpiTile
               label="Attrition Rate"
-              value={h.attrition_rate != null ? `${h.attrition_rate}%` : "—"}
-              sub={`${h.attrition_exited ?? h.exited} resignations on record`}
+              value={kpiValue(h.attrition_rate != null ? `${h.attrition_rate}%` : reportingYear === "overview" ? "—" : HISTORICAL_UNAVAILABLE, "attrition")}
+              sub={reportingYear === "overview" ? `${h.attrition_exited ?? h.exited} resignations on record` : !yearly.data || h.attrition_exited == null ? "Annual resignations unavailable" : `${h.attrition_exited} resignations in ${reportingYear}`}
               accent="orange"
             />
           </KpiRow>
@@ -1071,9 +1148,10 @@ export default function HrmsDashboardPage() {
           </p>
 
           <Row className="mt-3">
-            <ChartCard
+            <ReportingChartCard
               className={COL_4}
               title="Department Headcount"
+              message={reportingMessage("byDepartment")}
               height={CH}
               table={
                 <DataTable
@@ -1100,16 +1178,18 @@ export default function HrmsDashboardPage() {
                 <ShareDonut
                   data={data.demographics.byDepartment}
                   colors={palette}
+                  showShares
                 />
               )}
-            </ChartCard>
+            </ReportingChartCard>
 
             {/* Waterfall rather than a line: the question is not "what shape
                 was the curve" but "what did each year add or take away", and
                 a floating step answers that directly. */}
-            <ChartCard
+            <ReportingChartCard
               className={COL_4}
               title="Headcount Growth by Year"
+              message={reportingMessage("headcountByYear")}
               height={CH}
               table={
                 <DataTable
@@ -1181,14 +1261,15 @@ export default function HrmsDashboardPage() {
                   </BarChart>
                 </ResponsiveContainer>
               )}
-            </ChartCard>
+            </ReportingChartCard>
 
             {/* Level, not discipline. Grouping the free-text field gave one
                 bar per job title; the level is a ladder, so it is drawn in
                 ladder order rather than sorted by count. */}
-            <ChartCard
+            <ReportingChartCard
               className={COL_4}
               title="Employee Education Level"
+              message={reportingMessage("byEducationLevel")}
               height={CH}
               table={
                 <DataTable
@@ -1256,7 +1337,7 @@ export default function HrmsDashboardPage() {
                 </BarChart>
               </ResponsiveContainer>
               )}
-            </ChartCard>
+            </ReportingChartCard>
           </Row>
 
           <Row className="mt-3">
@@ -1265,9 +1346,10 @@ export default function HrmsDashboardPage() {
                 window is plotted, including the empty ones — dropping them
                 would close the gaps and make a quiet quarter read as steady
                 hiring. */}
-            <ChartCard
+            <ReportingChartCard
               className={COL_6}
               title="New Hires by Month"
+              message={reportingMessage("hiresByMonth")}
               height={CH_LG}
               table={
                 <DataTable
@@ -1304,7 +1386,7 @@ export default function HrmsDashboardPage() {
                   <Bar dataKey="ICS" stackId="hire" fill={palette[1]} />
                 </BarChart>
               </ResponsiveContainer>
-            </ChartCard>
+            </ReportingChartCard>
 
             {/* Headcount, not intake: how big each team was at the close of
                 each period. The chart on the left is the flow that moves this
@@ -1321,9 +1403,10 @@ export default function HrmsDashboardPage() {
                 The palette holds six hues and is never cycled, so teams past
                 the sixth are named in the table rather than being given a
                 colour that already means another department. */}
-            <ChartCard
+            <ReportingChartCard
               className={COL_6}
               title="Employee Count per Department"
+              message={reportingMessage(headcountGrain === "year" ? "headcountByDeptYear" : "headcountByDeptMonth")}
               height={CH_LG}
               subtitle={
                 headcountByDept.depts.length > 6
@@ -1403,7 +1486,7 @@ export default function HrmsDashboardPage() {
                   </LineChart>
                 </ResponsiveContainer>
               )}
-            </ChartCard>
+            </ReportingChartCard>
           </Row>
         </TabsContent>
 
@@ -1413,9 +1496,10 @@ export default function HrmsDashboardPage() {
           <SectionHeader>Workforce Demographics</SectionHeader>
 
           <Row>
-            <ChartCard
+            <ReportingChartCard
               className={COL_4}
               title="Gender Distribution"
+              message={reportingMessage("byGender")}
               height={CH}
               table={
                 <DataTable
@@ -1440,14 +1524,15 @@ export default function HrmsDashboardPage() {
                 <ShareDonut
                   data={data.demographics.byGender}
                   colors={palette}
-                  showGenderShares
+                  showShares
                 />
               )}
-            </ChartCard>
+            </ReportingChartCard>
 
-            <ChartCard
+            <ReportingChartCard
               className={COL_4}
               title="Age Distribution by Type"
+              message={reportingMessage("byAgeBand")}
               height={CH}
               table={
                 <DataTable
@@ -1478,11 +1563,12 @@ export default function HrmsDashboardPage() {
                   </BarChart>
                 </ResponsiveContainer>
               )}
-            </ChartCard>
+            </ReportingChartCard>
 
-            <ChartCard
+            <ReportingChartCard
               className={COL_4}
               title="Position Grade Distribution"
+              message={reportingMessage("byGrade")}
               height={CH}
               table={
                 <DataTable
@@ -1491,14 +1577,15 @@ export default function HrmsDashboardPage() {
                 />
               }
             >
-              <CategoryBar data={data.demographics.byGrade} color={palette[6]} />
-            </ChartCard>
+              <CategoryBar data={data.demographics.byGrade} color={palette[6]} reserveLabelSpace />
+            </ReportingChartCard>
           </Row>
 
           <Row className="mt-3">
-            <ChartCard
+            <ReportingChartCard
               className={`${COL_6} self-start`}
               title="Employee Locality by State"
+              message={reportingMessage("byLocation")}
               height={CH_LG}
               table={
                 <DataTable
@@ -1508,11 +1595,12 @@ export default function HrmsDashboardPage() {
               }
             >
               <CategoryBar data={data.demographics.byLocation} color={palette[1]} />
-            </ChartCard>
+            </ReportingChartCard>
 
-            <ChartCard
+            <ReportingChartCard
               className={COL_6}
               title="Grade Level by Department"
+              message={reportingMessage("gradeByDepartment")}
               height={CH_LG}
               table={renderGradeBreakdown()}
             >
@@ -1562,7 +1650,21 @@ export default function HrmsDashboardPage() {
                   ))}
                 </BarChart>
               </ResponsiveContainer>
-            </ChartCard>
+            </ReportingChartCard>
+          </Row>
+          <Row className="mt-3">
+            {[
+              { title: "Education Level", key: "byEducationLevel", rows: data.demographics.byEducationLevel ?? [] },
+              { title: "Employment Type", key: "byEmploymentType", rows: data.demographics.byEmploymentType ?? [{ name: "FTE", value: data.headline.fte ?? 0 }, { name: "ICS", value: data.headline.ics ?? 0 }] },
+              { title: "Department Distribution", key: "byDepartment", rows: data.demographics.byDepartment },
+              { title: "Work Location Distribution", key: "byWorkBase", rows: data.demographics.byWorkBase ?? overviewData?.hiring.byWorkBase ?? [] },
+            ].map(({ title, key, rows }, index) => (
+              <ReportingChartCard key={key} title={title} className={COL_6} height={CH_LG}
+                message={reportingMessage(key)}
+                table={<DataTable cols={[title, "Count"]} rows={rows.map(r => [r.name, r.value])} />}>
+                <CategoryBar data={rows} color={palette[index % palette.length]} />
+              </ReportingChartCard>
+            ))}
           </Row>
         </TabsContent>
 
@@ -1665,12 +1767,11 @@ export default function HrmsDashboardPage() {
             </ChartCard>
           </Row>
 
-          <Row>
+          <Row className="[&_.report-surface_h3]:leading-4">
             <ChartCard
-              className={`${COL_12} min-w-0`}
+              className={`${COL_6} min-w-0`}
               title="Employees by Current Work Location"
-              subtitle="Active FTE/ICS employees plus Open requisition heads. Open positions follow the department filter only."
-              height={CH_LG}
+              height={CH}
               table={
                 <DataTable
                   cols={["Work Location", "Current Employees", "Open Positions"]}
@@ -1718,19 +1819,11 @@ export default function HrmsDashboardPage() {
                 </div>
               )}
             </ChartCard>
-          </Row>
-
-          {/* Successful hires per year — the pipeline's own outcome over time,
-              where the two charts above are a snapshot of where requisitions
-              stand today. Full width and on its own row: a trend line reads by
-              its shape, and half a row of years compresses the x-axis to the
-              point where the shape is the chart's least legible feature. */}
-          <Row>
+            {/* Keep the hiring outcome alongside the current work-location snapshot. */}
             <ChartCard
-              className={COL_12}
+              className={`${COL_6} min-w-0`}
               title="Successful Hires per Year"
-              subtitle="Completed recruitment requests, counted in hires."
-              height={CH_LG}
+              height={CH}
               table={
                 <DataTable
                   cols={["Year", "Hires", "Requisitions Completed"]}
@@ -1841,6 +1934,11 @@ export default function HrmsDashboardPage() {
               )}
             </ChartCard>
           </Row>
+          <p className="text-[10.5px] leading-snug text-muted-foreground">
+            Work location: Active FTE/ICS employees plus Open requisition heads.
+            Open positions follow the department filter only. Successful hires:
+            Completed recruitment requests, counted in hires.
+          </p>
 
           {/* The chart counts only what can be placed on a year: a completed
               requisition with neither a close nor a requested date has no year
@@ -1969,7 +2067,7 @@ export default function HrmsDashboardPage() {
           <DialogHeader>
             <DialogTitle>{selectedEducationLevel} — Employees</DialogTitle>
             <DialogDescription>
-              Active employees matching the dashboard filters. Interns are excluded.
+              Employees matching the dashboard filters and reporting date. Interns are excluded.
             </DialogDescription>
           </DialogHeader>
           {isFetching ? (

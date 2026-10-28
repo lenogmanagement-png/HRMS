@@ -238,7 +238,17 @@ ws.addEventListener("message", async (e) => {
           plannedSessions: [],
           recentSessions: [],
         },
-        satisfaction: { latest: summaryFor(u), byDepartment: [], trend: [] },
+        satisfaction: {
+          latest: summaryFor(u),
+          byDepartment: [
+            { department: "Synthetic Operations", responses: 10, nps: 50, esi: 3.93, esiPercentage: 78.6, reportable: true },
+            { department: "Synthetic Withheld", responses: null, nps: null, esi: null, reportable: false },
+          ],
+          trend: [
+            { period: "Previous", nps: 30, esi: "3.5", source: "recorded" },
+            { period: "Round One", nps: 50, esi: "3.93", source: "computed" },
+          ],
+        },
       };
     else if (u.pathname === "/api/hrms/survey/import/preview") {
       const input = JSON.parse(p.request.postData);
@@ -456,6 +466,12 @@ try {
   });
   await ev(`document.querySelector('a[href="/hrms/dashboard"]').click()`);
   await wait(`document.querySelector('[role=tab]')`);
+  await wait(`document.querySelector('.report-surface.p-4 h3')`);
+  const mainSummaryStyle = await ev(`(()=>{
+    const card=getComputedStyle(document.querySelector('.report-surface.p-4'));
+    const title=getComputedStyle(document.querySelector('.report-surface.p-4 h3'));
+    return {radius:card.borderRadius,padding:card.padding,headingFont:title.fontFamily,headingSize:title.fontSize,headingSpacing:title.letterSpacing};
+  })()`);
   await ev(
     `[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.includes('Satisfaction')).dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}))`,
   );
@@ -463,6 +479,46 @@ try {
   await summaryChecks();
   await metric("esi-percentage", "78.6%");
   await shot("dashboard-light-desktop");
+  for (const width of [1920, 1536, 1280, 1024, 768, 390, 320]) {
+    await cmd("Emulation.setDeviceMetricsOverride", {width,height:1000,deviceScaleFactor:1,mobile:width<640});
+    for (const theme of ["light", "dark"]) {
+      await ev(`document.documentElement.classList.remove('light','dark');document.documentElement.classList.add('${theme}')`);
+      await new Promise(r=>setTimeout(r,150));
+      const layout = await ev(`(()=>{
+        const cards=[...document.querySelectorAll('[data-summary]')];
+        const card=getComputedStyle(cards[0]);
+        const title=getComputedStyle(document.querySelector('#overall-enps-heading'));
+        const chartCards=[...document.querySelectorAll('[data-section]')];
+        return {
+          radius:card.borderRadius,padding:card.padding,headingFont:title.fontFamily,headingSize:title.fontSize,headingSpacing:title.letterSpacing,
+          noGradient:cards.every(c=>getComputedStyle(c).backgroundImage==='none'),
+          noOverflow:document.documentElement.scrollWidth<=innerWidth,
+          chartFits:chartCards.every(c=>c.scrollWidth<=c.clientWidth+1),
+          compact:innerWidth<1280 || cards.every(c=>c.getBoundingClientRect().height<380),
+          equal:innerWidth<768 || Math.abs(cards[0].getBoundingClientRect().height-cards[1].getBoundingClientRect().height)<1,
+          trendLines:document.querySelectorAll('.recharts-line-curve').length,
+          reportable:document.body.innerText.includes('Synthetic Operations') && document.body.innerText.includes('78.6%'),
+          withheld:document.body.innerText.includes('Withheld / unavailable'),
+        };
+      })()`);
+      for(const key of Object.keys(mainSummaryStyle)) assert.equal(layout[key],mainSummaryStyle[key],`${width} ${theme} ${key}`);
+      for(const key of ['noGradient','noOverflow','chartFits','compact','equal','reportable','withheld']) assert.ok(layout[key],`${width} ${theme} ${key}`);
+      assert.equal(layout.trendLines,2);
+      if(width===1536) {
+        await ev(`document.querySelector('.recharts-line-curve').closest('.recharts-wrapper').scrollIntoView({block:'center'})`);
+        const point = await ev(`(()=>{const r=document.querySelector('.recharts-line-dots circle').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+        await cmd('Input.dispatchMouseEvent',{type:'mouseMoved',...point});
+        await wait(`getComputedStyle(document.querySelector('.recharts-tooltip-wrapper')).visibility==='visible'`);
+        const tooltip = await ev(`document.querySelector('.recharts-tooltip-wrapper').textContent`);
+        assert.ok(tooltip.includes('eNPS') && tooltip.includes('ESI %') && tooltip.includes('70'));
+      }
+
+      if([1536,1280,390].includes(width)) await shot(`standardised-${theme}-${width}`);
+    }
+  }
+  await cmd("Emulation.setDeviceMetricsOverride", {width:1536,height:1100,deviceScaleFactor:1,mobile:false});
+  await ev(`document.documentElement.classList.remove('dark');document.documentElement.classList.add('light')`);
+
   await select("#dashboard-survey-round", "Round Two");
   await metric("promoter-percentage", "12.5%");
   await metric("traditional-enps", "-50");
@@ -507,7 +563,7 @@ try {
   await summaryChecks();
   assert.deepEqual(errors, []);
   console.log(
-    `PASS: two shared executive panels; dynamic counts/percentages, separate signed eNPS, original ESI/legacy fallback, response rate and unknown workforce, round changes on both pages, 9 section charts, anonymous department withholding, Excel drop/preview/confirm wiring, view-only permissions, equal desktop widths, mobile stacking, light/dark. ${requests.length} intercepted requests, zero database access.`,
+    `PASS: two shared executive panels; dynamic counts/percentages, separate signed eNPS, original ESI/legacy fallback, response rate and unknown workforce, round changes on both pages, 9 section charts, anonymous department withholding, Excel drop/preview/confirm wiring, view-only permissions, Main Summary computed style parity, equal desktop widths, seven viewport widths (320–1920), mobile stacking, light/dark, populated trend and departmental charts. ${requests.length} intercepted requests, zero database access.`,
   );
 } finally {
   await cmd("Page.close");

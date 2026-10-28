@@ -1,7 +1,14 @@
-import { TrainingEmploymentLegend } from "@/components/training-employment-legend";
-import { AlertCircle, UserCheck, Users, UserX } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import type { AnnualTrainingReport } from "@/lib/hrms-api";
-import { SectionHeader } from "@/components/report-ui";
+import {
+  CARD_SURFACE,
+  CardTitle,
+  KpiRow,
+  KpiTile,
+  ReportCard,
+  SectionHeader,
+} from "@/components/report-ui";
+import { useAccents } from "@/lib/chart-palette";
 
 const number = (value: number) =>
   value.toLocaleString("en-MY", { maximumFractionDigits: 2 });
@@ -12,6 +19,7 @@ export function DepartmentTrainingSummary({
 }: {
   data: AnnualTrainingReport;
 }) {
+  const accents = useAccents();
   const rows = data.departments;
   const zero = rows.filter(
     (d) => d.eligibleEmployees > 0 && d.completionPercentage === 0,
@@ -40,20 +48,14 @@ export function DepartmentTrainingSummary({
     {
       label: "Total Eligible Employees",
       value: data.summary.eligibleEmployees,
-      icon: Users,
-      green: false,
     },
     {
       label: "Employees Trained",
       value: data.summary.employeesTrained,
-      icon: UserCheck,
-      green: true,
     },
     {
       label: "Employees Not Trained",
       value: data.summary.employeesNotTrained,
-      icon: UserX,
-      green: false,
     },
   ];
   const state = (d: (typeof rows)[number]) =>
@@ -64,8 +66,6 @@ export function DepartmentTrainingSummary({
         : d.completionPercentage === null
           ? "N/A"
           : `${number(d.completionPercentage)}%`;
-  const headerClass =
-    "bg-[#193b53] px-4 py-3 font-display text-[12px] font-bold uppercase tracking-[0.12em] text-white";
   return (
     <section
       aria-label="Department Training Summary"
@@ -81,44 +81,32 @@ export function DepartmentTrainingSummary({
         Active workforce KPIs · resigned employees are excluded from eligible
         headcount, requirements and completion.
       </p>
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        {cards.map(({ label, value, icon: Icon, green }) => (
-          <div
+      <KpiRow cols={3}>
+        {cards.map(({ label, value }) => (
+          <KpiTile
             key={label}
-            className={`flex items-center gap-4 rounded-xl p-4 sm:p-5 ${green ? "bg-green-50 text-green-900 dark:bg-green-950/40 dark:text-green-100" : "bg-slate-100 text-[#102f49] dark:bg-slate-800 dark:text-slate-100"}`}
-          >
-            <div
-              className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-full text-white ${green ? "bg-[#397b35]" : "bg-[#102f49]"}`}
-            >
-              <Icon className="h-7 w-7" aria-hidden="true" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-[10px] font-semibold uppercase tracking-wider leading-tight">
-                {label}
-              </p>
-              <p
-                className="font-display text-[30px] font-extrabold leading-none tabular-nums mt-1"
-                data-training-kpi={label}
-              >
-                {number(value)}
-              </p>
-            </div>
-          </div>
+            label={label}
+            value={<span data-training-kpi={label}>{number(value)}</span>}
+            accent="green"
+          />
         ))}
-      </div>
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 items-start">
-        <div className="rounded-lg border bg-card overflow-hidden min-w-0">
-          <h3 className={headerClass}>Training Completion by Department</h3>
-          <p className="px-4 pt-3 text-xs text-muted-foreground">
+      </KpiRow>
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 items-stretch">
+        <ReportCard
+          title="Training Completion by Department"
+          className="min-w-0 flex flex-col"
+          bodyClassName="flex flex-1 flex-col"
+        >
+          <p className="mb-2 min-h-8 text-[10.5px] leading-snug text-muted-foreground">
             Active training-hours KPI completion · employee targets credited
             individually
           </p>
-          <div className="p-4 space-y-3">
+          <div className="space-y-2">
             {rows.map((d) => (
               <div
                 key={d.departmentId ?? "unassigned"}
                 data-completion-department={d.name}
-                className="space-y-1.5 sm:space-y-0 sm:grid sm:grid-cols-[8rem_1fr_6rem] sm:gap-3 sm:items-center sm:min-h-14"
+                className="space-y-1.5 sm:space-y-0 sm:grid sm:grid-cols-[8rem_1fr_6rem] sm:gap-3 sm:items-center sm:min-h-12"
               >
                 <div className="flex justify-between gap-3 text-xs sm:contents">
                   <span className="font-medium break-words min-w-0">
@@ -141,7 +129,7 @@ export function DepartmentTrainingSummary({
                   }
                   aria-valuenow={d.completionPercentage ?? undefined}
                   aria-valuetext={state(d)}
-                  className="h-4 overflow-hidden rounded bg-slate-100 dark:bg-slate-800 sm:order-2"
+                  className="h-3 overflow-hidden rounded bg-muted sm:order-2"
                   style={
                     d.requiredHours === null
                       ? {
@@ -152,8 +140,9 @@ export function DepartmentTrainingSummary({
                   }
                 >
                   <div
-                    className="h-full bg-green-700 dark:bg-green-400 rounded"
+                    className="h-full rounded"
                     style={{
+                      backgroundColor: accents.green,
                       width: `${Math.min(100, Math.max(0, d.completionPercentage ?? 0))}%`,
                     }}
                   />
@@ -166,25 +155,48 @@ export function DepartmentTrainingSummary({
               </p>
             )}
           </div>
-          <p className="px-4 pb-3 text-xs text-muted-foreground">
+          <p className="mt-3 text-[10.5px] leading-snug text-muted-foreground">
             Scale: 0–100% of employee training-hour requirements
           </p>
-        </div>
-        <div className="rounded-lg border bg-card overflow-hidden min-w-0">
-          <h3 className={headerClass}>Training Hours — Actual vs Required</h3>
-          <div className="flex flex-wrap justify-end gap-4 px-4 pt-3 text-xs">
-            <TrainingEmploymentLegend />
+        </ReportCard>
+        <ReportCard
+          title="Training Hours — Actual vs Required"
+          className="min-w-0 flex flex-col"
+          bodyClassName="flex flex-1 flex-col"
+        >
+          <div className="mb-2 flex min-h-8 flex-wrap content-start items-start gap-x-4 gap-y-1.5 text-[10.5px] text-muted-foreground">
+            <div
+              aria-label="Training employment status legend"
+              className="flex flex-wrap gap-x-4 gap-y-1.5"
+            >
+              {[
+                { label: "Active employees", color: accents.green },
+                { label: "Resigned employees", color: accents.orange },
+              ].map(({ label, color }) => (
+                <span key={label} className="flex items-center gap-1.5">
+                  <i
+                    aria-hidden="true"
+                    className="h-2.5 w-2.5 rounded-sm"
+                    style={{ backgroundColor: color }}
+                  />
+                  {label}
+                </span>
+              ))}
+            </div>
             <span className="flex items-center gap-1.5">
-              <i aria-hidden="true" className="h-2.5 w-2.5 bg-slate-400" />
+              <i
+                aria-hidden="true"
+                className="h-2.5 w-2.5 rounded-sm bg-muted-foreground/50"
+              />
               Active Required Hours
             </span>
           </div>
-          <div className="p-4 space-y-3">
+          <div className="space-y-2">
             {rows.map((d) => (
               <div
                 key={d.departmentId ?? "unassigned"}
                 data-hours-department={d.name}
-                className="space-y-1 sm:space-y-0 sm:grid sm:grid-cols-[8rem_1fr] sm:gap-x-3 sm:items-center sm:min-h-14"
+                className="space-y-1 sm:space-y-0 sm:grid sm:grid-cols-[8rem_1fr] sm:gap-x-3 sm:items-center sm:min-h-12"
               >
                 <p className="text-xs font-medium break-words sm:row-span-3">
                   {d.name}
@@ -193,19 +205,19 @@ export function DepartmentTrainingSummary({
                   {
                     label: "Active",
                     value: d.activeTrainingHours,
-                    color: "bg-green-700 dark:bg-green-400",
+                    color: accents.green,
                     employees: d.activeTrainingEmployees,
                   },
                   {
                     label: "Resigned",
                     value: d.resignedTrainingHours,
-                    color: "bg-orange-700 dark:bg-orange-400",
+                    color: accents.orange,
                     employees: d.resignedTrainingEmployees,
                   },
                   {
                     label: "Required",
                     value: d.requiredHours,
-                    color: "bg-slate-400",
+                    color: "hsl(var(--muted-foreground) / 0.5)",
                     employees: d.eligibleEmployees,
                   },
                 ].map(({ label, value, color, employees }) => (
@@ -215,10 +227,13 @@ export function DepartmentTrainingSummary({
                     aria-label={`${d.name}: ${label} ${value === null ? "target not set" : `${number(value)} hours`}`}
                     title={`${d.name} · ${label} · ${employees} ${label === "Required" ? "active eligible" : "trained"} employees · ${value ?? "Target not set"} hours`}
                   >
-                    <div className="h-3.5 border-l border-border">
+                    <div className="h-3 border-l border-border">
                       <div
-                        className={`h-full ${color}`}
-                        style={{ width: `${((value ?? 0) / maxHours) * 100}%` }}
+                        className="h-full rounded-r-sm"
+                        style={{
+                          backgroundColor: color,
+                          width: `${((value ?? 0) / maxHours) * 100}%`,
+                        }}
                       />
                     </div>
                     <span className="tabular-nums">
@@ -234,10 +249,10 @@ export function DepartmentTrainingSummary({
               </p>
             )}
           </div>
-          <p className="px-4 pb-3 text-xs text-muted-foreground">
+          <p className="mt-3 text-[10.5px] leading-snug text-muted-foreground">
             Shared scale: 0–{number(maxHours)} hours
           </p>
-        </div>
+        </ReportCard>
       </div>
       <p className="text-xs text-muted-foreground">
         Historical hour bars distinguish Active (green) and Resigned (orange)
@@ -251,16 +266,14 @@ export function DepartmentTrainingSummary({
       </p>
       <aside
         aria-label="Priority Insights"
-        className="flex gap-3 rounded-xl bg-green-50 dark:bg-green-950/40 border border-green-200 dark:border-green-900 p-4 text-xs"
+        className={`${CARD_SURFACE} flex gap-3 p-4 text-xs`}
       >
         <AlertCircle
           aria-hidden="true"
-          className="h-6 w-6 shrink-0 text-[#397b35] dark:text-green-400"
+          className="h-5 w-5 shrink-0 text-primary"
         />
         <div className="space-y-1 min-w-0">
-          <h3 className="font-display text-[12px] font-bold uppercase tracking-[0.12em] text-[#397b35] dark:text-green-400">
-            Priority Insights
-          </h3>
+          <CardTitle>Priority Insights</CardTitle>
           {!data.summary.eligibleEmployees ? (
             <p>
               No eligible employees match the selected reporting year and

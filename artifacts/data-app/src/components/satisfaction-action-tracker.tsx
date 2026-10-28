@@ -1,3 +1,5 @@
+import { CARD_SURFACE } from "./report-ui";
+import { SATISFACTION_HEADING, SATISFACTION_BADGE } from "./satisfaction-ui";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, Pencil, Trash2 } from "lucide-react";
@@ -120,12 +122,12 @@ export function SatisfactionActionTracker({
   return (
     <section
       aria-labelledby="improvement-action-heading"
-      className="min-w-0 rounded-xl border bg-card p-4 shadow-sm"
+      className={`${CARD_SURFACE} min-w-0 p-4`}
       data-satisfaction-actions
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <h2 id="improvement-action-heading" className="relative text-sm font-semibold">
-          <span className="mr-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-emerald-700 text-xs text-white">
+        <h2 id="improvement-action-heading" className={SATISFACTION_HEADING}>
+          <span className={SATISFACTION_BADGE}>
             8
           </span>
           <span className="sr-only"> — </span>Improvement Action Tracker

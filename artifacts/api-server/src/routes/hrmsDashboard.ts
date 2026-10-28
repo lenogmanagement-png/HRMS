@@ -3,7 +3,8 @@ import { surveyParticipation } from "@workspace/db/survey-sections";
 import { surveyEsiSql, surveyParticipationSql } from "../lib/surveyScores";
 import { Router, type IRouter } from "express";
 import { sql } from "drizzle-orm";
-import { db, MIN_REPORTABLE_RESPONSES } from "@workspace/db";
+import { workforceYearReport } from "../lib/workforceReporting";
+import { db, MIN_REPORTABLE_RESPONSES, employeesTable, employeeEmploymentHistoryTable, hrmsDepartmentsTable, hrmsGradesTable } from "@workspace/db";
 import { requireModule } from "../middlewares/auth";
 import { recruitmentReferenceOrder } from "../lib/recruitment-order";
 import { gradeByDepartmentQuery } from "../lib/grade-by-department";
@@ -69,6 +70,37 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
     employmentTypeRaw === "FTE" || employmentTypeRaw === "ICS"
       ? employmentTypeRaw
       : null;
+
+  // This optional read-only response is consumed only by Main Summary and
+  // Demographics. Overview and the other dashboard tabs keep their existing API.
+  if (req.query["reportingYear"] !== undefined) {
+    const year = Number(req.query["reportingYear"]);
+    if (!Number.isInteger(year) || ![2024, 2025, 2026, 2027].includes(year)) {
+      res.status(400).json({ error: "Invalid reporting year" });
+      return;
+    }
+    const [employees, periods, departments, grades] = await Promise.all([
+      db.select({
+        id: employeesTable.id, fullName: employeesTable.fullName,
+        joinDate: employeesTable.joinDate, exitDate: employeesTable.exitDate,
+        exitType: employeesTable.exitType, employmentType: employeesTable.employmentType,
+        departmentId: employeesTable.departmentId, gradeId: employeesTable.gradeId,
+        dateOfBirth: employeesTable.dateOfBirth, gender: employeesTable.gender,
+        education: employeesTable.education, educationLevel: employeesTable.educationLevel,
+        location: employeesTable.location, workBased: employeesTable.workBased,
+        updatedAt: employeesTable.updatedAt,
+      }).from(employeesTable),
+      db.select().from(employeeEmploymentHistoryTable),
+      db.select().from(hrmsDepartmentsTable),
+      db.select().from(hrmsGradesTable),
+    ]);
+    res.json(workforceYearReport({ employees, periods, departments, grades }, year, {
+      departmentId: departmentId ?? undefined,
+      employmentType: employmentType ?? undefined,
+      gradeId: gradeId ?? undefined,
+    }));
+    return;
+  }
 
   const hasFilter =
     departmentId != null || gradeId != null || employmentType != null;

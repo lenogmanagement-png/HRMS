@@ -1,3 +1,6 @@
+import { CARD_SURFACE } from "./report-ui";
+import { SATISFACTION_HEADING, SATISFACTION_BADGE } from "./satisfaction-ui";
+import { axisTick, gridStyle, tooltipStyle, useAccents } from "@/lib/chart-palette";
 import { SatisfactionActionTracker } from "./satisfaction-action-tracker";
 import {
   SatisfactionSummary,
@@ -43,9 +46,9 @@ function Panel({
   className?: string;
 }) {
   return (
-    <section className={`rounded-xl border bg-card p-4 shadow-sm ${className}`}>
-      <h2 className="mb-4 flex items-center gap-2 text-sm font-semibold">
-        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-700 text-xs text-white">
+    <section className={`${CARD_SURFACE} min-w-0 p-4 ${className}`}>
+      <h2 className={`${SATISFACTION_HEADING} mb-2.5 min-h-[34px]`}>
+        <span className={SATISFACTION_BADGE}>
           {number}
         </span>
         {title}
@@ -80,21 +83,22 @@ export function SatisfactionDashboard({
   error: boolean;
   retry: () => void;
 }) {
+  const accents = useAccents();
   const distribution = [
     {
       name: "Promoters (9–10)",
       value: summary?.promoters ?? null,
-      color: "#159565",
+      color: accents.green,
     },
     {
       name: "Passives (7–8)",
       value: summary?.passives ?? null,
-      color: "#f5a623",
+      color: accents.amber,
     },
     {
       name: "Detractors (0–6)",
       value: summary?.detractors ?? null,
-      color: "#e64942",
+      color: accents.red,
     },
   ];
   const total = distribution.every((d) => d.value !== null)
@@ -102,7 +106,7 @@ export function SatisfactionDashboard({
     : 0;
   const findings = surveyFindings(scores ?? []);
   return (
-    <div className="space-y-4 rounded-xl bg-muted/20 p-3 pb-1">
+    <div className="space-y-3">
       <SatisfactionSummary summary={summary} />
       <SatisfactionSections
         scores={scores}
@@ -110,13 +114,13 @@ export function SatisfactionDashboard({
         error={error}
         retry={retry}
       />
-      <div className="grid gap-4 xl:grid-cols-12">
+      <div className="grid gap-3 xl:grid-cols-12">
         <Panel
           number={4}
           title="eNPS & ESI Trend Over Time"
           className="xl:col-span-6"
         >
-          <div className="h-64">
+          <div className="h-[272px] min-w-0">
             {trend.some((t) => t.nps !== null || t.esi !== null) ? (
               <ResponsiveContainer>
                 <LineChart
@@ -126,20 +130,21 @@ export function SatisfactionDashboard({
                     "ESI %": t.esi == null ? null : Number(t.esi) * 20,
                   }))}
                 >
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                  <XAxis dataKey="period" tick={{ fontSize: 10 }} />
-                  <YAxis domain={[-100, 100]} tick={{ fontSize: 10 }} />
-                  <Tooltip />
-                  <Legend />
+                  <CartesianGrid {...gridStyle} vertical={false} />
+                  <XAxis dataKey="period" tick={axisTick} />
+                  <YAxis domain={[-100, 100]} tick={axisTick} />
+                  <Tooltip contentStyle={tooltipStyle} />
+                  <Legend wrapperStyle={{ fontSize: 10 }} iconSize={8} iconType="circle" />
                   <Line
                     dataKey="eNPS"
-                    stroke="#159565"
+                    stroke={accents.green}
                     strokeWidth={2}
                     isAnimationActive={false}
                   />
                   <Line
                     dataKey="ESI %"
-                    stroke="#299bd1"
+                    stroke={accents.teal}
+                    strokeDasharray="5 3"
                     strokeWidth={2}
                     isAnimationActive={false}
                   />
@@ -178,7 +183,7 @@ export function SatisfactionDashboard({
                         <Cell key={d.name} fill={d.color} />
                       ))}
                     </Pie>
-                    <Tooltip />
+                    <Tooltip contentStyle={tooltipStyle} />
                   </PieChart>
                 </ResponsiveContainer>
                 <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
@@ -210,7 +215,7 @@ export function SatisfactionDashboard({
           {findings.map((f) => (
             <div
               key={f.category}
-              className="mb-3 rounded-lg bg-muted/40 p-3 text-xs"
+              className="mb-3 rounded-lg bg-surface-raised p-3 text-xs"
             >
               <h3 className="font-semibold">{f.category}</h3>
               {f.highest && f.lowest ? (
@@ -241,7 +246,7 @@ export function SatisfactionDashboard({
       <Panel number={7} title="Scores by Department">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-muted/50">
+            <thead className="bg-surface-raised">
               <tr>
                 {["Department", "Responses", "eNPS", "ESI"].map((h) => (
                   <th key={h} className="p-3 font-medium">

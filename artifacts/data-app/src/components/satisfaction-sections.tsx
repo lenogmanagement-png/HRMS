@@ -1,3 +1,5 @@
+import { CARD_SURFACE } from "./report-ui";
+import { SATISFACTION_HEADING, SATISFACTION_BADGE } from "./satisfaction-ui";
 import {
   SURVEY_SECTIONS,
   type SurveySectionScore,
@@ -15,7 +17,7 @@ export function SatisfactionSections({
   retry: () => void;
 }) {
   return (
-    <div className="grid gap-4 xl:grid-cols-[5fr_4fr]">
+    <div className="grid gap-3 xl:grid-cols-[5fr_4fr]">
       {error && (
         <div role="alert" className="rounded-lg border p-3 text-sm">
           Could not load section scores.{" "}
@@ -28,16 +30,16 @@ export function SatisfactionSections({
         <section
           key={category}
           aria-labelledby={`category-${category}`}
-          className="min-w-0 rounded-xl border bg-card p-3 space-y-3"
+          className={`${CARD_SURFACE} min-w-0 p-4 space-y-3`}
         >
           <div>
-            <h2 id={`category-${category}`} className="text-base font-semibold">
-              <span className="mr-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-700 text-xs text-white">
+            <h2 id={`category-${category}`} className={`${SATISFACTION_HEADING} min-h-[34px]`}>
+              <span className={SATISFACTION_BADGE}>
                 {index + 2}
               </span>
               {category} Section Satisfaction
             </h2>
-            <p className="text-xs text-muted-foreground">
+            <p className="mt-1 text-[10.5px] text-muted-foreground">
               {category === "eNPS"
                 ? "Employee Net Promoter Score"
                 : "Employee Satisfaction Index"}{" "}
@@ -45,7 +47,7 @@ export function SatisfactionSections({
             </p>
           </div>
           <div
-            className={`grid grid-cols-1 sm:grid-cols-2 gap-2 ${category === "eNPS" ? "2xl:grid-cols-5" : "2xl:grid-cols-4"}`}
+            className={`grid grid-cols-2 gap-2 ${category === "eNPS" ? "sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-3 2xl:grid-cols-5" : "sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-2 2xl:grid-cols-4"}`}
           >
             {SURVEY_SECTIONS.filter((s) => s.category === category).map(
               (section) => {
@@ -55,14 +57,14 @@ export function SatisfactionSections({
                 return (
                   <article
                     key={section.id}
-                    className="bg-card border rounded-lg p-2 flex flex-col items-center text-center"
+                    className="min-w-0 rounded-md bg-surface-raised p-3 flex flex-col items-center text-center"
                     data-section={section.id}
                   >
-                    <h3 className="text-xs font-semibold min-h-16 flex items-start justify-center">
+                    <h3 className="text-[11px] font-medium leading-snug min-h-12 flex items-start justify-center">
                       {section.title}
                     </h3>
                     <div
-                      className="relative w-24 h-24 my-2"
+                      className="relative w-20 h-20 sm:w-24 sm:h-24 my-2"
                       role="img"
                       aria-label={`${section.title}: ${available ? `${percentage}% satisfaction` : loading ? "Loading" : error ? "Unavailable" : "No responses"}`}
                     >
@@ -85,7 +87,7 @@ export function SatisfactionSections({
                             cy="60"
                             r="50"
                             fill="none"
-                            stroke="#159565"
+                            stroke="hsl(var(--primary))"
                             strokeWidth="10"
                             pathLength="100"
                             strokeDasharray={`${percentage} ${100 - percentage}`}
@@ -94,7 +96,7 @@ export function SatisfactionSections({
                         )}
                       </svg>
                       <div className="absolute inset-0 flex flex-col items-center justify-center">
-                        <span className="text-lg font-bold tabular-nums">
+                        <span className="font-display text-[24px] font-bold leading-none tabular-nums">
                           {available ? `${percentage}%` : "—"}
                         </span>
                         <span className="text-[10px] text-muted-foreground">
@@ -102,7 +104,7 @@ export function SatisfactionSections({
                         </span>
                       </div>
                     </div>
-                    <p className="text-xs text-muted-foreground">
+                    <p className="text-[10.5px] leading-relaxed text-muted-foreground">
                       {loading
                         ? "Loading section responses…"
                         : error

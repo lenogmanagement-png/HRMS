@@ -1,3 +1,5 @@
+import { CARD_SURFACE } from "./report-ui";
+import { SATISFACTION_HEADING, SATISFACTION_BADGE } from "./satisfaction-ui";
 import { Handshake, Info, Smile } from "lucide-react";
 import { formatEsiPercentage } from "@workspace/db/survey-sections";
 
@@ -33,21 +35,18 @@ export function SatisfactionSummary({
       range: "9–10",
       count: summary?.promoters,
       color: "bg-emerald-600",
-      gradient: "from-emerald-700 to-emerald-500",
     },
     {
       label: "Passives",
       range: "7–8",
       count: summary?.passives,
       color: "bg-amber-500",
-      gradient: "from-amber-400 to-orange-500",
     },
     {
       label: "Detractors",
       range: "0–6",
       count: summary?.detractors,
       color: "bg-red-500",
-      gradient: "from-red-400 to-red-600",
     },
   ];
   const breakdownAvailable = categories.every((c) => c.count != null);
@@ -90,35 +89,34 @@ export function SatisfactionSummary({
     summary.responseRate >= 0 &&
     summary.responseRate <= 100;
 
-  const panel =
-    "min-w-0 rounded-2xl border p-5 shadow-sm ring-1 ring-inset ring-white/60 sm:p-6 dark:ring-white/5";
+  const panel = `${CARD_SURFACE} relative min-w-0 border-t-[3px] border-t-primary p-4 text-card-foreground`;
   const largeValue =
-    "mt-1 text-5xl font-bold tracking-tight tabular-nums xl:text-6xl";
+    "mt-2 font-display text-[30px] font-extrabold leading-none tabular-nums";
 
   return (
     <div
-      className="grid grid-cols-1 gap-4 md:grid-cols-2"
+      className="grid grid-cols-1 gap-3 md:grid-cols-2"
       aria-label="Satisfaction executive summary"
     >
       <section
         aria-labelledby="overall-enps-heading"
         data-summary="enps"
-        className={`${panel} border-emerald-100 bg-gradient-to-br from-emerald-50 via-emerald-50/70 to-teal-50 text-emerald-950 dark:border-emerald-800/60 dark:from-emerald-950/70 dark:via-emerald-950/40 dark:to-teal-950/50 dark:text-emerald-50`}
+        className={panel}
       >
-        <div className="flex h-full flex-col gap-5">
+        <div className="flex h-full flex-col gap-4">
           <div className="flex flex-wrap items-start gap-4">
             <div
-              className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-emerald-200/70 to-emerald-100 text-emerald-700 dark:from-emerald-800/60 dark:to-teal-900/70 dark:text-emerald-300"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-accent text-accent-foreground"
               aria-hidden="true"
             >
-              <Handshake className="h-10 w-10" strokeWidth={1.8} />
+              <Handshake className="h-4 w-4" strokeWidth={1.8} />
             </div>
             <div className="min-w-0 flex-1 basis-40">
               <h2
                 id="overall-enps-heading"
-                className="flex items-center gap-2 text-base font-semibold tracking-tight"
+                className={SATISFACTION_HEADING}
               >
-                <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-700 text-xs text-white">
+                <span className={SATISFACTION_BADGE}>
                   1
                 </span>
                 Overall eNPS Advocacy
@@ -131,23 +129,23 @@ export function SatisfactionSummary({
                 data-metric="promoter-percentage"
                 className={
                   promoterPercentage === null
-                    ? "mt-3 text-lg font-semibold"
-                    : `${largeValue} text-emerald-700 dark:text-emerald-400`
+                    ? "mt-2 text-sm font-semibold"
+                    : `${largeValue} text-primary`
                 }
               >
                 {promoterPercentage === null
                   ? noData
                   : percentage(promoterPercentage)}
               </p>
-              <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-emerald-100/70">
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                 Promoters as % of valid eNPS responses
               </p>
             </div>
-            <div className="border-l border-emerald-800/20 pl-4 dark:border-emerald-200/20">
+            <div className="border-l border-border pl-4">
               <p className="text-xs font-medium">Traditional eNPS Score</p>
               <p
                 data-metric="traditional-enps"
-                className="mt-2 text-3xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400"
+                className="mt-2 font-display text-[26px] font-extrabold leading-none tabular-nums text-primary"
               >
                 {summary?.nps == null ? (
                   <span className="text-sm">{noData}</span>
@@ -155,7 +153,7 @@ export function SatisfactionSummary({
                   `${summary.nps > 0 ? "+" : ""}${summary.nps}`
                 )}
               </p>
-              <p className="mt-1 text-[11px] text-slate-600 dark:text-emerald-100/70">
+              <p className="mt-1 text-[11px] text-muted-foreground">
                 −100 to +100
               </p>
             </div>
@@ -174,13 +172,13 @@ export function SatisfactionSummary({
                         .join("; ")
                     : noData
                 }
-                className="flex h-3.5 overflow-hidden rounded-full bg-emerald-950/10 ring-2 ring-white/60 dark:bg-white/10 dark:ring-white/5"
+                className="flex h-[7px] overflow-hidden rounded bg-muted"
               >
                 {hasBreakdown &&
                   categories.map((c) => (
                     <div
                       key={c.label}
-                      className={`h-full bg-gradient-to-r ${c.gradient}`}
+                      className={`h-full ${c.color}`}
                       style={{
                         width: `${(c.count! / validResponses!) * 100}%`,
                       }}
@@ -215,11 +213,11 @@ export function SatisfactionSummary({
                 ))}
               </div>
             </div>
-            <div className="rounded-lg bg-emerald-100/60 px-4 py-3 dark:bg-emerald-800/20">
+            <div className="rounded-md bg-surface-raised px-3 py-2">
               <p className="text-[11px]">Total valid eNPS responses</p>
               <p
                 data-metric="enps-responses"
-                className="mt-1 text-xl font-semibold tabular-nums"
+                className="mt-1 font-display text-[24px] font-bold leading-none tabular-nums"
               >
                 {validResponses ?? noData}
               </p>
@@ -231,20 +229,20 @@ export function SatisfactionSummary({
       <section
         aria-labelledby="overall-esi-heading"
         data-summary="esi"
-        className={`${panel} border-blue-100 bg-gradient-to-br from-blue-50 via-sky-50/80 to-blue-50 text-slate-950 dark:border-blue-800/60 dark:from-blue-950/70 dark:via-sky-950/40 dark:to-blue-950/60 dark:text-blue-50`}
+        className={panel}
       >
-        <div className="flex h-full flex-col gap-5">
+        <div className="flex h-full flex-col gap-4">
           <div className="flex flex-wrap items-start gap-4">
             <div
-              className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-blue-200 to-sky-100 text-blue-600 dark:from-blue-800/70 dark:to-sky-900/70 dark:text-blue-300"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-accent text-accent-foreground"
               aria-hidden="true"
             >
-              <Smile className="h-11 w-11" strokeWidth={1.9} />
+              <Smile className="h-4 w-4" strokeWidth={1.9} />
             </div>
             <div className="min-w-0 flex-1 basis-40">
               <h2
                 id="overall-esi-heading"
-                className="flex items-center gap-2 text-base font-semibold tracking-tight"
+                className={SATISFACTION_HEADING}
               >
                 Overall ESI Satisfaction{" "}
                 <Info
@@ -256,21 +254,21 @@ export function SatisfactionSummary({
                 data-metric="esi-percentage"
                 className={
                   !esiAvailable
-                    ? "mt-3 text-lg font-semibold"
-                    : `${largeValue} text-blue-600 dark:text-blue-400`
+                    ? "mt-2 text-sm font-semibold"
+                    : `${largeValue} text-primary`
                 }
               >
                 {esiAvailable ? esiText : noData}
               </p>
-              <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-blue-100/70">
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                 Average Satisfaction Index
               </p>
             </div>
-            <div className="border-l border-blue-900/20 pl-4 dark:border-blue-200/20">
+            <div className="border-l border-border pl-4">
               <p className="text-xs font-medium">Total ESI responses</p>
               <p
                 data-metric="esi-responses"
-                className="mt-2 text-3xl font-semibold tabular-nums"
+                className="mt-2 font-display text-[26px] font-extrabold leading-none tabular-nums"
               >
                 {summary?.esiResponses ?? (
                   <span className="text-sm">{noData}</span>
@@ -286,20 +284,20 @@ export function SatisfactionSummary({
               aria-valuemax={100}
               aria-valuenow={esiAvailable ? esiValue! : undefined}
               aria-valuetext={esiAvailable ? esiText : noData}
-              className="h-3.5 min-w-0 flex-1 basis-48 overflow-hidden rounded-full bg-slate-200 ring-2 ring-white/70 dark:bg-slate-700 dark:ring-white/5"
+              className="h-[7px] min-w-0 flex-1 basis-48 overflow-hidden rounded bg-muted"
             >
               {esiAvailable && (
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-blue-600 to-blue-500"
+                  className="h-full rounded bg-primary"
                   style={{ width: `${Math.min(100, Math.max(0, esiValue!))}%` }}
                 />
               )}
             </div>
-            <div className="rounded-lg bg-blue-100/70 px-4 py-3 dark:bg-blue-800/20">
+            <div className="rounded-md bg-surface-raised px-3 py-2">
               <p className="text-[11px]">Response Rate</p>
               <p
                 data-metric="response-rate"
-                className="mt-1 text-xl font-semibold tabular-nums"
+                className="mt-1 font-display text-[24px] font-bold leading-none tabular-nums"
               >
                 {reportableRate ? (
                   percentage(summary!.responseRate!)
@@ -309,7 +307,7 @@ export function SatisfactionSummary({
                   </span>
                 )}
               </p>
-              <p className="mt-1 text-[11px] text-slate-600 dark:text-blue-100/70">
+              <p className="mt-1 text-[11px] text-muted-foreground">
                 Actual respondents / eligible workforce
               </p>
               <p
@@ -322,7 +320,7 @@ export function SatisfactionSummary({
             </div>
           </div>
           {!reportableRate && hasSurveyData && (
-            <p className="text-[11px] leading-relaxed text-slate-600 dark:text-blue-100/70">
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
               {!verifiedRespondents && (
                 <>
                   {summary?.respondentBasis ??

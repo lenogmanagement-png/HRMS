@@ -6,7 +6,10 @@ import fs from "node:fs/promises";
 const base = process.env.TRAINING_VISUAL_QA_API;
 assert.match(base ?? "", /^http:\/\/127\.0\.0\.1:\d+$/);
 const target = await (
-  await fetch("http://127.0.0.1:9233/json/new?about:blank", { method: "PUT" })
+  await fetch(
+    `http://127.0.0.1:${process.env.TRAINING_VISUAL_DEBUG_PORT ?? "9233"}/json/new?about:blank`,
+    { method: "PUT" },
+  )
 ).json();
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((r) => ws.addEventListener("open", r, { once: true }));
@@ -202,6 +205,13 @@ try {
   await wait(
     `[...document.querySelectorAll('[role=tab]')].some(t=>t.textContent.includes('Training'))`,
   );
+  await wait(`document.querySelector('.report-surface.p-4 h3')`);
+  const reference = await ev(`(()=>{
+    const kpi=[...document.querySelectorAll('.report-surface')].find(c=>c.getBoundingClientRect().height===98);
+    const card=document.querySelector('.report-surface.p-4');
+    const props=(e,keys)=>Object.fromEntries(keys.map(k=>[k,getComputedStyle(e)[k]]));
+    return {kpi:props(kpi,['height','padding','borderRadius','borderWidth']),value:props(kpi.querySelector('.font-display'),['fontFamily','fontSize','fontWeight']),card:props(card,['padding','borderRadius','borderWidth']),title:props(card.querySelector('h3'),['fontFamily','fontSize','fontWeight','letterSpacing','textTransform'])};
+  })()`);
   await ev(
     `[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.includes('Training')).dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}))`,
   );
@@ -212,6 +222,65 @@ try {
     ),
     4,
   );
+  for (const width of [1920, 1536, 1280, 1024, 768, 390, 320]) {
+    await cmd("Emulation.setDeviceMetricsOverride", {
+      width,
+      height: 1200,
+      deviceScaleFactor: 1,
+      mobile: width < 640,
+    });
+    for (const dark of [false, true]) {
+      await ev(
+        `document.documentElement.classList.${dark ? "add" : "remove"}('dark')`,
+      );
+      await verify();
+      const style = await ev(`(()=>{
+        const s=${summary}, tiles=[...s.querySelectorAll('[data-training-kpi]')].map(e=>e.closest('.report-surface'));
+        const cards=[...s.querySelectorAll('.report-surface')].filter(e=>e.querySelector('h3')&&!e.matches('aside'));
+        const props=(e,keys)=>Object.fromEntries(keys.map(k=>[k,getComputedStyle(e)[k]]));
+        const bounds=cards.map(c=>c.getBoundingClientRect());
+        const bars=[...s.querySelectorAll('[data-hours-department] [aria-label]')];
+        const legend=[...s.querySelectorAll('[aria-label="Training employment status legend"] i')];
+        return {
+          kpis:tiles.map(t=>props(t,['height','padding','borderRadius','borderWidth'])),
+          values:tiles.map(t=>props(t.querySelector('[data-training-kpi]').parentElement,['fontFamily','fontSize','fontWeight'])),
+          cards:cards.map(c=>props(c,['padding','borderRadius','borderWidth'])),
+          titles:cards.map(c=>props(c.querySelector('h3'),['fontFamily','fontSize','fontWeight','letterSpacing','textTransform'])),
+          noOverflow:document.documentElement.scrollWidth<=innerWidth,
+          chartFits:cards.every(c=>c.scrollWidth<=c.clientWidth+1),
+          aligned:innerWidth<1280 || (Math.abs(bounds[0].top-bounds[1].top)<1 && Math.abs(bounds[0].height-bounds[1].height)<1),
+          plain:cards.every(c=>getComputedStyle(c.querySelector('h3')).backgroundColor==='rgba(0, 0, 0, 0)'),
+          statusColors:bars.slice(0,3).map(b=>getComputedStyle(b.querySelector('[style]')).backgroundColor),
+          legendColors:legend.map(e=>getComputedStyle(e).backgroundColor),
+        };
+      })()`);
+      for (const k of ["kpis", "values", "cards", "titles"])
+        for (const v of style[k])
+          assert.deepEqual(
+            v,
+            reference[
+              { kpis: "kpi", values: "value", cards: "card", titles: "title" }[
+                k
+              ]
+            ],
+            width + " " + dark + " " + k,
+          );
+      for (const k of ["noOverflow", "chartFits", "aligned", "plain"])
+        assert.ok(style[k], width + " " + dark + " " + k);
+      assert.equal(new Set(style.statusColors).size, 3);
+      assert.deepEqual(style.statusColors.slice(0, 2), style.legendColors);
+      if ([1536, 1280, 390].includes(width))
+        await screenshot(
+          `department-training-standardised-${dark ? "dark" : "light"}-${width}`,
+        );
+    }
+  }
+  await cmd("Emulation.setDeviceMetricsOverride", {
+    width: 1536,
+    height: 1200,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
   await ev(`document.documentElement.classList.remove('dark')`);
   await screenshot("department-training-light-desktop");
   await ev(`document.documentElement.classList.add('dark')`);
@@ -228,6 +297,17 @@ try {
   await filter("Employment Type", "FTE");
   const grades = await (await fetch(base + "/hrms/grades")).json();
   if (grades.length) await filter("Position Grade", grades[0].code);
+  for (const status of ["Active", "Resigned", "all"]) {
+    const previous = reports;
+    await ev(
+      `(()=>{const select=document.querySelector('[aria-label="Training employment status"]');select.value='${status}';select.dispatchEvent(new Event('change',{bubbles:true}));})()`,
+    );
+    await wait(`${summary}`);
+    for (let i = 0; i < 100 && reports === previous; i++)
+      await new Promise((r) => setTimeout(r, 100));
+    assert.ok(reports > previous);
+    await verify();
+  }
   await ev(
     `[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Reset')).click()`,
   );
@@ -257,7 +337,7 @@ try {
   }
   assert.deepEqual(errors, []);
   console.log(
-    `PASS: Developer View matches existing HRMS analytics for all KPI cards, department percentages and hours, priority gaps, 2025/2026/2027, department/employment/grade filters, four preserved charts, light/dark, desktop/tablet/mobile. ${reads.length} GET reads; no writes or runtime exceptions.`,
+    `PASS: Developer View matches existing HRMS analytics for all KPI cards, department percentages and hours, priority gaps, 2025/2026/2027, department/employment/grade filters, four preserved charts, Main Summary KPI/card/heading parity, green/orange/grey legends, seven viewport widths (320–1920), light/dark. ${reads.length} GET reads; no writes or runtime exceptions.`,
   );
 } finally {
   await cmd("Page.close");
