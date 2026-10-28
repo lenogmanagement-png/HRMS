@@ -70,8 +70,13 @@ const overview = {
   },
   demographics: {
     byDepartment: [
-      { name: "Engineering", value: 1 },
-      { name: "Other Departments", value: 98 },
+      { name: "Engineering", value: 2 },
+      { name: "Other Departments", value: 60 },
+      { name: "Operations", value: 20 },
+      { name: "Finance", value: 4 },
+      { name: "Administration", value: 2 },
+      { name: "IT", value: 1 },
+      { name: "Safety", value: 1 },
     ],
     byGender: [{ name: "Female", value: 99 }],
     byLocation: [{ name: "Sabah", value: 99 }],
@@ -86,7 +91,32 @@ const overview = {
       { name: "G5", value: 10 },
     ],
     byAgeBand: [{ band: "35-39", employment_type: "FTE", value: 99 }],
-    gradeByDepartment: [],
+    gradeByDepartment: [
+      {
+        department: "Engineering",
+        level: "Non Executive",
+        value: 12,
+        grades: [{ code: "G1", value: 12 }],
+      },
+      {
+        department: "Engineering",
+        level: "Executive",
+        value: 8,
+        grades: [{ code: "G2", value: 8 }],
+      },
+      {
+        department: "Operations",
+        level: "Executive",
+        value: 30,
+        grades: [{ code: "G12", value: 30 }],
+      },
+      {
+        department: "Operations",
+        level: "Management",
+        value: 49,
+        grades: [{ code: "G14", value: 49 }],
+      },
+    ],
   },
   headcount: {
     headcountByYear: [{ year: 2026, value: 99 }],
@@ -346,7 +376,7 @@ try {
     `(()=>{const e=(${card("Department Headcount")}),s=getComputedStyle(e);return {height:e.getBoundingClientRect().height,padding:s.padding,border:s.borderWidth,radius:s.borderRadius,font:getComputedStyle(e.querySelector('h3')).fontFamily,fontSize:getComputedStyle(e.querySelector('h3')).fontSize}})()`,
   );
   // Engineering remains visible even below the 6% inline-label threshold.
-  for (const width of [1536, 1280, 390, 320]) {
+  for (const width of [1920, 1536, 1280, 1024, 768, 390, 320]) {
     await cmd("Emulation.setDeviceMetricsOverride", {
       width,
       height: 1100,
@@ -358,7 +388,7 @@ try {
         `document.documentElement.classList.${dark ? "add" : "remove"}('dark')`,
       );
       await wait(
-        `(${card("Department Headcount")}).querySelector('.recharts-default-legend')?.textContent.includes('Engineering 1.0%')`,
+        `(${card("Department Headcount")}).querySelector('.recharts-default-legend')?.textContent.includes('Engineering 2.2%')`,
       );
       const visible = await ev(
         `(()=>{const card=(${card("Department Headcount")});const item=[...card.querySelectorAll('.recharts-legend-item')].find(e=>e.textContent.includes('Engineering'));const r=item.getBoundingClientRect(),c=card.getBoundingClientRect();return r.width>0&&r.height>0&&r.left>=c.left&&r.right<=c.right+1&&r.top>=c.top&&r.bottom<=c.bottom+1})()`,
@@ -367,6 +397,41 @@ try {
         visible,
         "Engineering share fits the card at " + width + " " + dark,
       );
+      await wait(
+        `(${card("Department Headcount")}).querySelectorAll('[data-department-label]').length===7`,
+      );
+      const labels = await ev(
+        `(()=>{const card=(${card("Department Headcount")}),svg=card.querySelector('.recharts-surface').getBoundingClientRect();return [...card.querySelectorAll('[data-department-label]')].map(g=>{const t=g.querySelector('text'),r=t.getBoundingClientRect();return {name:g.dataset.departmentLabel,text:t.textContent,placement:g.dataset.placement,connector:!!g.querySelector('polyline'),left:r.left,right:r.right,top:r.top,bottom:r.bottom,inside:r.left>=svg.left&&r.right<=svg.right&&r.top>=svg.top&&r.bottom<=svg.bottom}});})()`,
+      );
+      assert.equal(labels.length, overview.demographics.byDepartment.length);
+      for (const [i, row] of overview.demographics.byDepartment.entries()) {
+        const label = labels.find((l) => l.name === row.name);
+        assert.equal(label.text, ((row.value / 90) * 100).toFixed(1) + "%");
+        assert.ok(
+          label.inside,
+          "Department label fits: " + row.name + " " + width + " " + dark,
+        );
+        if (row.value / 90 < 0.06) {
+          assert.equal(label.placement, "outside");
+          assert.ok(label.connector);
+        } else assert.equal(label.placement, "inside");
+        for (const other of labels.slice(i + 1))
+          assert.ok(
+            label.right <= other.left ||
+              label.left >= other.right ||
+              label.bottom <= other.top ||
+              label.top >= other.bottom,
+            "No label overlap: " +
+              row.name +
+              " / " +
+              other.name +
+              " " +
+              width +
+              " " +
+              dark,
+          );
+      }
+
       assert.ok(await ev("document.documentElement.scrollWidth<=innerWidth"));
       if ([1536, 390].includes(width)) {
         await ev(
@@ -414,6 +479,56 @@ try {
         "All grade count labels fit at " + width + " " + dark,
       );
       assert.ok(Math.max(...chart.ticks) > 20, "Axis reserves space above G12");
+      const expectedLabels = {
+        "Position Grade Distribution": [20, 19, 18, 17, 15, 10],
+        "Employee Locality by State": [99],
+        "Grade Level by Department": [20, 79],
+        "Education Level": [99],
+        "Employment Type": [60, 39],
+        "Department Distribution": overview.demographics.byDepartment.map(
+          (r) => r.value,
+        ),
+        "Work Location Distribution": [60, 25, 14],
+      };
+      for (const [title, values] of Object.entries(expectedLabels)) {
+        await wait(
+          `(${card(title)}).querySelectorAll('.recharts-label-list text').length===${values.length}`,
+        );
+        const labels = await ev(
+          `(()=>{const c=(${card(title)}),bounds=c.querySelector('.recharts-surface').getBoundingClientRect();return [...c.querySelectorAll('.recharts-label-list text')].map(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return {value:Number(e.textContent),size:s.fontSize,weight:s.fontWeight,fill:s.fill,inside:r.top>=bounds.top+1&&r.bottom<=bounds.bottom&&r.left>=bounds.left&&r.right<=bounds.right,left:r.left,right:r.right,top:r.top,bottom:r.bottom}})})()`,
+        );
+        assert.deepEqual(
+          labels.map((l) => l.value),
+          values,
+          title + " data preserved",
+        );
+        for (const [index, label] of labels.entries()) {
+          assert.equal(label.size, "12px");
+          assert.equal(label.weight, "700");
+          assert.ok(
+            label.inside,
+            title + " label fits at " + width + " " + dark,
+          );
+          for (const other of labels.slice(index + 1))
+            assert.ok(
+              label.right <= other.left ||
+                label.left >= other.right ||
+                label.bottom <= other.top ||
+                label.top >= other.bottom,
+              title + " labels do not overlap",
+            );
+        }
+        assert.equal(
+          new Set(labels.map((l) => l.fill)).size,
+          1,
+          title + " consistent contrast",
+        );
+        const labelContrast = await ev(
+          `(()=>{const c=(${card(title)}),label=c.querySelector('.recharts-label-list text'),s=getComputedStyle(c);const probe=document.createElement('span');probe.style.color='hsl('+s.getPropertyValue('--foreground')+')';c.appendChild(probe);const expected=getComputedStyle(probe).color;probe.remove();return getComputedStyle(label).fill===expected})()`,
+        );
+        assert.ok(labelContrast, title + " uses theme foreground");
+      }
+
       if ([1536, 390].includes(width)) {
         await ev(
           `(${card("Position Grade Distribution")}).scrollIntoView({block:'center'})`,
@@ -425,6 +540,23 @@ try {
             "base64",
           ),
         );
+        for (const title of [
+          "Employee Locality by State",
+          "Grade Level by Department",
+          "Education Level",
+          "Employment Type",
+          "Department Distribution",
+          "Work Location Distribution",
+        ]) {
+          await ev(`(${card(title)}).scrollIntoView({block:'center'})`);
+          await fs.writeFile(
+            `tmp/demographic-values-${title.toLowerCase().replaceAll(" ", "-")}-${dark ? "dark" : "light"}-${width}.png`,
+            Buffer.from(
+              (await cmd("Page.captureScreenshot", { format: "png" })).data,
+              "base64",
+            ),
+          );
+        }
       }
     }
   }
@@ -456,6 +588,16 @@ try {
       `(${card("Department Headcount")}).querySelector('.recharts-default-legend').textContent.includes('Current Engineering 50.0%')`,
     ),
   );
+  await wait(
+    `(${card("Department Headcount")}).querySelectorAll('[data-department-label]').length===2`,
+  );
+  const filteredLabels = await ev(
+    `[...(${card("Department Headcount")}).querySelectorAll('[data-department-label]')].map(g=>({text:g.querySelector('text').textContent,placement:g.dataset.placement}))`,
+  );
+  assert.deepEqual(filteredLabels, [
+    { text: "50.0%", placement: "inside" },
+    { text: "50.0%", placement: "inside" },
+  ]);
   await table("Department Headcount");
   assert.ok(
     await ev(

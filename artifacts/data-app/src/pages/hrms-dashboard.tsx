@@ -1,3 +1,4 @@
+import { departmentDonutLabels } from "@/lib/department-donut-labels";
 import type { WorkforceYearReport } from "../../../api-server/src/lib/workforceReporting";
 import { AnnualTrainingDashboard } from "@/components/annual-training-dashboard";
 import { SatisfactionSections } from "@/components/satisfaction-sections";
@@ -342,6 +343,18 @@ const ACCENT_CYCLE: AccentKey[] = [
   "orange",
 ];
 
+/** Theme-aware value labels for the Demographics bar charts. */
+const BAR_VALUE_STYLE = {
+  fontSize: 12,
+  fontWeight: 700,
+  fill: "hsl(var(--foreground))",
+  stroke: "hsl(var(--card))",
+  strokeWidth: 3,
+  paintOrder: "stroke",
+  pointerEvents: "none",
+} as const;
+const countAxisUpper = (maximum: number) => Math.max(1, Math.ceil(maximum * 1.25));
+
 /** Single-measure category bar. One series ⇒ no legend; the title names it. */
 function CategoryBar({
   data,
@@ -362,8 +375,8 @@ function CategoryBar({
         <YAxis
           tick={axisTick}
           allowDecimals={false}
-          // Recalculate from the visible grade counts after every filter change.
-          domain={reserveLabelSpace ? [0, (maximum: number) => Math.max(1, Math.ceil(maximum * 1.25))] : undefined}
+          // Reserve label headroom from the visible counts after every filter change.
+          domain={reserveLabelSpace ? [0, countAxisUpper] : undefined}
           tickCount={reserveLabelSpace ? 6 : undefined}
         />
         <RTooltip contentStyle={tooltipStyle} cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }} />
@@ -372,7 +385,8 @@ function CategoryBar({
             <LabelList
               dataKey="value"
               position="top"
-              style={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
+              offset={reserveLabelSpace ? 8 : undefined}
+              style={reserveLabelSpace ? BAR_VALUE_STYLE : { fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
             />
           )}
         </Bar>
@@ -403,18 +417,21 @@ function shadeHex(hex: string, amount: number): string {
  *
  * The percentage is what the reader is here for, so it is drawn on the slice
  * rather than left to a tooltip — a printed dashboard has no hover. Slices
- * under 6% get no inline label because the text would overflow the arc; the
- * legend and the card's table view carry them instead.
+ * under 6% use outside callouts on Department Headcount so every department
+ * remains visible on the chart without crowding the ring.
  */
 function ShareDonut({
   data,
   colors,
   showShares = false,
+  outsideSmallShares = false,
 }: {
   data: { name: string; value: number }[];
   colors: readonly string[];
   /** Keep every category share visible in the legend, including tiny slices. */
   showShares?: boolean;
+  /** Department Headcount alone uses collision-aware callouts for small slices. */
+  outsideSmallShares?: boolean;
 }) {
   const total = data.reduce((s, r) => s + r.value, 0);
   const pct = (v: number) => (total > 0 ? (v / total) * 100 : 0);
@@ -451,6 +468,29 @@ function ShareDonut({
           paddingAngle={2}
           labelLine={false}
           label={(props: PieLabelRenderProps) => {
+            if (outsideSmallShares) {
+              // Draw one coordinated label layer so neighbouring small slices
+              // can share the available space without colliding.
+              if (props.index !== 0) return <g />;
+              const labels = departmentDonutLabels(data, {
+                cx: Number(props.cx), cy: Number(props.cy),
+                innerRadius: Number(props.innerRadius), outerRadius: Number(props.outerRadius),
+              });
+              return <g pointerEvents="none">
+                {labels.map(label => <g key={label.name} data-department-label={label.name}
+                  data-placement={label.outside ? "outside" : "inside"} aria-label={`${label.name}: ${label.text}`}>
+                  {label.outside && <polyline
+                    points={`${label.anchorX},${label.anchorY} ${label.leaderX},${label.anchorY} ${label.leaderX},${label.y} ${label.x - label.side * 2},${label.y}`}
+                    fill="none" stroke="hsl(var(--muted-foreground))" strokeOpacity={0.6} strokeWidth={1} strokeLinejoin="round"
+                  />}
+                  <text x={label.x} y={label.y} textAnchor={label.outside ? label.side > 0 ? "start" : "end" : "middle"}
+                    dominantBaseline="central" fill="hsl(var(--foreground))" stroke="hsl(var(--card))"
+                    strokeWidth={3} paintOrder="stroke" fontSize={label.fontSize} fontWeight={600}>
+                    {label.text}
+                  </text>
+                </g>)}
+              </g>;
+            }
             const share = pct(props.value);
             if (!showShares) return share >= 6 ? `${share.toFixed(0)}%` : "";
             // Returning a string uses Recharts' default OUTSIDE position
@@ -1179,6 +1219,7 @@ export default function HrmsDashboardPage() {
                   data={data.demographics.byDepartment}
                   colors={palette}
                   showShares
+                  outsideSmallShares
                 />
               )}
             </ReportingChartCard>
@@ -1552,14 +1593,18 @@ export default function HrmsDashboardPage() {
                 </EmptyPlot>
               ) : (
                 <ResponsiveContainer>
-                  <BarChart barCategoryGap={2} barGap={2} data={ageByType} margin={{ top: 10, right: 6, left: -20, bottom: 0 }}>
+                  <BarChart barCategoryGap={2} barGap={2} data={ageByType} margin={{ top: 24, right: 6, left: -20, bottom: 0 }}>
                     <CartesianGrid {...gridStyle} vertical={false} />
                     <XAxis dataKey="band" tick={axisTick} />
-                    <YAxis tick={axisTick} allowDecimals={false} />
+                    <YAxis tick={axisTick} allowDecimals={false} domain={[0, countAxisUpper]} tickCount={6} />
                     <RTooltip contentStyle={tooltipStyle} cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }} />
                     <Legend formatter={legendCaps} wrapperStyle={{ fontSize: 11, paddingTop: 2 }} iconSize={9} iconType="circle" />
-                    <Bar dataKey="FTE" fill={palette[0]} radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="ICS" fill={palette[1]} radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="FTE" fill={palette[0]} radius={[4, 4, 0, 0]}>
+                      <LabelList dataKey="FTE" position="top" offset={8} style={BAR_VALUE_STYLE} />
+                    </Bar>
+                    <Bar dataKey="ICS" fill={palette[1]} radius={[4, 4, 0, 0]}>
+                      <LabelList dataKey="ICS" position="top" offset={8} style={BAR_VALUE_STYLE} />
+                    </Bar>
                   </BarChart>
                 </ResponsiveContainer>
               )}
@@ -1594,7 +1639,7 @@ export default function HrmsDashboardPage() {
                 />
               }
             >
-              <CategoryBar data={data.demographics.byLocation} color={palette[1]} />
+              <CategoryBar data={data.demographics.byLocation} color={palette[1]} reserveLabelSpace />
             </ReportingChartCard>
 
             <ReportingChartCard
@@ -1605,10 +1650,10 @@ export default function HrmsDashboardPage() {
               table={renderGradeBreakdown()}
             >
               <ResponsiveContainer>
-                <BarChart barCategoryGap={2} barGap={2} data={gradeByDept.rows} margin={{ top: 10, right: 6, left: -20, bottom: 0 }}>
+                <BarChart barCategoryGap={2} barGap={2} data={gradeByDept.rows} margin={{ top: 24, right: 6, left: -20, bottom: 0 }}>
                   <CartesianGrid {...gridStyle} vertical={false} />
                   <XAxis dataKey="department" tick={axisTick} interval={0} angle={-18} textAnchor="end" height={52} />
-                  <YAxis tick={axisTick} allowDecimals={false} />
+                  <YAxis tick={axisTick} allowDecimals={false} domain={[0, countAxisUpper]} tickCount={6} />
                   <RTooltip
                     cursor={{ fill: "hsl(var(--muted))", opacity: 0.4 }}
                     content={({ active, payload }) => {
@@ -1646,7 +1691,13 @@ export default function HrmsDashboardPage() {
                       fill={gradeCategoryColour(l)}
                       cursor="pointer"
                       onClick={(entry) => setSelectedGradeDepartment((current) => current === entry.department ? null : entry.department)}
-                    />
+                    >
+                      {/* Recharts' default label accessor gives the stacked upper
+                          value: one department total, without overlapping labels. */}
+                      {l === gradeByDept.levels[gradeByDept.levels.length - 1] && (
+                        <LabelList position="top" offset={8} style={BAR_VALUE_STYLE} />
+                      )}
+                    </Bar>
                   ))}
                 </BarChart>
               </ResponsiveContainer>
@@ -1662,7 +1713,7 @@ export default function HrmsDashboardPage() {
               <ReportingChartCard key={key} title={title} className={COL_6} height={CH_LG}
                 message={reportingMessage(key)}
                 table={<DataTable cols={[title, "Count"]} rows={rows.map(r => [r.name, r.value])} />}>
-                <CategoryBar data={rows} color={palette[index % palette.length]} />
+                <CategoryBar data={rows} color={palette[index % palette.length]} reserveLabelSpace />
               </ReportingChartCard>
             ))}
           </Row>
