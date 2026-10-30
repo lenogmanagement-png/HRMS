@@ -6,6 +6,7 @@ import type {
   PayrollRecord,
   PayrollBatch,
   BatchPayment,
+  PayrollAssignableUser,
 } from "@workspace/db/freelance-payroll";
 export type {
   CategoryInput,
@@ -17,6 +18,7 @@ export type {
   BatchPayment,
   Manpower,
   PayrollCategory,
+  PayrollAssignableUser,
 } from "@workspace/db/freelance-payroll";
 const base = "/api/hr-administration/payroll";
 async function request<T>(
@@ -67,11 +69,18 @@ export const finalisePayrollBatch = (
     version: batch.version,
     expectedPaymentDate,
   });
-export const createPayrollBatch = (name: string, rows: PayrollRecord[]) =>
+export const createPayrollBatch = (
+  name: string,
+  rows: PayrollRecord[],
+  assignment: { approverId: number; reviewerId: number | null },
+) =>
   request<PayrollBatch>("/batches", "POST", {
     name,
     entries: rows.map(({ id, version }) => ({ id, version })),
+    ...assignment,
   });
+export const fetchPayrollAssignableUsers = () =>
+  request<PayrollAssignableUser[]>("/assignable-users");
 export const saveManpower = (
   input: ManpowerInput,
   id?: number,
@@ -116,3 +125,7 @@ export const importPayroll = (data: PayrollImport) =>
     peopleAdded: number;
     categoriesAdded: number;
   }>("/import", "POST", data);
+export const fetchPayrollEmailStatus = () =>
+  request<{ configured: boolean }>("/email-status");
+export const sendPayrollTestEmail = () =>
+  request<{ ok: boolean; message: string }>("/email-test", "POST", {});

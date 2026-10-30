@@ -51,7 +51,8 @@ export function PayrollReportContent({
             "Name / NRIC",
             "Contract / Reference / Period",
             "Bank / Account No.",
-            "Position / PIC",
+            "Position",
+            "PIC",
             "Rate / Hours 1× · 1.5× · 2×",
             "Subtotal (RM)",
             "Adjustments (RM)",
@@ -90,9 +91,8 @@ export function PayrollReportContent({
             </td>
             <td className="border border-slate-300 p-1.5">
               {r.details.position}
-              <br />
-              PIC: {r.details.pic}
             </td>
+            <td className="border border-slate-300 p-1.5">{r.details.pic}</td>
             <td className="border border-slate-300 p-1.5">
               {r.details.mode === "hourly" ? (
                 <>
@@ -130,7 +130,7 @@ export function PayrollReportContent({
       <tfoot>
         <tr>
           <td
-            colSpan={8}
+            colSpan={9}
             className="border border-slate-300 p-2 font-semibold text-right"
           >
             Batch total (RM)

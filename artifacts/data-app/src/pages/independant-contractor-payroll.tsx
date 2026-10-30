@@ -1128,11 +1128,11 @@ export default function IndependantContractorPayroll() {
           defaultName={reportTitle}
           busy={busy}
           onClose={() => setBatchRows(null)}
-          onCreate={async (name) => {
+          onCreate={async (name, assignment) => {
             try {
               let saved: PayrollBatch | undefined;
               await mutate(async () => {
-                saved = await createPayrollBatch(name, batchRows);
+                saved = await createPayrollBatch(name, batchRows, assignment);
               }, "Batch report saved");
               setSelected(new Set());
               setBatchRows(null);

@@ -151,6 +151,31 @@ and signing use transactions and version checks to prevent duplicate actions.
 Historical approval metadata is retained, but the new signing steps must be
 completed before finalisation.
 
+**Reviewer and approver.** Creating a batch asks for an **Approver** (required,
+Management users only) and a **Reviewer** (optional, any user); both pickers
+search the user list, and people without HR Administration edit access are
+shown but can't be picked. Only the named reviewer can sign or reject
+Reviewed by, and only the named approver Approved by. With no reviewer the
+batch has no review step at all: it isn't in the report pop-up, the printed
+report or the PDF. Batches created before this keep the old rules (anyone
+reviews, any Management user approves).
+
+**Emails.** Once Prepared by is signed, the reviewer is emailed, or the
+approver when there is no reviewer; the approver is emailed after review; the
+preparer is emailed when the batch is approved or rejected. Each email links
+to the report. Email is off until these Secrets are set (any SMTP provider,
+e.g. Microsoft 365 `smtp.office365.com`, port 587):
+
+| Secret | Value |
+| --- | --- |
+| `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` | The sending mailbox's SMTP server and login (required) |
+| `SMTP_PORT` | Default 587; 465 also turns on SSL (`SMTP_SECURE=true`) |
+| `MAIL_FROM` | The From address, if not `SMTP_USER` |
+| `APP_URL` | The published address for links, e.g. `https://<domain>` (otherwise the address the request came in on) |
+
+A super admin can check the setup with **Send me a test email** in the Create
+batch dialog. A failed email never blocks signing; it is logged.
+
 Run `node scripts/migrate-freelance-payroll.mjs` when upgrading an existing database.
 Validation: `node scripts/payroll-workflow.integration.mjs`, or
 `PAYROLL_WORKFLOW_BROWSER=1 node scripts/payroll-workflow.integration.mjs` with

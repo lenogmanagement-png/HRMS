@@ -4,6 +4,7 @@ import {
   PAYROLL_MONTHS,
   roundMoney,
   PAYROLL_COMPANY_CHOP,
+  payrollReviewRequired,
   type PayrollWorkflow,
 } from "@workspace/db/freelance-payroll";
 import type { PayrollRecord, BatchPayment } from "./freelance-payroll-api";
@@ -113,15 +114,16 @@ export function createPayrollPdf(
     },
     columnStyles: {
       0: { cellWidth: width * 0.03 },
-      1: { cellWidth: width * 0.125 },
-      2: { cellWidth: width * 0.15 },
-      3: { cellWidth: width * 0.115 },
-      4: { cellWidth: width * 0.09 },
-      5: { cellWidth: width * 0.095 },
-      6: { cellWidth: width * 0.065, halign: "right" },
-      7: { cellWidth: width * 0.08, halign: "right" },
-      8: { cellWidth: width * 0.08, halign: "right", fontStyle: "bold" },
-      9: { cellWidth: width * 0.17 },
+      1: { cellWidth: width * 0.12 },
+      2: { cellWidth: width * 0.14 },
+      3: { cellWidth: width * 0.105 },
+      4: { cellWidth: width * 0.075 },
+      5: { cellWidth: width * 0.075 },
+      6: { cellWidth: width * 0.09 },
+      7: { cellWidth: width * 0.065, halign: "right" },
+      8: { cellWidth: width * 0.075, halign: "right" },
+      9: { cellWidth: width * 0.08, halign: "right", fontStyle: "bold" },
+      10: { cellWidth: width * 0.145 },
     },
     head: [
       [
@@ -129,7 +131,8 @@ export function createPayrollPdf(
         "Name / NRIC",
         "Contract / Reference / Period",
         "Bank / Account No.",
-        "Position / PIC",
+        "Position",
+        "PIC",
         "Rate (RM) / Hours\n1x / 1.5x / 2x",
         "Subtotal (RM)",
         "Adjustments\n(RM)\n1 / 2",
@@ -142,7 +145,8 @@ export function createPayrollPdf(
       `${r.details.name}\n${r.details.nric}`,
       `${r.categoryName}\n${r.details.reference}\n${PAYROLL_MONTHS[r.details.month - 1]} ${r.details.year}`,
       `${r.details.bankName}\n${r.details.bankAccount}`,
-      `${r.details.position}\nPIC: ${r.details.pic}`,
+      r.details.position,
+      r.details.pic,
       r.details.mode === "hourly"
         ? `${money(r.details.rate)}\n${r.details.hours1} / ${r.details.hours15} / ${r.details.hours2}`
         : "Lump sum",
@@ -155,7 +159,7 @@ export function createPayrollPdf(
       [
         {
           content: "Batch total (RM)",
-          colSpan: 8,
+          colSpan: 9,
           styles: { halign: "right" },
         },
         { content: total, styles: { halign: "right" } },
@@ -165,18 +169,37 @@ export function createPayrollPdf(
   });
 
   // Snapshot signatures are preserved even if the user's depository image changes.
-  const signatures = [workflow.prepared, workflow.reviewed, workflow.approved];
+  // No reviewer assigned: the batch has no review step, so no column for it.
+  const review = payrollReviewRequired(workflow);
+  const steps = [
+    { label: "Prepared by", signature: workflow.prepared, expected: null },
+    ...(review
+      ? [
+          {
+            label: "Reviewed by",
+            signature: workflow.reviewed,
+            expected: workflow.assigned?.reviewer ?? null,
+          },
+        ]
+      : []),
+    {
+      label: "Approved by",
+      signature: workflow.approved,
+      expected: workflow.assigned?.approver ?? null,
+    },
+  ];
+  const signatures = steps.map((s) => s.signature);
   autoTable(doc, {
     startY: endY() + 8,
     margin: { top: 14, right: margin, bottom: 14, left: margin },
     theme: "plain",
     pageBreak: "avoid",
-    styles: { fontSize: 9, cellPadding: 2, cellWidth: width / 3 },
+    styles: { fontSize: 9, cellPadding: 2, cellWidth: width / steps.length },
     body: [
       [
         {
           content: `GRAND TOTAL: RM ${total}`,
-          colSpan: 3,
+          colSpan: steps.length,
           styles: { halign: "right", fontStyle: "bold" },
         },
       ],
@@ -195,16 +218,22 @@ export function createPayrollPdf(
           textColor: [30, 64, 175],
         },
       })),
-      ["Prepared by", "Reviewed by", "Approved by"],
-      [
-        workflow.prepared?.name ?? preparedBy,
-        workflow.reviewed?.name ?? "Name: __________________",
-        workflow.approved?.name ?? "Name: __________________",
-      ],
-      signatures.map((signature) =>
-        signature
-          ? signature.position?.trim() || "Position not registered"
-          : "Position: __________________",
+      steps.map((s) => s.label),
+      steps.map(
+        (s, index) =>
+          s.signature?.name ??
+          (index === 0
+            ? preparedBy
+            : s.expected
+              ? `Name: ${s.expected.name}`
+              : "Name: __________________"),
+      ),
+      steps.map((s) =>
+        s.signature
+          ? s.signature.position?.trim() || "Position not registered"
+          : s.expected?.position?.trim()
+            ? `Position: ${s.expected.position.trim()}`
+            : "Position: __________________",
       ),
       signatures.map((signature, index) =>
         signature

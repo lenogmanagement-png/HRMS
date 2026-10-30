@@ -23,6 +23,8 @@ import {
 } from "@/lib/freelance-payroll-api";
 import {
   PAYROLL_SIGNING_STEPS,
+  payrollReviewRequired,
+  payrollStepAssignee,
   payrollWorkflowStep,
 } from "@workspace/db/freelance-payroll";
 import { PayrollReportContent } from "@/components/freelance-payroll-report";
@@ -86,17 +88,28 @@ export function PayrollBatchWorkflowContent({
     workflow = batch.workflow ?? {},
     next = payrollWorkflowStep(workflow),
     current = page ?? next;
+  // With no reviewer assigned, Reviewed by isn't part of this batch at all.
+  const flows = payrollReviewRequired(workflow) ? [0, 1, 2, 3] : [0, 2, 3];
+  const position = Math.max(0, flows.indexOf(current));
   const signed =
     current < 3 ? workflow[PAYROLL_SIGNING_STEPS[current]] : undefined;
   const rejected = workflow.rejected;
+  // The person named for Reviewed by / Approved by, if the batch names one.
+  const assignee =
+    current === 1 || current === 2
+      ? payrollStepAssignee(workflow, PAYROLL_SIGNING_STEPS[current])
+      : null;
+  const isAssignee = !!assignee && assignee.userId === user?.id;
   const allowed =
     canWrite &&
     !rejected &&
-    (current === 2
-      ? Boolean(user?.isManagement)
-      : current === 3
-        ? Boolean(user?.isPayrollHr)
-        : true);
+    (assignee
+      ? isAssignee && (current !== 2 || Boolean(user?.isManagement))
+      : current === 2
+        ? Boolean(user?.isManagement)
+        : current === 3
+          ? Boolean(user?.isPayrollHr)
+          : true);
   const done = Boolean(workflow.finalised);
   const canReject =
     allowed &&
@@ -129,7 +142,8 @@ export function PayrollBatchWorkflowContent({
           ? await finalisePayrollBatch(batch, date)
           : await signPayrollBatch(batch, PAYROLL_SIGNING_STEPS[current]);
       qc.setQueryData(["payroll-batch", id], saved);
-      setPage(current === 3 ? 3 : current + 1);
+      // Follow the batch to whichever step is next (Reviewed by may be skipped).
+      setPage(current === 3 ? 3 : null);
       await qc.invalidateQueries({ queryKey: ["freelance-payroll"] });
     } catch (error) {
       setError(
@@ -150,7 +164,7 @@ export function PayrollBatchWorkflowContent({
               ? "Rejected"
               : done
                 ? "Finalised · Paid"
-                : `Flow ${current + 1} of 4 · ${labels[current]}`}
+                : `Flow ${position + 1} of ${flows.length} · ${labels[current]}`}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -208,9 +222,9 @@ export function PayrollBatchWorkflowContent({
           <p className="px-1 py-2 text-xs font-semibold text-muted-foreground">
             Report flows
           </p>
-          {labels.map((label, index) => (
+          {flows.map((index, n) => (
             <Button
-              key={label}
+              key={index}
               className="h-auto min-h-12 w-full justify-start whitespace-normal px-2 py-3 text-left text-xs leading-snug sm:px-3 sm:text-sm"
               variant={current === index ? "default" : "outline"}
               disabled={busy}
@@ -220,7 +234,7 @@ export function PayrollBatchWorkflowContent({
                 setError("");
               }}
             >
-              {index + 1}. {label}
+              {n + 1}. {labels[index]}
               {index < next || (index === 3 && done) ? " ✓" : ""}
             </Button>
           ))}
@@ -229,7 +243,7 @@ export function PayrollBatchWorkflowContent({
           <Card className="min-w-0 overflow-hidden">{report}</Card>
           <Card className="p-4 space-y-3">
             <h2 className="font-semibold">
-              Flow {current + 1}: {labels[current]}
+              Flow {position + 1}: {labels[current]}
             </h2>
             {rejected ? (
               <p className="text-sm font-medium text-red-700 dark:text-red-300">
@@ -241,9 +255,11 @@ export function PayrollBatchWorkflowContent({
                 <p className="text-sm text-muted-foreground">
                   {signed
                     ? `Signed by ${signed.name} on ${new Date(signed.signedAt).toLocaleString("en-GB")}.`
-                    : current === 2
-                      ? "Management approval role is required to sign this step."
-                      : "Review the report above, then sign with your registered signature. If none is registered, a Signed stamp will be used."}
+                    : assignee && !isAssignee
+                      ? `Assigned to ${assignee.name}. Only they can sign or reject this step.`
+                      : !assignee && current === 2
+                        ? "Management approval role is required to sign this step."
+                        : "Review the report above, then sign with your registered signature. If none is registered, a Signed stamp will be used."}
                 </p>
               </>
             ) : (
@@ -322,7 +338,7 @@ export function PayrollBatchWorkflowContent({
                 or finalise.
               </p>
             )}
-            {current === 2 && !user?.isManagement && (
+            {current === 2 && !assignee && !user?.isManagement && (
               <p className="text-sm text-muted-foreground">
                 Ask a super admin to assign the Management approval role under
                 Users.

@@ -23,8 +23,22 @@ import {
   payrollWorkflowStep,
   PAYROLL_SIGNING_STEPS,
   PAYROLL_COMPANY_CHOP,
+  payrollStepAssignee,
+  type PayrollAssignableUser,
+  type PayrollAssignee,
 } from "@workspace/db/freelance-payroll";
-import { requireModule } from "../middlewares/auth";
+import {
+  hasModuleAccess,
+  isModuleViewOnly,
+  requireModule,
+} from "../middlewares/auth";
+import { logger } from "../lib/logger";
+import { readMailSettings, sendMail } from "../lib/mailer";
+import {
+  appUrlFrom,
+  notifyAfterSign,
+  notifyRejected,
+} from "../lib/payrollNotifications";
 
 const router: IRouter = Router();
 const base = "/hr-administration/payroll";
@@ -106,9 +120,84 @@ function presentBatch<
   };
 }
 
+type UserRow = typeof usersTable.$inferSelect;
+const fullName = (u: Pick<UserRow, "firstName" | "lastName">) =>
+  `${u.firstName} ${u.lastName}`.trim();
+
+/** Why this user can't sign payroll steps, or null when they can. */
+function signingBlockedReason(u: UserRow): string | null {
+  if (u.status !== "approved") return "Account not approved";
+  if (!hasModuleAccess(u, "hr-administration"))
+    return "No HR Administration access";
+  if (isModuleViewOnly(u, "hr-administration"))
+    return "View-only in HR Administration";
+  return null;
+}
+
+// Everyone who could be named Reviewer or Approver on a batch. People who
+// couldn't sign are listed too, with the reason, so they can be found and
+// given access rather than looking missing.
+router.get(`${base}/assignable-users`, async (_req, res) => {
+  const users = await db
+    .select()
+    .from(usersTable)
+    .where(eq(usersTable.status, "approved"))
+    .orderBy(asc(usersTable.firstName), asc(usersTable.lastName));
+  res.json(
+    users.map((u): PayrollAssignableUser => ({
+      id: u.id,
+      name: fullName(u),
+      position: u.position?.trim() ?? "",
+      isManagement: u.isManagement,
+      blockedReason: signingBlockedReason(u),
+    })),
+  );
+});
+
+// Whether batch emails can go out, for the Create batch dialog.
+router.get(`${base}/email-status`, (_req, res) => {
+  res.json({ configured: readMailSettings() !== null });
+});
+
+// Super admins: send yourself a test email and see the server's answer.
+router.post(`${base}/email-test`, async (req, res) => {
+  if (req.user!.role !== "super_admin") {
+    res
+      .status(403)
+      .json({ error: "Only a super admin can send a test email." });
+    return;
+  }
+  if (!req.user!.email) {
+    res.json({ ok: false, message: "Your account has no email address." });
+    return;
+  }
+  const error = await sendMail({
+    to: req.user!.email,
+    subject: "HRMS test email",
+    text: "Payroll batch emails from HRMS are working.",
+    html: "<p>Payroll batch emails from HRMS are working.</p>",
+  });
+  res.json(
+    error
+      ? { ok: false, message: error }
+      : { ok: true, message: `Test email sent to ${req.user!.email}.` },
+  );
+});
+
 const batchInputSchema = z
   .object({
     name: z.string().trim().min(1).max(150),
+    // Required: who signs Approved by (a Management user).
+    approverId: z
+      .number({ error: "Choose an approver from the user list." })
+      .int()
+      .positive(),
+    // Optional: who signs Reviewed by. Null skips the review step.
+    reviewerId: z
+      .number({ error: "Choose a reviewer from the user list, or none." })
+      .int()
+      .positive()
+      .nullable(),
     entries: z
       .array(z.object({ id: idSchema, version: versionSchema }).strict())
       .min(1)
@@ -129,6 +218,41 @@ router.post(`${base}/batches`, async (req, res) => {
     return;
   }
   const input = parsed.data;
+  const ids = [input.approverId, input.reviewerId].filter(
+    (id): id is number => id !== null,
+  );
+  const people = new Map(
+    (await db.select().from(usersTable).where(inArray(usersTable.id, ids))).map(
+      (u) => [u.id, u],
+    ),
+  );
+  const approver = people.get(input.approverId);
+  const reviewer =
+    input.reviewerId === null ? null : people.get(input.reviewerId);
+  const assigneeProblem = !approver
+    ? "Choose an approver from the user list."
+    : !approver.isManagement
+      ? `${fullName(approver)} doesn't have the Management approval role, so can't be the approver.`
+      : signingBlockedReason(approver)
+        ? `${fullName(approver)} can't sign as approver: ${signingBlockedReason(approver)}.`
+        : reviewer === undefined
+          ? "Choose a reviewer from the user list, or leave it empty."
+          : reviewer && signingBlockedReason(reviewer)
+            ? `${fullName(reviewer)} can't sign as reviewer: ${signingBlockedReason(reviewer)}.`
+            : null;
+  if (assigneeProblem) {
+    res.status(400).json({ error: assigneeProblem });
+    return;
+  }
+  const asAssignee = (u: UserRow): PayrollAssignee => ({
+    userId: u.id,
+    name: fullName(u),
+    position: u.position?.trim() ?? "",
+  });
+  const assigned = {
+    reviewer: reviewer ? asAssignee(reviewer) : null,
+    approver: asAssignee(approver!),
+  };
   const result = await db.transaction(async (tx) => {
     // Lock in ID order so simultaneous batches cannot claim the same entry.
     const records = await tx
@@ -169,6 +293,7 @@ router.post(`${base}/batches`, async (req, res) => {
         ).toFixed(2),
         createdBy: req.user!.id,
         preparedBy: `${req.user!.firstName} ${req.user!.lastName}`.trim(),
+        workflow: { assigned },
       })
       .returning();
     await tx
@@ -240,7 +365,7 @@ router.post(`${base}/batches/:id/sign`, async (req, res) => {
       return {
         status: 409,
         error:
-          "Sign Prepared by, Reviewed by and Approved by in order. Each step can be signed once.",
+          "Sign the steps in order (Reviewed by is skipped when no reviewer was assigned). Each step can be signed once.",
       };
     const [actor] = await tx
       .select()
@@ -253,6 +378,12 @@ router.post(`${base}/batches/:id/sign`, async (req, res) => {
         status: 403,
         error:
           "Only a user assigned the Management approval role can sign Approved by.",
+      };
+    const assignee = payrollStepAssignee(batch.workflow, parsed.data.step);
+    if (assignee && assignee.userId !== actor.id)
+      return {
+        status: 403,
+        error: `This batch names ${assignee.name} to sign ${parsed.data.step === "approved" ? "Approved by" : "Reviewed by"}. Only they can sign it.`,
       };
     const [signature] = await tx
       .select()
@@ -292,6 +423,9 @@ router.post(`${base}/batches/:id/sign`, async (req, res) => {
     return;
   }
   res.json(presentBatch(result.batch));
+  notifyAfterSign(result.batch, parsed.data.step, appUrlFrom(req)).catch(
+    (err) => logger.error({ err, batchId: id.data }, "Payroll email failed"),
+  );
 });
 router.post(`${base}/batches/:id/reject`, async (req, res) => {
   const id = idSchema.safeParse(req.params.id);
@@ -304,12 +438,10 @@ router.post(`${base}/batches/:id/reject`, async (req, res) => {
     .strict()
     .safeParse(req.body);
   if (!id.success || !parsed.success) {
-    res
-      .status(400)
-      .json({
-        error:
-          "Enter a rejection reason (up to 2,000 characters) and a valid workflow step.",
-      });
+    res.status(400).json({
+      error:
+        "Enter a rejection reason (up to 2,000 characters) and a valid workflow step.",
+    });
     return;
   }
   const result = await db.transaction(async (tx) => {
@@ -341,6 +473,15 @@ router.post(`${base}/batches/:id/reject`, async (req, res) => {
       .select()
       .from(usersTable)
       .where(eq(usersTable.id, req.user!.id));
+    const stepAssignee =
+      next === 1 || next === 2
+        ? payrollStepAssignee(batch.workflow, PAYROLL_SIGNING_STEPS[next])
+        : null;
+    if (actor && stepAssignee && stepAssignee.userId !== actor.id)
+      return {
+        status: 403,
+        error: `Only ${stepAssignee.name}, assigned to this step, can reject it here.`,
+      };
     if (
       !actor ||
       actor.status !== "approved" ||
@@ -384,6 +525,9 @@ router.post(`${base}/batches/:id/reject`, async (req, res) => {
     return;
   }
   res.json(presentBatch(result.batch));
+  notifyRejected(result.batch, appUrlFrom(req)).catch((err) =>
+    logger.error({ err, batchId: id.data }, "Payroll email failed"),
+  );
 });
 
 router.post(`${base}/batches/:id/finalise`, async (req, res) => {

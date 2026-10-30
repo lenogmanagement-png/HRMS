@@ -226,6 +226,13 @@ function ColumnFilter({
   }, [values]);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  // The menu focuses itself as it opens; give focus to the search box after.
+  useEffect(() => {
+    if (!open) return;
+    const t = setTimeout(() => searchRef.current?.focus(), 0);
+    return () => clearTimeout(t);
+  }, [open]);
   const [draft, setDraft] = useState<Set<string>>(
     () => selected ?? new Set(options),
   );
@@ -273,6 +280,7 @@ function ColumnFilter({
               <div className="relative">
                 <Search className="absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
                 <Input
+                  ref={searchRef}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   // Keep typing in the box: the menu would treat letters as
@@ -280,7 +288,6 @@ function ColumnFilter({
                   onKeyDown={(e) => e.stopPropagation()}
                   placeholder="Search…"
                   className="h-7 pl-6 text-xs"
-                  autoFocus
                 />
               </div>
             </div>

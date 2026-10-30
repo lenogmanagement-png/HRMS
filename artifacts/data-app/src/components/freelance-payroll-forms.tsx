@@ -22,6 +22,7 @@ import type {
   PayrollInput,
   PayrollRecord,
 } from "@/lib/freelance-payroll-api";
+import { SearchSelect } from "@/components/search-select";
 
 export const payrollSelectClass =
   "h-9 w-full rounded-md border border-input bg-background px-3 text-sm shadow-sm focus:outline-none focus:ring-1 focus:ring-ring";
@@ -156,6 +157,10 @@ export function PayrollEntryDialog({
           onSubmit={async (e) => {
             e.preventDefault();
             setError("");
+            if (!form.manpowerId) {
+              setError("Select the manpower this payroll is for.");
+              return;
+            }
             const parsed = payrollInputSchema.safeParse(form);
             if (!parsed.success) {
               setError(
@@ -177,14 +182,16 @@ export function PayrollEntryDialog({
           <fieldset disabled={busy} className="space-y-5 disabled:opacity-60">
             <div className="grid sm:grid-cols-2 gap-3">
               <PayrollField label="Manpower *">
-                <select
-                  required
-                  className={payrollSelectClass}
-                  value={form.manpowerId || ""}
-                  onChange={(e) => {
-                    const p = people.find(
-                      (p) => p.id === Number(e.target.value),
-                    );
+                <SearchSelect
+                  ariaLabel="Manpower"
+                  options={people.map((p) => ({
+                    value: p.id,
+                    label: p.name,
+                    detail: [p.nric, p.position].filter(Boolean).join(" · "),
+                  }))}
+                  value={form.manpowerId || null}
+                  onChange={(id) => {
+                    const p = people.find((p) => p.id === id);
                     if (p)
                       setForm((f) => ({
                         ...f,
@@ -196,15 +203,10 @@ export function PayrollEntryDialog({
                         position: p.position,
                       }));
                   }}
-                >
-                  <option value="">Select manpower</option>
-                  {people.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                      {p.nric ? ` · ${p.nric}` : ""}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="Select manpower"
+                  searchPlaceholder="Search name, NRIC or position…"
+                  emptyText="No manpower matches."
+                />
               </PayrollField>
               <PayrollField label="Contract / Project *">
                 <select

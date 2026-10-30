@@ -157,7 +157,24 @@ export interface PayrollSignature {
   image: string | null;
   chopImage?: string;
 }
+/** Someone named on a batch to sign one step. */
+export interface PayrollAssignee {
+  userId: number;
+  name: string;
+  position?: string;
+}
 export interface PayrollWorkflow {
+  /**
+   * Chosen when the batch is created. Only the assigned reviewer may sign or
+   * reject Reviewed by, only the assigned approver Approved by. No reviewer
+   * means the review step is skipped. Batches from before assignment have no
+   * `assigned` and keep the old rules: anyone reviews, any Management user
+   * approves.
+   */
+  assigned?: {
+    reviewer: PayrollAssignee | null;
+    approver: PayrollAssignee;
+  };
   prepared?: PayrollSignature;
   reviewed?: PayrollSignature;
   approved?: PayrollSignature;
@@ -182,9 +199,22 @@ export const PAYROLL_SIGNING_STEPS = [
   "reviewed",
   "approved",
 ] as const;
+/** False when the batch was created with no reviewer: that step is skipped. */
+export function payrollReviewRequired(workflow: PayrollWorkflow = {}) {
+  return !workflow.assigned || workflow.assigned.reviewer !== null;
+}
+/** Who was named for this step, or null when anyone with the role may sign. */
+export function payrollStepAssignee(
+  workflow: PayrollWorkflow = {},
+  step: (typeof PAYROLL_SIGNING_STEPS)[number],
+): PayrollAssignee | null {
+  if (step === "reviewed") return workflow.assigned?.reviewer ?? null;
+  if (step === "approved") return workflow.assigned?.approver ?? null;
+  return null;
+}
 export function payrollWorkflowStep(workflow: PayrollWorkflow = {}) {
   if (!workflow.prepared) return 0;
-  if (!workflow.reviewed) return 1;
+  if (!workflow.reviewed && payrollReviewRequired(workflow)) return 1;
   if (!workflow.approved) return 2;
   return 3;
 }
@@ -218,6 +248,15 @@ export const batchPaymentSchema = z
     },
   );
 export type BatchPayment = z.infer<typeof batchPaymentSchema>;
+/** A user offered in the batch Reviewer and Approver pickers. */
+export interface PayrollAssignableUser {
+  id: number;
+  name: string;
+  position: string;
+  isManagement: boolean;
+  /** Why this person can't sign payroll steps, or null when they can. */
+  blockedReason: string | null;
+}
 export interface PayrollData {
   manpower: Manpower[];
   categories: PayrollCategory[];

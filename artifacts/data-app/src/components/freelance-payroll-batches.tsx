@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { FileText } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { FileText, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
@@ -13,8 +14,19 @@ import {
 import { payrollMoney, PayrollField } from "./freelance-payroll-forms";
 import { PayrollTableScroll } from "./payroll-table-scroll";
 import { PayrollPaymentStatus } from "./payroll-payment-status";
-import { payrollWorkflowStep } from "@workspace/db/freelance-payroll";
-import type { PayrollBatch, PayrollRecord } from "@/lib/freelance-payroll-api";
+import {
+  payrollStepAssignee,
+  payrollWorkflowStep,
+} from "@workspace/db/freelance-payroll";
+import {
+  fetchPayrollAssignableUsers,
+  fetchPayrollEmailStatus,
+  sendPayrollTestEmail,
+  type PayrollBatch,
+  type PayrollRecord,
+} from "@/lib/freelance-payroll-api";
+import { useAuth } from "@/components/auth-provider";
+import { SearchSelect } from "@/components/search-select";
 
 export const payrollBatchNumber = (id: number) =>
   `IC-${String(id).padStart(6, "0")}`;
@@ -36,8 +48,9 @@ export function PayrollBatchReports({
       <div className="p-4 border-b space-y-2">
         <h2 className="text-sm font-semibold">Payroll batch reports</h2>
         <p className="text-xs text-muted-foreground">
-          Select Show report to open Prepared by → Reviewed by → Approved by →
-          Finalisation. Each payroll entry can belong to one batch only.
+          Select Show report to open Prepared by → Reviewed by (when a reviewer
+          is assigned) → Approved by → Finalisation. Each payroll entry can
+          belong to one batch only.
         </p>
         <Input
           className="max-w-md"
@@ -92,12 +105,7 @@ export function PayrollBatchReports({
                   ) : batch.workflow?.finalised ? (
                     "Finalised"
                   ) : (
-                    [
-                      "1 · Prepared by",
-                      "2 · Reviewed by",
-                      "3 · Approved by",
-                      "4 · Finalisation",
-                    ][payrollWorkflowStep(batch.workflow)]
+                    <BatchStage batch={batch} />
                   )}
                 </td>
                 <td className="px-4 py-3">
@@ -132,6 +140,36 @@ export function PayrollBatchReports({
     </Card>
   );
 }
+/** The step a batch is waiting on, and who it's waiting for if named. */
+function BatchStage({ batch }: { batch: PayrollBatch }) {
+  const next = payrollWorkflowStep(batch.workflow);
+  const label = ["Prepared by", "Reviewed by", "Approved by", "Finalisation"][
+    next
+  ];
+  const who =
+    next === 1 || next === 2
+      ? payrollStepAssignee(
+          batch.workflow,
+          next === 1 ? "reviewed" : "approved",
+        )
+      : null;
+  return (
+    <span>
+      {label}
+      {who && (
+        <span className="block text-xs text-muted-foreground">
+          Waiting for {who.name}
+        </span>
+      )}
+    </span>
+  );
+}
+
+export interface PayrollBatchAssignment {
+  approverId: number;
+  reviewerId: number | null;
+}
+
 export function PayrollBatchDialog({
   rows,
   defaultName,
@@ -142,10 +180,42 @@ export function PayrollBatchDialog({
   rows: PayrollRecord[];
   defaultName: string;
   busy: boolean;
-  onCreate: (name: string) => Promise<void>;
+  onCreate: (name: string, assignment: PayrollBatchAssignment) => Promise<void>;
   onClose: () => void;
 }) {
   const [name, setName] = useState(defaultName);
+  const [approverId, setApproverId] = useState<number | null>(null);
+  const [reviewerId, setReviewerId] = useState<number | null>(null);
+  const [tried, setTried] = useState(false);
+  const { user } = useAuth();
+  const users = useQuery({
+    queryKey: ["payroll-assignable-users"],
+    queryFn: fetchPayrollAssignableUsers,
+  });
+  const email = useQuery({
+    queryKey: ["payroll-email-status"],
+    queryFn: fetchPayrollEmailStatus,
+  });
+  const [testing, setTesting] = useState<string | null>(null);
+  const people = users.data ?? [];
+  // Approver: Management only. Reviewer: anyone. Both must be able to sign.
+  const approverOptions = people
+    .filter((u) => u.isManagement)
+    .map((u) => ({
+      value: u.id,
+      label: u.name,
+      detail: u.position || undefined,
+      disabledReason: u.blockedReason,
+    }));
+  const reviewerOptions = people.map((u) => ({
+    value: u.id,
+    label: u.name,
+    detail:
+      [u.position, u.isManagement ? "Management" : ""]
+        .filter(Boolean)
+        .join(" · ") || undefined,
+    disabledReason: u.blockedReason,
+  }));
   return (
     <Dialog
       open
@@ -165,7 +235,9 @@ export function PayrollBatchDialog({
           className="space-y-4"
           onSubmit={async (event) => {
             event.preventDefault();
-            if (!busy && name.trim()) await onCreate(name.trim());
+            setTried(true);
+            if (!busy && name.trim() && approverId !== null)
+              await onCreate(name.trim(), { approverId, reviewerId });
           }}
         >
           <PayrollField label="Report name">
@@ -178,6 +250,88 @@ export function PayrollBatchDialog({
               onChange={(event) => setName(event.target.value)}
             />
           </PayrollField>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <PayrollField label="Approver * (Management)">
+              <SearchSelect
+                ariaLabel="Approver"
+                options={approverOptions}
+                value={approverId}
+                onChange={setApproverId}
+                disabled={busy || users.isLoading}
+                invalid={tried && approverId === null}
+                placeholder={
+                  users.isLoading ? "Loading users…" : "Choose the approver"
+                }
+                searchPlaceholder="Search Management users…"
+                emptyText="No Management user matches. A super admin assigns the Management approval role under Users."
+              />
+            </PayrollField>
+            <PayrollField label="Reviewer (optional)">
+              <SearchSelect
+                ariaLabel="Reviewer"
+                options={reviewerOptions}
+                value={reviewerId}
+                onChange={setReviewerId}
+                clearable
+                disabled={busy || users.isLoading}
+                placeholder={users.isLoading ? "Loading users…" : "No reviewer"}
+                searchPlaceholder="Search users…"
+              />
+            </PayrollField>
+          </div>
+          {tried && approverId === null && (
+            <p role="alert" className="text-sm text-destructive">
+              Choose an approver.
+            </p>
+          )}
+          {users.error && (
+            <p role="alert" className="text-sm text-destructive">
+              Could not load the user list: {(users.error as Error).message}
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground">
+            Only the people named here can sign Reviewed by and Approved by.
+            {reviewerId === null
+              ? " With no reviewer, the review step is left out and the batch goes straight to the approver."
+              : ""}
+          </p>
+          {email.data && (
+            <div className="flex items-start gap-2 text-xs text-muted-foreground">
+              <Mail className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <div className="space-y-1">
+                <p>
+                  {!email.data.configured
+                    ? "Email notifications are off: email isn't set up for HRMS yet, so nobody will be emailed."
+                    : reviewerId === null
+                      ? "Once you sign Prepared by, the approver is emailed. You're emailed when it's approved or rejected."
+                      : "Once you sign Prepared by, the reviewer is emailed, then the approver after review. You're emailed when it's approved or rejected."}
+                  {user?.role === "super_admin" && email.data.configured && (
+                    <>
+                      {" "}
+                      <button
+                        type="button"
+                        className="text-primary hover:underline"
+                        disabled={testing === "…"}
+                        onClick={async () => {
+                          setTesting("…");
+                          try {
+                            setTesting((await sendPayrollTestEmail()).message);
+                          } catch (e) {
+                            setTesting(
+                              e instanceof Error ? e.message : "Failed.",
+                            );
+                          }
+                        }}
+                      >
+                        Send me a test email
+                      </button>
+                    </>
+                  )}
+                </p>
+                {testing && testing !== "…" && <p>{testing}</p>}
+              </div>
+            </div>
+          )}
           <p className="text-sm font-semibold">
             {rows.length} entries ·{" "}
             {payrollMoney(
@@ -207,7 +361,9 @@ export function PayrollBatchDialog({
             >
               Cancel
             </Button>
-            <Button disabled={busy || !name.trim() || !rows.length}>
+            <Button
+              disabled={busy || !name.trim() || !rows.length || users.isLoading}
+            >
               {busy ? "Saving…" : "Save batch report"}
             </Button>
           </div>
