@@ -1081,3 +1081,13 @@
 .srf-resizable thead th:hover::after {
   background: hsl(var(--primary) / 0.35);
 }
+
+@media print {
+  body.printing-payroll-summary .payroll-summary-print-area { display: block !important; }
+  .freelance-payroll-report { padding: 0 !important; color: #0f172a !important; background: white !important; }
+  .freelance-payroll-report thead { display: table-header-group; }
+  .freelance-payroll-report tfoot { display: table-row-group; }
+  .freelance-payroll-report tbody { break-inside: auto !important; }
+  .freelance-payroll-report tr, .payroll-report-signatures { break-inside: avoid; }
+  .freelance-payroll-report h3 { break-after: avoid; }
+}

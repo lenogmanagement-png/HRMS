@@ -1,0 +1,1301 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Wallet,
+  Plus,
+  FileDown,
+  Upload,
+  CheckCircle2,
+  Pencil,
+  Trash2,
+  Users,
+  Clock,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Card } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { useAuth } from "@/components/auth-provider";
+import { useCanWrite } from "@/components/module-scope";
+import { useToast } from "@/hooks/use-toast";
+import {
+  PAYROLL_MONTHS,
+  roundMoney,
+  getPayrollStatus,
+} from "@workspace/db/freelance-payroll";
+import {
+  fetchPayroll,
+  createPayrollBatch,
+  saveManpower,
+  saveCategory,
+  savePayroll,
+  deletePayroll,
+  importPayroll,
+  type PayrollRecord,
+  type Manpower,
+  type PayrollCategory,
+  type PayrollBatch,
+} from "@/lib/freelance-payroll-api";
+import {
+  parsePayrollWorkbook,
+  type PayrollImportPreview,
+} from "@/lib/freelance-payroll-excel";
+import {
+  PayrollEntryDialog,
+  ManpowerDialog,
+  CategoryDialog,
+  payrollMoney as money,
+  payrollSelectClass,
+  PayrollField,
+} from "@/components/freelance-payroll-forms";
+import { PayrollBatchWorkflowContent } from "@/pages/payroll-batch-workflow";
+import { PayrollTableScroll } from "@/components/payroll-table-scroll";
+import {
+  PayrollBatchDialog,
+  PayrollBatchReports,
+  payrollBatchNumber,
+} from "@/components/freelance-payroll-batches";
+
+const th =
+  "px-3 py-2.5 text-left text-[11px] font-semibold text-muted-foreground whitespace-nowrap";
+const td = "px-3 py-2.5 text-xs align-top";
+const total = (rows: PayrollRecord[]) =>
+  roundMoney(rows.reduce((sum, r) => sum + Number(r.grandTotal), 0));
+function Empty({ children }: { children: ReactNode }) {
+  return (
+    <div className="p-10 text-center text-sm text-muted-foreground">
+      {children}
+    </div>
+  );
+}
+function SummaryTable({
+  headers,
+  children,
+  label = "Payroll table",
+}: {
+  headers: string[];
+  children: ReactNode;
+  label?: string;
+}) {
+  return (
+    <PayrollTableScroll label={label}>
+      <table className="w-full">
+        <thead className="sticky top-0 z-10 bg-muted">
+          <tr>
+            {headers.map((h) => (
+              <th
+                className={
+                  h === "Select"
+                    ? "w-12 min-w-12 max-w-12 px-2 py-2.5 text-center text-[11px] font-semibold text-muted-foreground"
+                    : th
+                }
+                key={h}
+              >
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y">{children}</tbody>
+      </table>
+    </PayrollTableScroll>
+  );
+}
+function Status({
+  record,
+  batch,
+}: {
+  record: PayrollRecord;
+  batch?: PayrollBatch;
+}) {
+  const status = getPayrollStatus(record, batch);
+  const labels = {
+    UNREPORTED: "Unreported",
+    REPORTED: "Reported",
+    APPROVED: "Approved",
+    PAID: "Paid",
+    REJECTED: "Rejected",
+  };
+  const colors = {
+    UNREPORTED: "bg-slate-500/10 text-slate-600 dark:text-slate-300",
+    REPORTED: "bg-blue-500/10 text-blue-700 dark:text-blue-300",
+    APPROVED: "bg-violet-500/10 text-violet-700 dark:text-violet-300",
+    PAID: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+    REJECTED: "bg-red-500/10 text-red-700 dark:text-red-300",
+  };
+  return (
+    <span
+      aria-label={`Payroll status ${record.id}`}
+      data-status={status}
+      className={`inline-block rounded-full px-2 py-1 text-[11px] font-semibold ${colors[status]}`}
+    >
+      {labels[status]}
+    </span>
+  );
+}
+
+export default function IndependantContractorPayroll() {
+  const { user } = useAuth(),
+    canWrite = useCanWrite(),
+    { toast } = useToast(),
+    qc = useQueryClient();
+  const query = useQuery({
+    queryKey: ["freelance-payroll"],
+    queryFn: fetchPayroll,
+  });
+  const people = query.data?.manpower ?? [],
+    categories = query.data?.categories ?? [],
+    records = query.data?.records ?? [];
+  const batches = query.data?.batches ?? [];
+  const batchById = useMemo(
+    () => new Map(batches.map((batch) => [batch.id, batch])),
+    [query.data],
+  );
+  const [reportBatchId, setReportBatchId] = useState<number | null>(null);
+  const [reportBusy, setReportBusy] = useState(false);
+  const [batchRows, setBatchRows] = useState<PayrollRecord[] | null>(null);
+  const [tab, setTab] = useState("overview");
+  const [year, setYear] = useState(2026),
+    [month, setMonth] = useState("all"),
+    [category, setCategory] = useState("all"),
+    [approval, setApproval] = useState("all"),
+    [search, setSearch] = useState("");
+  const [directorySearch, setDirectorySearch] = useState(""),
+    [page, setPage] = useState(0),
+    [peoplePage, setPeoplePage] = useState(0);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [editing, setEditing] = useState<PayrollRecord | "new" | null>(null),
+    [personEditing, setPersonEditing] = useState<Manpower | "new" | null>(null),
+    [categoryEditing, setCategoryEditing] = useState<
+      PayrollCategory | "new" | null
+    >(null);
+  const [busy, setBusy] = useState(false),
+    [reading, setReading] = useState(false),
+    [preview, setPreview] = useState<PayrollImportPreview | null>(null);
+  const [confirmation, setConfirmation] = useState<{
+    rows: PayrollRecord[];
+  } | null>(null);
+  const upload = useRef<HTMLInputElement>(null);
+  const filtered = useMemo(
+    () =>
+      records.filter((r) => {
+        const p = r.details;
+        return (
+          p.year === year &&
+          (month === "all" || p.month === Number(month)) &&
+          (category === "all" || p.categoryId === Number(category)) &&
+          (approval === "all" ||
+            getPayrollStatus(
+              r,
+              r.batchId ? batchById.get(r.batchId) : undefined,
+            ) === approval) &&
+          `${p.name} ${p.nric} ${p.reference} ${p.pic} ${r.categoryName}`
+            .toLowerCase()
+            .includes(search.toLowerCase().trim())
+        );
+      }),
+    [records, batchById, year, month, category, approval, search],
+  );
+  useEffect(() => {
+    setPage(0);
+    setSelected(new Set());
+  }, [year, month, category, approval, search]);
+  useEffect(() => {
+    setPeoplePage(0);
+  }, [directorySearch]);
+  useEffect(() => {
+    setPage((p) =>
+      Math.min(p, Math.max(0, Math.ceil(filtered.length / 50) - 1)),
+    );
+    setSelected(
+      (s) =>
+        new Set(
+          [...s].filter((id) =>
+            filtered.some((r) => r.id === id && !r.batchId),
+          ),
+        ),
+    );
+  }, [query.data]);
+  const shown = filtered.slice(page * 50, (page + 1) * 50);
+  const selectedRows = filtered.filter((r) => selected.has(r.id) && !r.batchId);
+  const directory = people.filter((p) =>
+    `${p.name} ${p.nric} ${p.bankName} ${p.bankAccount}`
+      .toLowerCase()
+      .includes(directorySearch.toLowerCase()),
+  );
+  const peopleSummary = useMemo(() => {
+    const groups = new Map<
+      number,
+      { name: string; records: PayrollRecord[] }
+    >();
+    for (const r of filtered) {
+      const group = groups.get(r.details.manpowerId) ?? {
+        name: r.details.name,
+        records: [],
+      };
+      group.records.push(r);
+      groups.set(r.details.manpowerId, group);
+    }
+    return [...groups].sort(
+      (a, b) => total(b[1].records) - total(a[1].records),
+    );
+  }, [filtered]);
+  const categorySummary = useMemo(() => {
+    const groups = new Map<string, PayrollRecord[]>();
+    for (const r of filtered)
+      groups.set(r.categoryName, [...(groups.get(r.categoryName) ?? []), r]);
+    return [...groups];
+  }, [filtered]);
+  const reported = filtered.filter((r) => r.batchId),
+    unreported = filtered.filter((r) => !r.batchId);
+  const years = [
+    ...new Set([
+      2026,
+      ...Array.from({ length: 7 }, (_, i) => new Date().getFullYear() - 3 + i),
+      year,
+      ...records.map((r) => r.details.year),
+    ]),
+  ].sort((a, b) => b - a);
+  async function mutate(action: () => Promise<unknown>, message: string) {
+    setBusy(true);
+    try {
+      await action();
+      await qc.invalidateQueries({ queryKey: ["freelance-payroll"] });
+      toast({ title: message });
+    } finally {
+      setBusy(false);
+    }
+  }
+  function fail(e: unknown) {
+    toast({
+      title: "Payroll action failed",
+      description: e instanceof Error ? e.message : "Please try again.",
+      variant: "destructive",
+    });
+  }
+  const reportTitle = `${year} · ${month === "all" ? "All months" : PAYROLL_MONTHS[Number(month) - 1]}`;
+  function openBatch(batch: PayrollBatch) {
+    setReportBatchId(batch.id);
+  }
+  return (
+    <div className="mx-auto w-full max-w-[1720px] px-5 py-5 sm:px-6 space-y-5">
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <p className="text-xs text-muted-foreground mb-1">
+            HR Administration
+          </p>
+          <h1 className="text-xl font-semibold flex items-center gap-2">
+            <Wallet className="h-5 w-5 text-primary" />
+            Independant Contractor Payroll
+          </h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            Track freelance manpower pay and approvals. Payment is managed in
+            batch reports.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!query.data || busy || reading || !canWrite}
+            onClick={() => upload.current?.click()}
+          >
+            <Upload className="w-3.5 h-3.5 mr-1.5" />
+            {reading ? "Reading workbook…" : "Import workbook"}
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => setTab("batches")}>
+            <FileDown className="w-3.5 h-3.5 mr-1.5" />
+            Batch reports
+          </Button>
+          <Button
+            size="sm"
+            disabled={!canWrite || busy || !query.data}
+            onClick={() => {
+              if (!people.length) {
+                setTab("manpower");
+                setPersonEditing("new");
+                toast({
+                  title: "Add manpower first",
+                  description:
+                    "Save their details, then create a payroll entry.",
+                });
+              } else setEditing("new");
+            }}
+          >
+            <Plus className="w-4 h-4 mr-1.5" />
+            New payroll
+          </Button>
+        </div>
+      </header>
+      <input
+        ref={upload}
+        type="file"
+        accept=".xlsx,.xls"
+        className="hidden"
+        aria-label="Import payroll workbook"
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (!file) return;
+          if (file.size > 10 * 1024 * 1024) {
+            fail(new Error("Choose a workbook smaller than 10 MB."));
+            return;
+          }
+          setReading(true);
+          try {
+            setPreview(await parsePayrollWorkbook(await file.arrayBuffer()));
+          } catch (e) {
+            fail(e);
+          } finally {
+            setReading(false);
+          }
+        }}
+      />
+      {query.isLoading ? (
+        <Card>
+          <Empty>Loading payroll tracker…</Empty>
+        </Card>
+      ) : query.isError ? (
+        <Card>
+          <div className="p-6 text-sm space-y-3">
+            <p role="alert" className="text-destructive">
+              {query.error.message}
+            </p>
+            <Button variant="outline" onClick={() => query.refetch()}>
+              Retry
+            </Button>
+          </div>
+        </Card>
+      ) : (
+        <>
+          <Tabs value={tab} onValueChange={setTab} className="space-y-4">
+            <TabsList className="h-auto flex-wrap justify-start gap-1">
+              <TabsTrigger value="overview">Overview</TabsTrigger>
+              <TabsTrigger value="register">Payroll Register</TabsTrigger>
+              <TabsTrigger value="batches">Payroll Batch Reports</TabsTrigger>
+              <TabsTrigger value="manpower">
+                Manpower &amp; Bank Details
+              </TabsTrigger>
+              <TabsTrigger value="references">Reference Lists</TabsTrigger>
+            </TabsList>
+            {(tab === "overview" || tab === "register") && (
+              <Card className="p-4 shadow-sm">
+                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+                  <PayrollField label="Payroll year">
+                    <select
+                      aria-label="Payroll year filter"
+                      className={payrollSelectClass}
+                      value={year}
+                      onChange={(e) => setYear(Number(e.target.value))}
+                    >
+                      {years.map((y) => (
+                        <option key={y} value={y}>
+                          {y}
+                        </option>
+                      ))}
+                    </select>
+                  </PayrollField>
+                  <PayrollField label="Payroll month">
+                    <select
+                      aria-label="Payroll month filter"
+                      className={payrollSelectClass}
+                      value={month}
+                      onChange={(e) => setMonth(e.target.value)}
+                    >
+                      <option value="all">All months</option>
+                      {PAYROLL_MONTHS.map((m, i) => (
+                        <option key={m} value={i + 1}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </PayrollField>
+                  <PayrollField label="Contract / Project">
+                    <select
+                      aria-label="Contract filter"
+                      className={payrollSelectClass}
+                      value={category}
+                      onChange={(e) => setCategory(e.target.value)}
+                    >
+                      <option value="all">All contracts / projects</option>
+                      {categories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </PayrollField>
+                  <PayrollField label="Payroll status">
+                    <select
+                      aria-label="Payroll status filter"
+                      className={payrollSelectClass}
+                      value={approval}
+                      onChange={(e) => setApproval(e.target.value)}
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="UNREPORTED">Unreported</option>
+                      <option value="REPORTED">Reported</option>
+                      <option value="APPROVED">Approved</option>
+                      <option value="PAID">Paid</option>
+                      <option value="REJECTED">Rejected</option>
+                    </select>
+                  </PayrollField>
+                  <div className="col-span-2">
+                    <PayrollField label="Search">
+                      <Input
+                        aria-label="Search payroll"
+                        placeholder="Name, NRIC, reference or PIC…"
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                      />
+                    </PayrollField>
+                  </div>
+                </div>
+                <div className="mt-3 flex items-center justify-between text-xs text-muted-foreground">
+                  <span>
+                    Summaries and reports follow these filters. Payroll month
+                    determines the reporting period.
+                  </span>
+                  <button
+                    className="text-primary hover:underline ml-3 shrink-0"
+                    onClick={() => {
+                      setMonth("all");
+                      setCategory("all");
+                      setApproval("all");
+                      setSearch("");
+                    }}
+                  >
+                    Reset filters
+                  </button>
+                </div>
+              </Card>
+            )}
+            <TabsContent value="overview" className="space-y-4">
+              <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                {[
+                  {
+                    label: "Total payroll",
+                    value: money(total(filtered)),
+                    sub: `${filtered.length} payroll entries`,
+                    icon: Wallet,
+                    color: "text-primary",
+                  },
+                  {
+                    label: "Reported payroll",
+                    value: money(total(reported)),
+                    sub: `${reported.length} entries in batch reports`,
+                    icon: CheckCircle2,
+                    color: "text-emerald-600",
+                  },
+                  {
+                    label: "Unreported payroll",
+                    value: money(total(unreported)),
+                    sub: `${unreported.length} entries awaiting batch reporting`,
+                    icon: Clock,
+                    color: "text-amber-600",
+                  },
+                  {
+                    label: "Manpower",
+                    value: String(peopleSummary.length),
+                    sub: `${unreported.length} entries not yet reported`,
+                    icon: Users,
+                    color: "text-violet-600",
+                  },
+                ].map((m) => (
+                  <Card key={m.label} className="p-4 shadow-sm">
+                    <div className="flex justify-between text-xs text-muted-foreground">
+                      <span>{m.label}</span>
+                      <m.icon className={`h-4 w-4 ${m.color}`} />
+                    </div>
+                    <p
+                      className={`text-2xl font-semibold mt-3 tabular-nums ${m.color}`}
+                    >
+                      {m.value}
+                    </p>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      {m.sub}
+                    </p>
+                  </Card>
+                ))}
+              </div>
+              {!filtered.length && (
+                <Card>
+                  <Empty>
+                    {records.length
+                      ? "No payroll entries match these filters."
+                      : "Start by adding manpower and creating a payroll entry, or import the reference workbook."}
+                  </Empty>
+                </Card>
+              )}
+              <div className="grid xl:grid-cols-2 gap-4">
+                <Card className="overflow-hidden shadow-sm">
+                  <h2 className="p-4 border-b text-sm font-semibold">
+                    Monthly payroll summary · {year}
+                  </h2>
+                  <SummaryTable
+                    label="Monthly payroll summary table"
+                    headers={[
+                      "Month",
+                      "Entries",
+                      "Reported (RM)",
+                      "Unreported (RM)",
+                      "Total (RM)",
+                    ]}
+                  >
+                    {PAYROLL_MONTHS.map((m, i) => {
+                      const rs = filtered.filter(
+                        (r) => r.details.month === i + 1,
+                      );
+                      return (
+                        <tr key={m}>
+                          <td className={td}>{m}</td>
+                          <td className={td}>{rs.length}</td>
+                          <td className={td}>
+                            {money(total(rs.filter((r) => r.batchId)))}
+                          </td>
+                          <td className={td}>
+                            {money(total(rs.filter((r) => !r.batchId)))}
+                          </td>
+                          <td className={`${td} font-semibold`}>
+                            {money(total(rs))}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    <tr className="bg-muted/40 font-semibold">
+                      <td className={td}>Grand total</td>
+                      <td className={td}>{filtered.length}</td>
+                      <td className={td}>{money(total(reported))}</td>
+                      <td className={td}>{money(total(unreported))}</td>
+                      <td className={td}>{money(total(filtered))}</td>
+                    </tr>
+                  </SummaryTable>
+                </Card>
+                <Card className="overflow-hidden shadow-sm">
+                  <h2 className="p-4 border-b text-sm font-semibold">
+                    Individual freelance payroll
+                  </h2>
+                  <div>
+                    <SummaryTable
+                      label="Individual payroll summary table"
+                      headers={["Name", "Entries", "Total (RM)"]}
+                    >
+                      {peopleSummary.map(([id, g]) => (
+                        <tr key={id}>
+                          <td className={td}>{g.name}</td>
+                          <td className={td}>{g.records.length}</td>
+                          <td className={`${td} font-semibold`}>
+                            {money(total(g.records))}
+                          </td>
+                        </tr>
+                      ))}
+                    </SummaryTable>
+                    {!peopleSummary.length && (
+                      <Empty>No manpower payroll in this period.</Empty>
+                    )}
+                  </div>
+                </Card>
+              </div>
+              <Card className="overflow-hidden shadow-sm">
+                <h2 className="p-4 border-b text-sm font-semibold">
+                  Contract / project payroll by month
+                </h2>
+                <SummaryTable
+                  label="Contract payroll by month table"
+                  headers={[
+                    "Contract / Project",
+                    ...PAYROLL_MONTHS.map((m) => m.slice(0, 3)),
+                    "Grand total",
+                  ]}
+                >
+                  {categorySummary.map(([name, rs]) => (
+                    <tr key={name}>
+                      <td className={`${td} min-w-56`}>{name}</td>
+                      {PAYROLL_MONTHS.map((m, i) => (
+                        <td className={`${td} whitespace-nowrap`} key={m}>
+                          {total(
+                            rs.filter((r) => r.details.month === i + 1),
+                          ).toLocaleString("en-MY", {
+                            minimumFractionDigits: 2,
+                          })}
+                        </td>
+                      ))}
+                      <td className={`${td} font-semibold whitespace-nowrap`}>
+                        {money(total(rs))}
+                      </td>
+                    </tr>
+                  ))}
+                </SummaryTable>
+                {!categorySummary.length && (
+                  <Empty>No contract / project payroll in this period.</Empty>
+                )}
+              </Card>
+            </TabsContent>
+            <TabsContent value="register">
+              <Card className="overflow-hidden shadow-sm">
+                <div className="p-4 border-b flex flex-wrap justify-between items-center gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold">Payroll register</h2>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      {filtered.length} entries · {money(total(filtered))}
+                      {selectedRows.length
+                        ? ` · ${selectedRows.length} selected`
+                        : ""}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      disabled={!canWrite || busy || !selectedRows.length}
+                      onClick={() => setBatchRows(selectedRows)}
+                    >
+                      <FileDown className="w-3.5 h-3.5 mr-1.5" />
+                      Create batch report ({selectedRows.length})
+                    </Button>
+                  </div>
+                </div>
+                <p className="px-4 py-3 text-xs text-muted-foreground border-b">
+                  Select entries to create a batch report. Green dots indicate
+                  entries already included in a batch; these cannot be selected
+                  again.
+                </p>
+                <SummaryTable
+                  label="Payroll register table"
+                  headers={[
+                    "Select",
+                    "Manpower",
+                    "Contract / Reference",
+                    "Pay details",
+                    "Grand total",
+                    "Payroll period",
+                    "Payroll status",
+                    "Actions",
+                  ]}
+                >
+                  {shown.map((r) => (
+                    <tr key={r.id} className="hover:bg-muted/20">
+                      <td className="w-12 min-w-12 max-w-12 px-2 py-2.5 text-center align-top">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select payroll ${r.id}`}
+                          checked={selected.has(r.id)}
+                          disabled={!canWrite || busy || Boolean(r.batchId)}
+                          title={
+                            r.batchId
+                              ? `Already reported in ${payrollBatchNumber(r.batchId)}`
+                              : "Select for a batch report"
+                          }
+                          onChange={(e) =>
+                            setSelected((s) => {
+                              const n = new Set(s);
+                              if (e.target.checked) n.add(r.id);
+                              else n.delete(r.id);
+                              return n;
+                            })
+                          }
+                        />
+                        {r.batchId && (
+                          <button
+                            className="mx-auto mt-1 flex h-4 w-4 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                            aria-label={`View reported batch ${payrollBatchNumber(r.batchId)}`}
+                            title={`Reported in ${payrollBatchNumber(r.batchId)}`}
+                            onClick={() => {
+                              setTab("batches");
+                              const batch = batches.find(
+                                (batch) => batch.id === r.batchId,
+                              );
+                              if (batch) openBatch(batch);
+                            }}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="h-2.5 w-2.5 rounded-full bg-emerald-500 dark:bg-emerald-400"
+                            />
+                          </button>
+                        )}
+                      </td>
+                      <td className={`${td} min-w-44`}>
+                        <p className="font-medium">{r.details.name}</p>
+                        <p className="text-muted-foreground mt-1">
+                          {r.details.position}
+                        </p>
+                        <p className="text-muted-foreground">
+                          {r.details.bankName} · {r.details.bankAccount}
+                        </p>
+                      </td>
+                      <td className={`${td} min-w-44`}>
+                        <p>{r.categoryName}</p>
+                        <p className="font-medium mt-1">
+                          {r.details.reference}
+                        </p>
+                        <p className="text-muted-foreground">
+                          PIC: {r.details.pic}
+                        </p>
+                      </td>
+                      <td className={`${td} min-w-36`}>
+                        <p>
+                          {r.details.mode === "hourly"
+                            ? `${money(r.details.rate)} / hour`
+                            : "Lump sum"}
+                        </p>
+                        {r.details.mode === "hourly" && (
+                          <p className="text-muted-foreground">
+                            1× {r.details.hours1} · 1.5× {r.details.hours15} ·
+                            2× {r.details.hours2}
+                          </p>
+                        )}
+                        <p className="text-muted-foreground">
+                          Subtotal: {money(r.subtotal)}
+                        </p>
+                        {(r.details.adjustment !== 0 ||
+                          r.details.adjustment2 !== 0) && (
+                          <p className="text-muted-foreground">
+                            Adjustments:{" "}
+                            {money(
+                              r.details.adjustment + r.details.adjustment2,
+                            )}
+                          </p>
+                        )}
+                      </td>
+                      <td className={`${td} font-semibold whitespace-nowrap`}>
+                        {money(r.grandTotal)}
+                      </td>
+                      <td className={`${td} whitespace-nowrap`}>
+                        <p className="text-muted-foreground">
+                          {PAYROLL_MONTHS[r.details.month - 1]} {r.details.year}
+                        </p>
+                      </td>
+                      <td className={`${td} min-w-36`}>
+                        <Status
+                          record={r}
+                          batch={
+                            r.batchId ? batchById.get(r.batchId) : undefined
+                          }
+                        />
+                      </td>
+                      <td className={td}>
+                        <div className="flex gap-1">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7"
+                            title={
+                              r.batchId
+                                ? "Reported payroll cannot be edited"
+                                : "Edit payroll"
+                            }
+                            aria-label={`Edit payroll ${r.id}`}
+                            disabled={!canWrite || busy || Boolean(r.batchId)}
+                            onClick={() => setEditing(r)}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-destructive"
+                            title={
+                              r.batchId
+                                ? "Reported payroll cannot be deleted"
+                                : "Delete payroll"
+                            }
+                            aria-label={`Delete payroll ${r.id}`}
+                            disabled={!canWrite || busy || Boolean(r.batchId)}
+                            onClick={() => setConfirmation({ rows: [r] })}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </SummaryTable>
+                {!filtered.length && (
+                  <Empty>
+                    No payroll entries found. Add a payroll entry or adjust the
+                    filters.
+                  </Empty>
+                )}
+                <div className="p-3 border-t flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
+                  <div className="flex gap-3">
+                    <button
+                      className="hover:text-primary"
+                      disabled={!canWrite || busy}
+                      onClick={() =>
+                        setSelected(
+                          (s) =>
+                            new Set([
+                              ...s,
+                              ...shown
+                                .filter((r) => !r.batchId)
+                                .map((r) => r.id),
+                            ]),
+                        )
+                      }
+                    >
+                      Select this page
+                    </button>
+                    <button
+                      className="hover:text-primary"
+                      onClick={() => setSelected(new Set())}
+                    >
+                      Clear selection
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={page === 0}
+                      onClick={() => setPage((p) => p - 1)}
+                    >
+                      Previous
+                    </Button>
+                    <span>
+                      Page {page + 1} of{" "}
+                      {Math.max(1, Math.ceil(filtered.length / 50))}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={(page + 1) * 50 >= filtered.length}
+                      onClick={() => setPage((p) => p + 1)}
+                    >
+                      Next
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+            </TabsContent>
+            <TabsContent value="batches">
+              <PayrollBatchReports batches={batches} onOpen={openBatch} />
+            </TabsContent>
+            <TabsContent value="manpower">
+              <Card className="overflow-hidden shadow-sm">
+                <div className="p-4 border-b flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold">
+                      Manpower &amp; bank details
+                    </h2>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      {people.length} people · reusable details for payroll
+                      entry
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <Input
+                      aria-label="Search manpower"
+                      placeholder="Search manpower…"
+                      value={directorySearch}
+                      onChange={(e) => setDirectorySearch(e.target.value)}
+                    />
+                    <Button
+                      size="sm"
+                      disabled={!canWrite || busy}
+                      onClick={() => setPersonEditing("new")}
+                    >
+                      <Plus className="w-4 h-4 mr-1" />
+                      Add manpower
+                    </Button>
+                  </div>
+                </div>
+                <SummaryTable
+                  label="Manpower and bank details table"
+                  headers={[
+                    "Name",
+                    "NRIC",
+                    "Bank Name",
+                    "Account No.",
+                    "Position",
+                    "Remark",
+                    "Actions",
+                  ]}
+                >
+                  {directory
+                    .slice(peoplePage * 50, (peoplePage + 1) * 50)
+                    .map((p) => (
+                      <tr key={p.id}>
+                        <td className={`${td} font-medium`}>{p.name}</td>
+                        <td className={td}>{p.nric || "—"}</td>
+                        <td className={td}>{p.bankName || "—"}</td>
+                        <td className={`${td} font-mono`}>
+                          {p.bankAccount || "—"}
+                        </td>
+                        <td className={td}>{p.position || "—"}</td>
+                        <td className={`${td} max-w-72`}>{p.remark || "—"}</td>
+                        <td className={td}>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={!canWrite || busy}
+                            onClick={() => setPersonEditing(p)}
+                          >
+                            Edit
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                </SummaryTable>
+                {!directory.length && (
+                  <Empty>
+                    No manpower found. Add a person to begin recording payroll.
+                  </Empty>
+                )}
+                <div className="p-3 border-t flex items-center justify-end gap-3 text-xs">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!peoplePage}
+                    onClick={() => setPeoplePage((p) => p - 1)}
+                  >
+                    Previous
+                  </Button>
+                  <span>
+                    Page {peoplePage + 1} of{" "}
+                    {Math.max(1, Math.ceil(directory.length / 50))}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={(peoplePage + 1) * 50 >= directory.length}
+                    onClick={() => setPeoplePage((p) => p + 1)}
+                  >
+                    Next
+                  </Button>
+                </div>
+              </Card>
+            </TabsContent>
+            <TabsContent value="references">
+              <Card className="overflow-hidden shadow-sm">
+                <div className="p-4 border-b flex justify-between items-center gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold">
+                      Contract / project categories
+                    </h2>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Dropdown options based on the workbook Reference sheet.
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    disabled={!canWrite || busy}
+                    onClick={() => setCategoryEditing("new")}
+                  >
+                    <Plus className="w-4 h-4 mr-1" />
+                    Add category
+                  </Button>
+                </div>
+                <SummaryTable
+                  label="Payroll reference lists table"
+                  headers={[
+                    "Contract / Project / Miscellaneous",
+                    "Department in charge",
+                    "Actions",
+                  ]}
+                >
+                  {categories.map((c) => (
+                    <tr key={c.id}>
+                      <td className={td}>{c.name}</td>
+                      <td className={td}>{c.department}</td>
+                      <td className={td}>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={!canWrite || busy}
+                          onClick={() => setCategoryEditing(c)}
+                        >
+                          Edit
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </SummaryTable>
+              </Card>
+              <Card className="mt-4 p-4 text-sm space-y-2 shadow-sm">
+                <h2 className="font-semibold">Payroll guidelines</h2>
+                <p className="text-muted-foreground">
+                  Use a category from the reference list and enter the SRF,
+                  project code or reference number for each payroll. Choose
+                  hourly pay with hours at 1.0×, 1.5× and 2.0×, or enter a lump
+                  sum. Negative adjustments deduct pay; positive adjustments add
+                  to it.
+                </p>
+                <p className="text-muted-foreground">
+                  Prepared, Reviewed and Management approval signatures are
+                  collected through Show report. HR finalises the report and
+                  sends it for payment. Register statuses follow the batch:
+                  Reported, Approved, then Paid when HR sends for payment in
+                  Finalisation. The expected payment date is entered in the
+                  final flow.
+                </p>
+                <p className="text-muted-foreground">
+                  Select unreported entries in Payroll Register and choose
+                  Create batch report. Saved reports appear in Payroll Batch
+                  Reports, with PDF download and approval lines. Each entry can
+                  belong to one batch only; reports retain the details as saved.
+                </p>
+              </Card>
+            </TabsContent>
+          </Tabs>
+        </>
+      )}
+      {editing && (
+        <PayrollEntryDialog
+          key={editing === "new" ? "new" : editing.id}
+          record={editing}
+          people={people}
+          categories={categories}
+          year={year}
+          busy={busy}
+          onClose={() => setEditing(null)}
+          onSave={async (p) => {
+            await mutate(
+              () => savePayroll(p, editing === "new" ? undefined : editing),
+              "Payroll saved",
+            );
+            setYear(p.year);
+            setTab("register");
+            setEditing(null);
+          }}
+        />
+      )}
+      {personEditing && (
+        <ManpowerDialog
+          key={personEditing === "new" ? "new" : personEditing.id}
+          person={personEditing}
+          busy={busy}
+          onClose={() => setPersonEditing(null)}
+          onSave={async (p) => {
+            const person = personEditing === "new" ? undefined : personEditing;
+            await mutate(
+              () => saveManpower(p, person?.id, person?.version),
+              "Manpower saved",
+            );
+            setPersonEditing(null);
+          }}
+        />
+      )}
+      {categoryEditing && (
+        <CategoryDialog
+          key={categoryEditing === "new" ? "new" : categoryEditing.id}
+          category={categoryEditing}
+          busy={busy}
+          onClose={() => setCategoryEditing(null)}
+          onSave={async (p) => {
+            const c = categoryEditing === "new" ? undefined : categoryEditing;
+            await mutate(
+              () => saveCategory(p, c?.id, c?.version),
+              "Category saved",
+            );
+            setCategoryEditing(null);
+          }}
+        />
+      )}
+      {reportBatchId !== null && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !reportBusy) setReportBatchId(null);
+          }}
+        >
+          <DialogContent className="w-[calc(100vw-1.5rem)] max-w-none sm:max-w-[96vw] max-h-[94vh] overflow-y-auto p-0">
+            <DialogHeader className="sr-only">
+              <DialogTitle>Payroll batch report</DialogTitle>
+              <DialogDescription>
+                Prepare, review, approve and finalise this payroll report in
+                four steps.
+              </DialogDescription>
+            </DialogHeader>
+            <PayrollBatchWorkflowContent
+              key={reportBatchId}
+              id={reportBatchId}
+              onClose={() => setReportBatchId(null)}
+              onBusyChange={setReportBusy}
+            />
+          </DialogContent>
+        </Dialog>
+      )}
+      {batchRows && (
+        <PayrollBatchDialog
+          rows={batchRows}
+          defaultName={reportTitle}
+          busy={busy}
+          onClose={() => setBatchRows(null)}
+          onCreate={async (name) => {
+            try {
+              let saved: PayrollBatch | undefined;
+              await mutate(async () => {
+                saved = await createPayrollBatch(name, batchRows);
+              }, "Batch report saved");
+              setSelected(new Set());
+              setBatchRows(null);
+              setTab("batches");
+            } catch (error) {
+              await qc.invalidateQueries({ queryKey: ["freelance-payroll"] });
+              setBatchRows(null);
+              fail(error);
+            }
+          }}
+        />
+      )}
+      {confirmation && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !busy) setConfirmation(null);
+          }}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Delete payroll entry?</DialogTitle>
+              <DialogDescription>
+                This removes the payroll entry for{" "}
+                {confirmation.rows[0].details.name},{" "}
+                {money(confirmation.rows[0].grandTotal)}. This cannot be undone.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => setConfirmation(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                disabled={busy}
+                onClick={async () => {
+                  try {
+                    await mutate(
+                      () => deletePayroll(confirmation.rows[0]),
+                      "Payroll deleted",
+                    );
+                    setConfirmation(null);
+                  } catch (error) {
+                    await qc.invalidateQueries({
+                      queryKey: ["freelance-payroll"],
+                    });
+                    setConfirmation(null);
+                    fail(error);
+                  }
+                }}
+              >
+                {busy ? "Deleting…" : "Delete"}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+      {preview && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !busy) setPreview(null);
+          }}
+        >
+          <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Review workbook import</DialogTitle>
+              <DialogDescription>
+                Only the valid rows shown in this count will be imported.
+                Existing unchanged source rows are skipped. Existing manpower
+                details are preserved.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="grid grid-cols-3 gap-3 text-sm">
+              <Card className="p-3">
+                <p className="text-xs text-muted-foreground">
+                  Valid payroll rows
+                </p>
+                <strong>
+                  {preview.data.records.length} / {preview.sourceRows}
+                </strong>
+              </Card>
+              <Card className="p-3">
+                <p className="text-xs text-muted-foreground">
+                  Recorded payroll total
+                </p>
+                <strong>{money(preview.total)}</strong>
+              </Card>
+              <Card className="p-3">
+                <p className="text-xs text-muted-foreground">
+                  Directory records
+                </p>
+                <strong>{preview.data.manpower.length}</strong>
+              </Card>
+            </div>
+            {preview.issues.length > 0 && (
+              <div className="rounded border border-destructive/30 p-3">
+                <h3 className="text-sm font-semibold text-destructive">
+                  {preview.issues.length} excluded rows — review in the source
+                  file
+                </h3>
+                <div className="max-h-40 overflow-y-auto text-xs mt-2 space-y-1">
+                  {preview.issues.map((issue, i) => (
+                    <p key={i}>{issue}</p>
+                  ))}
+                </div>
+              </div>
+            )}
+            {preview.warnings.length > 0 && (
+              <details className="text-sm rounded border p-3">
+                <summary className="cursor-pointer font-medium">
+                  {preview.warnings.length} source data notes
+                </summary>
+                <div className="max-h-40 overflow-y-auto text-xs mt-2 space-y-1">
+                  {preview.warnings.map((issue, i) => (
+                    <p key={i}>{issue}</p>
+                  ))}
+                </div>
+              </details>
+            )}
+            <p className="text-xs text-muted-foreground">
+              Imports retain the source payroll month and recorded Grand Total.
+              Imported entries await approval. Payment status and date are
+              decided when creating a batch report. Manual source totals are
+              kept as lump sums when they differ from the hourly formula.
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => setPreview(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                disabled={busy || !canWrite || !preview.data.records.length}
+                onClick={async () => {
+                  try {
+                    await mutate(async () => {
+                      const result = await importPayroll(preview.data);
+                      toast({
+                        title: `${result.added} payroll entries imported`,
+                        description: `${result.skipped} unchanged source rows skipped; ${result.peopleAdded} manpower records added.`,
+                      });
+                    }, "Workbook import complete");
+                    setPreview(null);
+                  } catch (e) {
+                    fail(e);
+                  }
+                }}
+              >
+                {busy
+                  ? "Importing…"
+                  : `Import ${preview.data.records.length} valid rows`}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+    </div>
+  );
+}

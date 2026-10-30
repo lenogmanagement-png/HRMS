@@ -1,4 +1,11 @@
-import { pgTable, text, serial, integer, timestamp } from "drizzle-orm/pg-core";
+import {
+  pgTable,
+  text,
+  serial,
+  integer,
+  timestamp,
+  boolean,
+} from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 // companyType: "lenog" | "other"
@@ -17,6 +24,8 @@ export const usersTable = pgTable("users", {
   // grouped user directory card. Free text, admin-editable, separate from
   // department/sub-department which drive access control and grouping.
   position: text("position"),
+  isManagement: boolean("is_management").notNull().default(false),
+  isPayrollHr: boolean("is_payroll_hr").notNull().default(false),
   email: text("email").notNull().unique(),
   // Secondary contact address shown on the account profile. Never used to
   // log in or to identify the account — `email` alone is the unique key —
@@ -104,6 +113,8 @@ export const insertUserSchema = createInsertSchema(usersTable)
     id: true,
     passwordHash: true,
     role: true,
+    isManagement: true,
+    isPayrollHr: true,
     status: true,
     moduleAccess: true,
     moduleViewOnly: true,

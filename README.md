@@ -2,8 +2,9 @@
 
 The HRMS module, split out of the Operation Department system (ODOS) into its
 own project. Same stack: pnpm workspace, Express 5 API, React + Vite front end,
-Drizzle ORM on PostgreSQL. It is **not linked** to ODOS — the two hold separate
-copies of their data.
+Drizzle ORM on PostgreSQL. The two hold separate copies of their data; the
+one link is the external manpower table, which HRMS sends to ODOS (see
+[External Administration](#external-administration)).
 
 ## What's in it
 
@@ -97,6 +98,130 @@ never cleared, so your own sign-in survives a reseed.
 It also adds three demo accounts, insert-only, for dev login's **Sign in as**:
 `hr.super@example.test` (sees salary bands), `editor@example.test` (HRMS edit)
 and `viewer@example.test` (HRMS view-only).
+
+## Dummy IC payroll
+
+Run `node scripts/seed-ic-payroll.mjs` to add 12 fictional contractors, 3 demo
+categories and 120 payroll entries covering January–October 2026. Use
+`--dry-run` to validate the data without saving it. The script refuses
+`NODE_ENV=production`, adds missing demo records only, and can be rerun without
+duplicates or overwriting existing records.
+
+Open **HR Administration → Independant Contractor Payroll** and select **2026**.
+Names, categories, reference numbers, NRICs and bank accounts are labeled
+`DEMO`; remarks also identify dummy data. Examples cover hourly pay, overtime,
+lump sums, allowances, deductions and approvals. Payment is decided when a
+batch report is finalised.
+Approval is decided on batch reports, not on individual register entries.
+Historical demo entry approvals are not treated as batch approvals.
+This script does not create users or initiate payments.
+
+## IC payroll batch reports
+
+In **Payroll Register**, select unreported entries and choose **Create batch
+report**. Save a report name, then click **Show report** in **Payroll Batch
+Reports**. It opens an in-page modal with four pages, keeping the payroll page open behind it:
+
+1. **Prepared by:** review the report and click **Sign as Prepared by**.
+2. **Reviewed by:** sign the reviewed report.
+3. **Approved by:** only a user with **Management** approval permission may sign.
+4. **Finalisation:** an **HR payroll user** enters the expected payment date and
+   clicks **Send for Payment**. This marks the batch **Paid** and replaces its
+   previous payment date with the expected date entered here.
+
+Signing is sequential. Each signature records the signed-in user, their Position / Title and server
+timestamp, with a copy of their registered signature image. If no image is
+registered, the report stamps **Signed**. The uploaded Lenog company chop is
+automatically overlaid on each signature, including the Signed fallback,
+in the preview, printout and PDF. New signatures retain a copy of that chop.
+Signed steps and finalisation cannot
+be repeated. The PDF includes all three signatures and finalisation details.
+
+Under **Admin → Users**, open a user’s settings and use **Signature depository
+& payroll roles** to upload/remove a PNG/JPEG signature (up to 256 KB), assign
+**Management** approval and/or **HR payroll finalisation**. Only super admins
+can manage these settings. Signing/finalisation also require HR Administration
+edit access. Changing a stored signature does not change already signed reports.
+
+The register shows a green dot for entries included in a batch. Its status is
+**Reported** when included, **Approved** after Management signs, and **Paid**
+after HR sends for payment. Entries outside a batch are **Unreported**.
+Reported entries cannot be selected again, edited or deleted. Batch creation
+and signing use transactions and version checks to prevent duplicate actions.
+Historical approval metadata is retained, but the new signing steps must be
+completed before finalisation.
+
+Run `node scripts/migrate-freelance-payroll.mjs` when upgrading an existing database.
+Validation: `node scripts/payroll-workflow.integration.mjs`, or
+`PAYROLL_WORKFLOW_BROWSER=1 node scripts/payroll-workflow.integration.mjs` with
+Chromium debugging available on local port 9222. Tests use disposable local
+PostgreSQL storage, never the configured application database.
+
+## External Administration
+
+Under **HR Administration → External Administration**:
+
+- **Manpower Database** — the master table of external manpower (CTR,
+  freelance and others): who they are, which project location they are
+  attached to, contract term and dates, level, basic salary, employer EPF, SOCSO
+  and EIS, and allowances. Age is worked out from a 12-digit Malaysian IC number; for a
+  passport or other ID it is typed in.
+- **Project Locations** — the list behind the "Attached To" drop-down. A
+  location still holding manpower cannot be deleted.
+
+Both follow HR Administration access (view-only users can read but not
+change). Run `node scripts/migrate-external-manpower.mjs` once per database to
+create the tables; it is safe to run again.
+
+### Sync to ODOS
+
+HRMS is the only editor of the external manpower fields; ODOS receives them and
+decides everything else (contracts, placements, payroll, status). The code is
+`artifacts/api-server/src/lib/odosSync.ts`.
+
+- **Push.** Every add, edit or delete — and a project location rename, which
+  re-sends everyone attached to it — writes an outbox row in the same
+  transaction, then is POSTed to ODOS signed with HMAC-SHA256. A failed send
+  is retried with backoff (up to hourly) until ODOS accepts it.
+- **Pull.** ODOS can fetch the whole table at
+  `GET /api/integrations/odos/v1/external-manpower` with
+  `Authorization: Bearer <ODOS_SYNC_SECRET>`, for its first load and to repair
+  anything missed while this autoscaled server was asleep.
+- **Ordering.** Each record carries a `seq`; ODOS applies a change only if its
+  seq is newer than the one it holds, so retries and overlaps are harmless.
+- **What ODOS does with it** (agreed with the user, October 2026):
+  - Links a person to their ODOS placements by the imported ODOS ids first,
+    else by IC when exactly one HRMS person has it. A link, once made, stays,
+    and a worker later added to another contract with the same IC follows it.
+    ODOS never creates placements.
+  - Overwrites on linked placements: position, location (attached to),
+    Contract PIC (as ODOS's Contract Owner), contract start and end dates,
+    phone and remark.
+  - Does **not** overwrite name, IC number or basic salary: ODOS's claims and
+    payroll match workers by name and use the IC (age) and salary directly.
+    ODOS stores HRMS's values and shows them beside its own where they differ.
+    Contract term, level, employer EPF/SOCSO/EIS and allowances are stored and
+    shown only; ODOS calculates its own statutory figures.
+  - A delete in HRMS sets the linked placements Inactive ("Removed in HRMS");
+    the rows and payroll history stay.
+  - ODOS pulls the full list every 15 minutes while awake, and will not treat
+    people as deleted from a snapshot that is empty, unreadable, or missing
+    more than max(5, 25%) of them at once — it reports that to its admin.
+
+Secrets (both required; the link stays off until they are set):
+
+| Secret | Value |
+| --- | --- |
+| `ODOS_SYNC_URL` | `https://contract-finance-dashboard.replit.app/api/integrations/hrms/v1/external-manpower` |
+| `ODOS_SYNC_SECRET` | A random value of 32+ characters, identical in ODOS's Secrets (e.g. `openssl rand -hex 32`) |
+
+The Manpower Database page shows whether ODOS is receiving. Super admins also
+get **Test connection**, **Send all again**, and **Import from ODOS** — the
+one-time copy of ODOS's existing manpower from the `.json` file ODOS exports.
+The import checks every record first and imports nothing if any is invalid;
+people already imported are skipped, so re-uploading is safe. ODOS has no
+contract term or level, so the super admin picks one for everyone imported, for
+HR to correct afterwards.
 
 ## The company register
 

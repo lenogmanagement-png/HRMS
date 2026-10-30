@@ -1,9 +1,12 @@
 import { Router, type IRouter } from "express";
+import freelancePayrollRouter from "./freelancePayroll";
+import externalManpowerRouter from "./externalManpower";
 import healthRouter from "./health";
 import authRouter from "./auth";
 import ssoAuthRouter from "./ssoAuth";
 import devAuthRouter from "./devAuth";
 import lenogIntegrationRouter from "./lenogIntegration";
+import odosIntegrationRouter from "./odosIntegration";
 import adminUsersRouter from "./adminUsers";
 import companiesRouter from "./companies";
 import subDepartmentsRouter from "./subDepartments";
@@ -28,9 +31,14 @@ router.use(devAuthRouter);
 // Lenog's server-to-server calls carry their own Bearer JWT instead of a
 // session; the admin test route in the same router guards itself.
 router.use(lenogIntegrationRouter);
+// ODOS pulls the external manpower table with its shared-secret Bearer
+// token; the admin routes in the same router guard themselves.
+router.use(odosIntegrationRouter);
 // Everything below requires an approved, authenticated user. View-only is
 // enforced by each HRMS router's requireModule("hrms") gate.
 router.use(requireAuth);
+router.use(freelancePayrollRouter);
+router.use(externalManpowerRouter);
 router.use(adminUsersRouter);
 router.use(companiesRouter);
 router.use(subDepartmentsRouter);

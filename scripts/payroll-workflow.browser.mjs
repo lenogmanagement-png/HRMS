@@ -1,0 +1,369 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+const api = process.env.PAYROLL_QA_API,
+  batchId = Number(process.env.PAYROLL_QA_BATCH),
+  rowId = Number(process.env.PAYROLL_QA_ROW);
+assert.ok(api?.startsWith("http://127.0.0.1:"));
+let actor = "preparer";
+const sessions = [],
+  errors = [];
+const actors = {
+  admin: { id: 1, lastName: "Admin", role: "super_admin" },
+  preparer: { id: 2, lastName: "Preparer" },
+  reviewer: { id: 3, lastName: "Reviewer" },
+  manager: { id: 4, lastName: "Manager", isManagement: true },
+  hr: { id: 5, lastName: "Hr", isPayrollHr: true },
+};
+async function connect(target) {
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((r) => ws.addEventListener("open", r, { once: true }));
+  let seq = 0;
+  const pending = new Map();
+  const cmd = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = ++seq;
+      pending.set(id, { resolve, reject });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+  ws.addEventListener("message", async (e) => {
+    const m = JSON.parse(e.data);
+    if (m.id) {
+      const p = pending.get(m.id);
+      pending.delete(m.id);
+      if (p) m.error ? p.reject(m.error) : p.resolve(m.result);
+    }
+    if (m.method === "Runtime.exceptionThrown")
+      errors.push(
+        m.params.exceptionDetails.exception?.description ||
+          m.params.exceptionDetails.text,
+      );
+    if (m.method === "Fetch.requestPaused") {
+      const p = m.params,
+        url = new URL(p.request.url);
+      let status = 200,
+        body;
+      try {
+        if (url.pathname === "/api/auth/me")
+          body = {
+            user: {
+              id: actors[actor].id,
+              firstName: "QA",
+              lastName: actors[actor].lastName,
+              role: actors[actor].role || "user",
+              status: "approved",
+              email: actor + "@example.test",
+              companyType: "lenog",
+              moduleAccess: ["hr-administration"],
+              moduleViewOnly: [],
+              isManagement: actors[actor].isManagement || false,
+              isPayrollHr: actors[actor].isPayrollHr || false,
+            },
+          };
+        else if (url.pathname === "/api/auth/sso/config")
+          body = { enabled: false, portalUrl: null };
+        else {
+          const r = await fetch(
+            api + url.pathname.replace(/^\/api/, "") + url.search,
+            {
+              method: p.request.method,
+              headers: {
+                "content-type": "application/json",
+                "x-qa-role": actor,
+              },
+              ...(p.request.postData ? { body: p.request.postData } : {}),
+            },
+          );
+          status = r.status;
+          body = status === 204 ? null : await r.json();
+        }
+        await cmd("Fetch.fulfillRequest", {
+          requestId: p.requestId,
+          responseCode: status,
+          responseHeaders: [
+            { name: "Content-Type", value: "application/json" },
+          ],
+          body: Buffer.from(body === null ? "" : JSON.stringify(body)).toString(
+            "base64",
+          ),
+        });
+      } catch (e) {
+        errors.push(String(e));
+        await cmd("Fetch.failRequest", {
+          requestId: p.requestId,
+          errorReason: "Failed",
+        });
+      }
+    }
+  });
+  const evaluate = async (expression) => {
+    const r = await cmd("Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+      userGesture: true,
+      awaitPromise: true,
+    });
+    if (r.exceptionDetails) throw Error(JSON.stringify(r.exceptionDetails));
+    return r.result.value;
+  };
+  const wait = async (expression) => {
+    for (let i = 0; i < 300; i++) {
+      if (await evaluate(expression)) return;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw Error("Timed out: " + expression);
+  };
+  const click = async (text) => {
+    await wait(
+      `[...document.querySelectorAll('button')].some(b=>b.textContent.trim()===${JSON.stringify(text)}&&!b.disabled)`,
+    );
+    await evaluate(
+      `(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)}&&!b.disabled);b.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}));b.click()})()`,
+    );
+  };
+  const fill = async (selector, value) =>
+    evaluate(
+      `(()=>{const e=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`,
+    );
+  await cmd("Page.enable");
+  await cmd("Runtime.enable");
+  await cmd("Fetch.enable", { patterns: [{ urlPattern: "*/api/*" }] });
+  const s = { ws, cmd, evaluate, wait, click, fill, target };
+  sessions.push(s);
+  return s;
+}
+const mainTarget = await (
+  await fetch("http://127.0.0.1:9222/json/new?about:blank", { method: "PUT" })
+).json();
+let main, popup;
+const number = "IC-" + String(batchId).padStart(6, "0"),
+  url = `http://127.0.0.1:24452/hr-administration/payroll-batches/${batchId}/report`;
+async function reloadAs(role) {
+  actor = role;
+  await main.cmd("Page.navigate", {
+    url: "http://127.0.0.1:24452/hr-administration/independant-contractor-payroll",
+  });
+  await main.wait(
+    `document.body?.innerText.includes('Monthly payroll summary')`,
+  );
+  await main.click("Payroll Batch Reports");
+  await main.wait(
+    `document.querySelector('[aria-label="Show report ${number}"]') !== null`,
+  );
+  await main.evaluate(
+    `document.querySelector('[aria-label="Show report ${number}"]').click()`,
+  );
+  await main.wait(
+    `document.querySelector('[role="dialog"] [aria-label="Report flows"]') !== null`,
+  );
+  popup = main;
+}
+
+try {
+  main = await connect(mainTarget);
+  await main.cmd("Page.navigate", {
+    url: "http://127.0.0.1:24452/hr-administration/independant-contractor-payroll",
+  });
+  await main.wait(
+    `document.body?.innerText.includes('Monthly payroll summary')`,
+  );
+  await main.click("Payroll Batch Reports");
+  await main.wait(
+    `document.querySelector('[aria-label="Show report ${number}"]') !== null`,
+  );
+  await main.evaluate(
+    `document.querySelector('[aria-label="Show report ${number}"]').click()`,
+  );
+  popup = main;
+  await popup.wait(
+    `document.querySelector('[role="dialog"] [aria-label="Report flows"]') !== null`,
+  );
+  assert.ok(
+    await popup.evaluate(
+      `window.location.pathname.endsWith('/independant-contractor-payroll') && !!document.querySelector('[role="dialog"]')`,
+    ),
+    "Report must open inside the existing payroll page",
+  );
+  const pageTargets = (await main.cmd("Target.getTargets")).targetInfos.filter(
+    (target) => target.type === "page",
+  );
+  assert.ok(
+    !pageTargets.some((target) =>
+      target.url.includes(`/payroll-batches/${batchId}/report`),
+    ),
+    "Show report must not open another browser window",
+  );
+  await popup.click("Sign as Prepared by");
+  await popup.wait(
+    `document.querySelector('[role="dialog"]')?.innerText.includes('Flow 2: Reviewed by')`,
+  );
+  assert.equal(
+    await popup.evaluate(
+      `document.querySelectorAll('[role="dialog"] img[alt^="Company chop"]').length`,
+    ),
+    1,
+  );
+  assert.ok(
+    await popup.evaluate(
+      `document.querySelector('img[alt="Prepared by: QA Preparer"]')!==null`,
+    ),
+  );
+  await reloadAs("reviewer");
+  await popup.click("Sign as Reviewed by");
+  await popup.wait(
+    `document.querySelector('[role="dialog"]')?.innerText.includes('Flow 3: Approved by')`,
+  );
+  assert.equal(
+    await popup.evaluate(
+      `document.querySelectorAll('[role="dialog"] img[alt^="Company chop"]').length`,
+    ),
+    2,
+  );
+  assert.ok(
+    await popup.evaluate(
+      `document.querySelectorAll('[aria-label="Report flows"] button').length===4`,
+    ),
+  );
+  assert.ok(
+    await popup.evaluate(
+      `[...document.querySelectorAll('button')].find(b=>b.textContent==='Sign as Approved by').disabled`,
+    ),
+  );
+  assert.ok(
+    await popup.evaluate(`document.body?.innerText.includes('Signed')`),
+  );
+  await reloadAs("manager");
+  await popup.click("Sign as Approved by");
+  await popup.wait(
+    `document.querySelector('[role="dialog"]')?.innerText.includes('Flow 4: Finalisation')`,
+  );
+  assert.equal(
+    await popup.evaluate(
+      `document.querySelectorAll('[role="dialog"] img[alt^="Company chop"]').length`,
+    ),
+    3,
+  );
+  assert.ok(
+    await popup.evaluate(
+      `[...document.querySelectorAll('button')].find(b=>b.textContent==='Send for Payment').disabled`,
+    ),
+  );
+  await reloadAs("hr");
+  await popup.fill('[aria-label="Expected payment date"]', "2026-11-10");
+  await popup.click("Send for Payment");
+  await popup.wait(`document.body?.innerText.includes('Finalised · Paid')`);
+  assert.ok(
+    await popup.evaluate(
+      `document.querySelector('[aria-label="Expected payment date"]').disabled`,
+    ),
+  );
+  const dir = process.cwd() + "/tmp/payroll-workflow-downloads";
+  await fs.rm(dir, { recursive: true, force: true });
+  await fs.mkdir(dir, { recursive: true });
+  await popup.cmd("Browser.setDownloadBehavior", {
+    behavior: "allow",
+    downloadPath: dir,
+  });
+  await popup.click("Download PDF");
+  let file;
+  for (let i = 0; i < 200; i++) {
+    file = (await fs.readdir(dir)).find((f) => f.endsWith(".pdf"));
+    if (file) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(file, "Signed PDF should download");
+  const text = execFileSync("pdftotext", [dir + "/" + file, "-"], {
+    encoding: "utf8",
+  }).replace(/\s+/g, " ");
+  for (const value of [
+    "QA Preparer",
+    "QA Reviewer",
+    "QA Manager",
+    "Payroll Executive",
+    "HR Reviewer",
+    "Managing Director",
+    "Signed",
+    "Reviewed by",
+    "2026-11-10",
+    "Payment status: Paid",
+    "Sent for Payment",
+  ])
+    assert.ok(text.includes(value), "PDF missing " + value);
+  assert.ok(
+    (await fs.readFile(dir + "/" + file)).includes(
+      Buffer.from("/Subtype /Image"),
+    ),
+    "PDF must embed the prepared signature image",
+  );
+  const images = execFileSync("pdfimages", ["-list", dir + "/" + file], {
+    encoding: "utf8",
+  })
+    .split("\n")
+    .filter((line) => line.trim().split(/\s+/)[2] === "image");
+  assert.equal(
+    images.length,
+    4,
+    "PDF should contain the personal signature and a company chop for each of the three signed blocks",
+  );
+  await popup.evaluate(`window.print=()=>{}`);
+  await popup.click("Print");
+  const printed = await popup.cmd("Page.printToPDF", {
+    printBackground: true,
+    preferCSSPageSize: true,
+  });
+  await fs.writeFile(
+    dir + "/workflow-print.pdf",
+    Buffer.from(printed.data, "base64"),
+  );
+  const printText = execFileSync(
+    "pdftotext",
+    [dir + "/workflow-print.pdf", "-"],
+    { encoding: "utf8" },
+  ).replace(/\s+/g, " ");
+  for (const name of [
+    "QA Preparer",
+    "QA Reviewer",
+    "QA Manager",
+    "Reviewed by",
+    "2026-11-10",
+  ])
+    assert.ok(printText.includes(name), "Printed report missing " + name);
+  await popup.evaluate(`window.dispatchEvent(new Event('afterprint'))`);
+  // Closing the modal returns to the existing page with refreshed register status.
+  await popup.click("Close report");
+  await main.wait(`!document.querySelector('[role="dialog"]')`);
+  await main.click("Payroll Register");
+  await main.wait(
+    `document.querySelector('[aria-label="Payroll status ${rowId}"]')?.dataset.status==='PAID'`,
+  );
+  // Inspect the actual super-admin depository controls.
+  actor = "admin";
+  await main.cmd("Page.navigate", {
+    url: "http://127.0.0.1:24452/admin/users",
+  });
+  await main.wait(`document.body?.innerText.includes('Users')`);
+  await main.click("Approved");
+  await main.wait(`document.body?.innerText.includes('QA Preparer')`);
+  await main.evaluate(
+    `(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.includes('QA Preparer'));if(!b)throw Error('No user directory button');b.click()})()`,
+  );
+  await main.wait(`document.body?.innerText.includes('Signature depository')`);
+  assert.ok(
+    await main.evaluate(
+      `!!document.querySelector('[aria-label="Management approval role"]')&&!!document.querySelector('[aria-label="HR payroll finalisation role"]')&&!!document.querySelector('input[type="file"]')`,
+    ),
+  );
+  assert.deepEqual(errors, []);
+  console.log(
+    "PASS: in-page Show report modal without another window, four pages, prepared signature image, Signed fallback, Management approval restriction, HR-only finalisation, automatic Paid status, expected date, signed PDF with embedded image, register status refresh and admin signature/role controls.",
+  );
+} catch (error) {
+  if (popup) console.error(await popup.evaluate("document.body?.innerText"));
+  if (main) console.error(await main.evaluate("document.body?.innerText"));
+  throw error;
+} finally {
+  for (const s of sessions) {
+    s.ws.close();
+    await fetch("http://127.0.0.1:9222/json/close/" + s.target.id);
+  }
+}

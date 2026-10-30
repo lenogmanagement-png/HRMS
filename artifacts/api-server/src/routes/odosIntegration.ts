@@ -1,0 +1,94 @@
+import { Router, type IRouter } from "express";
+import { requireAuth, requireSuperAdmin } from "../middlewares/auth";
+import {
+  isOdosBearer,
+  odosSnapshot,
+  pingOdos,
+  resendAllToOdos,
+  kickOdosSync,
+} from "../lib/odosSync";
+import { logger } from "../lib/logger";
+import { importOdosManpower, OdosImportError } from "../lib/odosImport";
+import { odosImportSchema } from "@workspace/db/external-manpower";
+import { z } from "zod/v4";
+
+/* HRMS → ODOS external manpower sync — see lib/odosSync.ts.
+
+     GET  /integrations/odos/v1/external-manpower — ODOS only, with
+                                       Authorization: Bearer ODOS_SYNC_SECRET.
+                                       The whole table, for ODOS's first load
+                                       and for repairs.
+     POST /admin/odos-sync/test      — super admin: send ODOS a signed ping.
+     POST /admin/odos-sync/resend    — super admin: queue every record again.
+     POST /admin/odos-sync/import    — super admin: the one-time copy of
+                                       ODOS's existing manpower, from the file
+                                       ODOS exports. */
+
+const router: IRouter = Router();
+
+router.get(
+  "/integrations/odos/v1/external-manpower",
+  async (req, res): Promise<void> => {
+    res.set("Cache-Control", "no-store");
+    if (!isOdosBearer(req.get("authorization"))) {
+      logger.warn("ODOS snapshot request refused");
+      res.status(401).json({ error: "invalid_token" });
+      return;
+    }
+    res.json(await odosSnapshot());
+    // ODOS calling is as good a moment as any to send what is waiting.
+    kickOdosSync();
+  },
+);
+
+router.post(
+  "/admin/odos-sync/test",
+  requireAuth,
+  requireSuperAdmin,
+  async (_req, res): Promise<void> => {
+    res.set("Cache-Control", "no-store");
+    res.json(await pingOdos());
+  },
+);
+
+router.post(
+  "/admin/odos-sync/resend",
+  requireAuth,
+  requireSuperAdmin,
+  async (_req, res): Promise<void> => {
+    res.json({ queued: await resendAllToOdos() });
+  },
+);
+
+router.post(
+  "/admin/odos-sync/import",
+  requireAuth,
+  requireSuperAdmin,
+  async (req, res): Promise<void> => {
+    const parsed = odosImportSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: z.prettifyError(parsed.error) });
+      return;
+    }
+    try {
+      const result = await importOdosManpower(
+        parsed.data.records,
+        parsed.data.defaults,
+        req.user!.id,
+      );
+      res.json(result);
+      kickOdosSync(true);
+    } catch (err) {
+      if (err instanceof OdosImportError) {
+        res.status(400).json({
+          error: "Nothing was imported. Fix these records in the file and upload it again.",
+          problems: err.problems,
+        });
+        return;
+      }
+      throw err;
+    }
+  },
+);
+
+export default router;

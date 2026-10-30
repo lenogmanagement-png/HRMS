@@ -6,7 +6,9 @@
   "exports": {
     ".": "./src/index.ts",
     "./schema": "./src/schema/index.ts",
-    "./survey-sections": "./src/survey-sections.ts"
+    "./survey-sections": "./src/survey-sections.ts",
+    "./freelance-payroll": "./src/freelance-payroll.ts",
+    "./external-manpower": "./src/external-manpower.ts"
   },
   "scripts": {
     "push": "drizzle-kit push --config ./drizzle.config.ts",

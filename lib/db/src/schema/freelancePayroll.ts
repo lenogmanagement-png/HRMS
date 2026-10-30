@@ -1,0 +1,102 @@
+import {
+  integer,
+  jsonb,
+  numeric,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+  uniqueIndex,
+  index,
+  date,
+} from "drizzle-orm/pg-core";
+import type {
+  PayrollInput,
+  PayrollRecord,
+  PayrollWorkflow,
+} from "../freelance-payroll";
+import { usersTable } from "./users";
+
+export const freelanceManpowerTable = pgTable("freelance_manpower", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  nric: text("nric").notNull(),
+  bankName: text("bank_name").notNull(),
+  bankAccount: text("bank_account").notNull(),
+  position: text("position").notNull(),
+  remark: text("remark").notNull(),
+  version: integer("version").notNull().default(1),
+});
+export const freelanceCategoriesTable = pgTable("freelance_categories", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull().unique(),
+  department: text("department").notNull(),
+  version: integer("version").notNull().default(1),
+});
+export const freelancePayrollBatchesTable = pgTable(
+  "freelance_payroll_batches",
+  {
+    id: serial("id").primaryKey(),
+    name: text("name").notNull(),
+    records: jsonb("records").$type<PayrollRecord[]>().notNull(),
+    workflow: jsonb("workflow").$type<PayrollWorkflow>().notNull().default({}),
+    approvedBy: integer("approved_by").references(() => usersTable.id),
+    approvedByName: text("approved_by_name"),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    paymentStatus: text("payment_status")
+      .$type<"PENDING" | "DONE">()
+      .notNull()
+      .default("PENDING"),
+    paymentDate: date("payment_date"),
+    version: integer("version").notNull().default(1),
+    updatedBy: integer("updated_by").references(() => usersTable.id),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    total: numeric("total", { precision: 16, scale: 2 }).notNull(),
+    createdBy: integer("created_by").references(() => usersTable.id),
+    preparedBy: text("prepared_by").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+);
+
+export const freelancePayrollTable = pgTable(
+  "freelance_payroll",
+  {
+    id: serial("id").primaryKey(),
+    batchId: integer("batch_id").references(
+      () => freelancePayrollBatchesTable.id,
+    ),
+    manpowerId: integer("manpower_id")
+      .notNull()
+      .references(() => freelanceManpowerTable.id),
+    categoryId: integer("category_id")
+      .notNull()
+      .references(() => freelanceCategoriesTable.id),
+    categoryName: text("category_name").notNull(),
+    details: jsonb("details").$type<PayrollInput>().notNull(),
+    year: integer("year").notNull(),
+    subtotal: numeric("subtotal", { precision: 14, scale: 2 }).notNull(),
+    grandTotal: numeric("grand_total", { precision: 14, scale: 2 }).notNull(),
+    sourceKey: text("source_key"),
+    version: integer("version").notNull().default(1),
+    approvedBy: integer("approved_by").references(() => usersTable.id),
+    approvedByName: text("approved_by_name"),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    createdBy: integer("created_by").references(() => usersTable.id),
+    updatedBy: integer("updated_by").references(() => usersTable.id),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("freelance_payroll_source_key_idx").on(t.sourceKey),
+    index("freelance_payroll_year_idx").on(t.year),
+    index("freelance_payroll_batch_idx").on(t.batchId),
+  ],
+);

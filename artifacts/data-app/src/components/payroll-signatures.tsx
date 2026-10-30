@@ -1,0 +1,87 @@
+import type {
+  PayrollSignature,
+  PayrollWorkflow,
+} from "@workspace/db/freelance-payroll";
+import { PAYROLL_COMPANY_CHOP } from "@workspace/db/freelance-payroll";
+export function PayrollSignatureBlock({
+  label,
+  signature,
+}: {
+  label: string;
+  signature?: PayrollSignature;
+}) {
+  return (
+    <div className="min-w-0">
+      <div className="relative h-28 flex items-center justify-center border-b border-slate-600 mb-2">
+        {signature ? (
+          <>
+            <div className="min-w-0 w-full flex items-center justify-center">
+              {signature.image ? (
+                <img
+                  src={signature.image}
+                  alt={`${label}: ${signature.name}`}
+                  className="max-h-24 max-w-[80%] object-contain"
+                />
+              ) : (
+                <span className="text-lg font-bold italic text-blue-800">
+                  Signed
+                </span>
+              )}
+            </div>
+            <img
+              src={signature.chopImage ?? PAYROLL_COMPANY_CHOP}
+              alt={`Company chop · ${label}`}
+              className="pointer-events-none absolute inset-0 m-auto h-24 w-32 max-w-full object-contain"
+            />
+          </>
+        ) : (
+          <span className="text-slate-400 text-xs">Awaiting signature</span>
+        )}
+      </div>
+      <p className="font-semibold">{label}</p>
+      <p>{signature?.name ?? "Name: ____________________"}</p>
+      <p className="text-xs text-slate-600 break-words">
+        {signature
+          ? signature.position?.trim() || "Position not registered"
+          : "Position: __________________"}
+      </p>
+      <p className="mt-1">
+        {signature
+          ? new Date(signature.signedAt).toLocaleString("en-GB")
+          : "Date: _____________________"}
+      </p>
+    </div>
+  );
+}
+export function PayrollSignatures({
+  workflow = {},
+}: {
+  workflow?: PayrollWorkflow;
+}) {
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-3 gap-6">
+        <PayrollSignatureBlock
+          label="Prepared by"
+          signature={workflow.prepared}
+        />
+        <PayrollSignatureBlock
+          label="Reviewed by"
+          signature={workflow.reviewed}
+        />
+        <PayrollSignatureBlock
+          label="Approved by"
+          signature={workflow.approved}
+        />
+      </div>
+      {workflow.finalised && (
+        <p className="text-xs">
+          Finalised by {workflow.finalised.name} on{" "}
+          {new Date(workflow.finalised.signedAt).toLocaleString("en-GB")} · Sent
+          for payment · Expected payment date:{" "}
+          {workflow.finalised.expectedPaymentDate}
+        </p>
+      )}
+    </div>
+  );
+}

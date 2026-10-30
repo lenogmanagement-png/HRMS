@@ -105,6 +105,8 @@ const PREVIEW_GUEST: PublicUser = {
   subDepartment: null,
   companyName: null,
   position: null,
+  isManagement: false,
+  isPayrollHr: false,
   email: "preview-guest@localhost",
   alternativeEmail: null,
   phone: "",
@@ -223,10 +225,10 @@ export const requireCompensation: RequestHandler = (req, res, next) => {
   }
   next();
 };
-// The grantable modules. HRMS is the only one this system has. "Admin"
+// The grantable modules. "Admin"
 // (Users) is intentionally not here — it's always super-admin-only
 // regardless of grants, enforced by requireSuperAdmin instead.
-export const MODULE_KEYS = ["hrms"] as const;
+export const MODULE_KEYS = ["hrms", "hr-administration"] as const;
 export type ModuleKey = (typeof MODULE_KEYS)[number];
 // A user with moduleAccess === null has never been managed by a super admin
 // and keeps full access — this is how accounts imported from ODOS keep the

@@ -12,8 +12,8 @@ export type Department =
 export type UserRole = "super_admin" | "hr_super_admin" | "user";
 
 export type UserStatus = "pending" | "approved" | "rejected";
-// Mirrors MODULE_KEYS in the API: HRMS is the only module this system has.
-export type ModuleKey = "hrms";
+// Mirrors MODULE_KEYS in the API.
+export type ModuleKey = "hrms" | "hr-administration";
 
 export interface SubDepartment {
   id: number;
@@ -23,6 +23,8 @@ export interface SubDepartment {
 }
 
 export interface PublicUser {
+  isManagement?: boolean;
+  isPayrollHr?: boolean;
   id: number;
   firstName: string;
   lastName: string;
@@ -210,7 +212,11 @@ export { AuthApiError };
 export type LenogConnectionCheck =
   | {
       ok: true;
-      status: { issuer: string; system: { id: string; name: string }; time: string };
+      status: {
+        issuer: string;
+        system: { id: string; name: string };
+        time: string;
+      };
     }
   | {
       ok: false;
@@ -223,5 +229,25 @@ export type LenogConnectionCheck =
 export function adminTestLenogConnection() {
   return request<LenogConnectionCheck>("/api/admin/lenog-integration/test", {
     method: "POST",
+  });
+}
+
+export function adminGetSignature(id: number) {
+  return request<{ image: string | null }>(`/api/admin/users/${id}/signature`);
+}
+export function adminSetSignature(id: number, image: string | null) {
+  return request<{ image: string | null }>(`/api/admin/users/${id}/signature`, {
+    method: "PATCH",
+    body: JSON.stringify({ image }),
+  });
+}
+export function adminSetPayrollSigning(
+  id: number,
+  isManagement: boolean,
+  isPayrollHr: boolean,
+) {
+  return request<PublicUser>(`/api/admin/users/${id}/payroll-signing`, {
+    method: "PATCH",
+    body: JSON.stringify({ isManagement, isPayrollHr }),
   });
 }

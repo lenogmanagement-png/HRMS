@@ -1,0 +1,118 @@
+import type {
+  CategoryInput,
+  ManpowerInput,
+  PayrollData,
+  PayrollInput,
+  PayrollRecord,
+  PayrollBatch,
+  BatchPayment,
+} from "@workspace/db/freelance-payroll";
+export type {
+  CategoryInput,
+  ManpowerInput,
+  PayrollData,
+  PayrollInput,
+  PayrollRecord,
+  PayrollBatch,
+  BatchPayment,
+  Manpower,
+  PayrollCategory,
+} from "@workspace/db/freelance-payroll";
+const base = "/api/hr-administration/payroll";
+async function request<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+): Promise<T> {
+  const response = await fetch(base + path, {
+    method,
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  if (response.status === 204) return undefined as T;
+  const result = await response.json().catch(() => null);
+  if (!response.ok)
+    throw new Error(
+      result?.error || `Payroll request failed (${response.status}).`,
+    );
+  return result as T;
+}
+export const fetchPayroll = () => request<PayrollData>("");
+export const fetchPayrollBatch = (id: number) =>
+  request<PayrollBatch>(`/batches/${id}`);
+export const rejectPayrollBatch = (
+  batch: PayrollBatch,
+  step: "prepared" | "reviewed" | "approved" | "finalisation",
+  reason: string,
+) =>
+  request<PayrollBatch>(`/batches/${batch.id}/reject`, "POST", {
+    version: batch.version,
+    step,
+    reason,
+  });
+export const signPayrollBatch = (
+  batch: PayrollBatch,
+  step: "prepared" | "reviewed" | "approved",
+) =>
+  request<PayrollBatch>(`/batches/${batch.id}/sign`, "POST", {
+    version: batch.version,
+    step,
+  });
+export const finalisePayrollBatch = (
+  batch: PayrollBatch,
+  expectedPaymentDate: string,
+) =>
+  request<PayrollBatch>(`/batches/${batch.id}/finalise`, "POST", {
+    version: batch.version,
+    expectedPaymentDate,
+  });
+export const createPayrollBatch = (name: string, rows: PayrollRecord[]) =>
+  request<PayrollBatch>("/batches", "POST", {
+    name,
+    entries: rows.map(({ id, version }) => ({ id, version })),
+  });
+export const saveManpower = (
+  input: ManpowerInput,
+  id?: number,
+  version?: number,
+) =>
+  request(
+    "/manpower" + (id ? `/${id}` : ""),
+    id ? "PUT" : "POST",
+    id ? { input, version } : input,
+  );
+export const saveCategory = (
+  input: CategoryInput,
+  id?: number,
+  version?: number,
+) =>
+  request(
+    "/categories" + (id ? `/${id}` : ""),
+    id ? "PUT" : "POST",
+    id ? { input, version } : input,
+  );
+export const savePayroll = (input: PayrollInput, record?: PayrollRecord) =>
+  request<PayrollRecord>(
+    "/records" + (record ? `/${record.id}` : ""),
+    record ? "PUT" : "POST",
+    record ? { input, version: record.version } : input,
+  );
+export const deletePayroll = (record: PayrollRecord) =>
+  request(`/records/${record.id}?version=${record.version}`, "DELETE");
+export interface PayrollImport {
+  manpower: ManpowerInput[];
+  categories: CategoryInput[];
+  records: {
+    sourceKey: string;
+    categoryName: string;
+    details: Omit<PayrollInput, "manpowerId" | "categoryId">;
+  }[];
+}
+export const importPayroll = (data: PayrollImport) =>
+  request<{
+    added: number;
+    skipped: number;
+    peopleAdded: number;
+    categoriesAdded: number;
+  }>("/import", "POST", data);

@@ -1,6 +1,8 @@
 import { Router, type IRouter } from "express";
 import { eq, desc } from "drizzle-orm";
-import { db, usersTable } from "@workspace/db";
+import { db, usersTable, userSignaturesTable } from "@workspace/db";
+import { z } from "zod/v4";
+import { validSignatureImage } from "../lib/signature-image";
 import {
   requireAuth,
   requireSuperAdmin,
@@ -21,6 +23,78 @@ function toPublicUser<
 
 // Every route below requires an approved, authenticated super admin.
 router.use("/admin/users", requireAuth, requireSuperAdmin);
+
+router.get("/admin/users/:id/signature", async (req, res) => {
+  const id = z.coerce.number().int().positive().safeParse(req.params.id);
+  if (!id.success) {
+    res.status(400).json({ error: "Invalid user ID." });
+    return;
+  }
+  const [signature] = await db
+    .select()
+    .from(userSignaturesTable)
+    .where(eq(userSignaturesTable.userId, id.data));
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ image: signature?.image ?? null });
+});
+router.patch("/admin/users/:id/signature", async (req, res) => {
+  const id = z.coerce.number().int().positive().safeParse(req.params.id);
+  const image = req.body?.image;
+  if (!id.success || (image !== null && !validSignatureImage(image))) {
+    res
+      .status(400)
+      .json({
+        error: "Upload a PNG or JPEG signature up to 256 KB, or remove it.",
+      });
+    return;
+  }
+  const [user] = await db
+    .select({ id: usersTable.id })
+    .from(usersTable)
+    .where(eq(usersTable.id, id.data));
+  if (!user) {
+    res.status(404).json({ error: "User not found." });
+    return;
+  }
+  if (image === null)
+    await db
+      .delete(userSignaturesTable)
+      .where(eq(userSignaturesTable.userId, id.data));
+  else
+    await db
+      .insert(userSignaturesTable)
+      .values({ userId: id.data, image, updatedBy: req.user!.id })
+      .onConflictDoUpdate({
+        target: userSignaturesTable.userId,
+        set: { image, updatedBy: req.user!.id, updatedAt: new Date() },
+      });
+  res.json({ image });
+});
+router.patch("/admin/users/:id/payroll-signing", async (req, res) => {
+  const id = z.coerce.number().int().positive().safeParse(req.params.id);
+  const parsed = z
+    .object({ isManagement: z.boolean(), isPayrollHr: z.boolean() })
+    .strict()
+    .safeParse(req.body);
+  if (!id.success || !parsed.success) {
+    res
+      .status(400)
+      .json({
+        error: "Choose Management approval and HR finalisation permissions.",
+      });
+    return;
+  }
+  const [user] = await db
+    .update(usersTable)
+    .set({ ...parsed.data, updatedBy: req.user!.id })
+    .where(eq(usersTable.id, id.data))
+    .returning();
+  if (!user) {
+    res.status(404).json({ error: "User not found." });
+    return;
+  }
+  res.json(toPublicUser(user));
+});
 
 router.get("/admin/users", async (req, res): Promise<void> => {
   const statusFilter =

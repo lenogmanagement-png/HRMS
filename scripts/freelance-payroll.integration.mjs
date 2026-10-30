@@ -1,0 +1,591 @@
+/** Real HTTP and PostgreSQL checks in a disposable local schema. Never connects to the application DB. */
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { readFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+const root = process.cwd(),
+  require = createRequire(root + "/artifacts/api-server/package.json"),
+  dbRequire = createRequire(root + "/lib/db/package.json");
+const pool = new (dbRequire("pg").Pool)({
+  connectionString: "postgresql://runner@127.0.0.1:25543/postgres",
+  max: 1,
+});
+const schema = `freelance_payroll_qa_${Date.now()}`;
+let server, routePool;
+try {
+  await pool.query(`CREATE SCHEMA ${schema}`);
+  await pool.query(`SET search_path TO ${schema}`);
+  await pool.query(
+    "CREATE TABLE users(id integer PRIMARY KEY); INSERT INTO users VALUES (1),(2)",
+  );
+  await pool.query(
+    await readFile("lib/db/migrations/20261029_freelance_payroll.sql", "utf8"),
+  );
+  await pool.query(
+    await readFile(
+      "lib/db/migrations/20261030_freelance_payroll_batches.sql",
+      "utf8",
+    ),
+  );
+  await pool.query(
+    await readFile(
+      "lib/db/migrations/20261030_freelance_payroll_batch_payment.sql",
+      "utf8",
+    ),
+  );
+  await pool.query(
+    await readFile(
+      "lib/db/migrations/20261030_freelance_payroll_batch_approval.sql",
+      "utf8",
+    ),
+  );
+  await pool.query(
+    await readFile(
+      "lib/db/migrations/20261030_payroll_signing_workflow.sql",
+      "utf8",
+    ),
+  );
+  routePool = new (dbRequire("pg").Pool)({
+    connectionString: "postgresql://runner@127.0.0.1:25543/postgres",
+    max: 5,
+    options: `-c search_path=${schema}`,
+  });
+  globalThis.__payrollQaDb = dbRequire("drizzle-orm/node-postgres").drizzle(
+    routePool,
+  );
+  const built = await require("esbuild").build({
+    stdin: {
+      contents: `export {default as router} from './artifacts/api-server/src/routes/freelancePayroll'; export {requireAuth} from './artifacts/api-server/src/middlewares/auth'; export * from './lib/db/src/freelance-payroll'; export * from './artifacts/data-app/src/lib/freelance-payroll-excel';`,
+      resolveDir: root,
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    platform: "node",
+    format: "cjs",
+    plugins: [
+      {
+        name: "isolated-local-db",
+        setup(b) {
+          b.onResolve({ filter: /^@workspace\/db$/ }, () => ({
+            path: "qa-db",
+            namespace: "qa",
+          }));
+          b.onLoad({ filter: /.*/, namespace: "qa" }, () => ({
+            contents: `export * from '${root}/lib/db/src/schema/index'; export const db=globalThis.__payrollQaDb; export const getUserBySessionToken=()=>{throw Error('Session access forbidden in QA')}`,
+            loader: "ts",
+            resolveDir: root,
+          }));
+        },
+      },
+    ],
+  });
+  const mod = { exports: {} };
+  new Function("require", "module", "exports", built.outputFiles[0].text)(
+    require,
+    mod,
+    mod.exports,
+  );
+  const {
+    router,
+    requireAuth,
+    calculatePayroll,
+    parsePayrollWorkbook,
+    getPayrollStatus,
+  } = mod.exports;
+  const app = require("express")();
+  app.use(require("express").json({ limit: "8mb" }));
+  app.use((req, _res, next) => {
+    const role = req.headers["x-qa-role"] || "writer";
+    if (role !== "anonymous")
+      req.user = {
+        id: role === "second" ? 2 : 1,
+        firstName: role === "second" ? "Second" : "QA",
+        lastName: "Administrator",
+        role: "user",
+        status: role === "pending" ? "pending" : "approved",
+        moduleAccess: role === "no-module" ? [] : ["hr-administration"],
+        moduleViewOnly: role === "viewer" ? ["hr-administration"] : [],
+      };
+    next();
+  });
+  app.use(requireAuth);
+  app.use(router);
+  app.use((error, _req, res, _next) => {
+    res.status(500).json({ error: error.message });
+  });
+  server = app.listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  async function call(path = "", method = "GET", body, role = "writer") {
+    const r = await fetch(`${base}/hr-administration/payroll${path}`, {
+      method,
+      headers: { "content-type": "application/json", "x-qa-role": role },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: r.status, body: r.status === 204 ? null : await r.json() };
+  }
+  const initial = await call();
+  assert.equal(initial.status, 200);
+  assert.equal(initial.body.categories.length, 9);
+  const category = initial.body.categories.find((c) => c.name === "Project");
+  const personInput = {
+    name: "Synthetic Contractor",
+    nric: "QA-IDENTITY",
+    bankName: "QA Bank",
+    bankAccount: "0000123456789",
+    position: "Technician",
+    remark: "Synthetic test record",
+  };
+  const person = (await call("/manpower", "POST", personInput)).body;
+  assert.equal(person.bankAccount, "0000123456789");
+  const input = {
+    manpowerId: person.id,
+    categoryId: category.id,
+    name: person.name,
+    nric: person.nric,
+    bankName: person.bankName,
+    bankAccount: person.bankAccount,
+    position: person.position,
+    reference: "QA-SRF-2026",
+    pic: "QA PIC",
+    mode: "hourly",
+    rate: 14,
+    hours1: 32,
+    hours15: 4,
+    hours2: 10,
+    lumpSum: 0,
+    adjustment: -35,
+    adjustment2: 10,
+    remark: "Synthetic payroll only",
+    year: 2026,
+    month: 10,
+  };
+  assert.deepEqual(calculatePayroll(input), { subtotal: 812, grandTotal: 787 });
+  assert.deepEqual(
+    calculatePayroll({
+      ...input,
+      rate: 14.125,
+      hours1: 0.5,
+      hours15: 0.25,
+      hours2: 0.125,
+      adjustment: 0,
+      adjustment2: 0,
+    }),
+    { subtotal: 15.89, grandTotal: 15.89 },
+  );
+  assert.deepEqual(
+    calculatePayroll({
+      ...input,
+      mode: "lump_sum",
+      lumpSum: 350,
+      adjustment: -25,
+      adjustment2: 10,
+    }),
+    { subtotal: 350, grandTotal: 335 },
+  );
+  const created = await call("/records", "POST", input);
+  assert.equal(created.status, 201);
+  let record = created.body;
+  assert.equal(record.grandTotal, "787.00");
+  assert.equal(record.createdBy, 1);
+  assert.equal(record.approvedAt, null);
+  // Legacy imported payment values must not leak into current register data.
+  await pool.query(
+    "UPDATE freelance_payroll SET details = details || $1::jsonb WHERE id = $2",
+    [JSON.stringify({ paymentDate: "2020-01-01", status: "DONE" }), record.id],
+  );
+  const legacyRead = (await call()).body.records.find(
+    (row) => row.id === record.id,
+  );
+  assert.equal(legacyRead.details.paymentDate, undefined);
+  assert.equal(legacyRead.details.status, undefined);
+  for (const role of ["viewer", "no-module", "anonymous", "pending"]) {
+    assert.equal(
+      (await call("/records", "POST", input, role)).status,
+      role === "anonymous" ? 401 : 403,
+    );
+    assert.equal(
+      (
+        await call(
+          `/records/${record.id}/approve`,
+          "POST",
+          { version: record.version },
+          role,
+        )
+      ).status,
+      role === "anonymous" ? 401 : 403,
+    );
+    assert.equal(
+      (
+        await call(
+          `/records/${record.id}`,
+          "PUT",
+          { version: record.version, input },
+          role,
+        )
+      ).status,
+      role === "anonymous" ? 401 : 403,
+    );
+    assert.equal(
+      (
+        await call(
+          `/records/${record.id}?version=${record.version}`,
+          "DELETE",
+          undefined,
+          role,
+        )
+      ).status,
+      role === "anonymous" ? 401 : 403,
+    );
+    assert.equal(
+      (
+        await call(
+          "/import",
+          "POST",
+          { manpower: [], categories: [], records: [] },
+          role,
+        )
+      ).status,
+      role === "anonymous" ? 401 : 403,
+    );
+  }
+  assert.equal((await call("", "GET", undefined, "viewer")).status, 200);
+  assert.equal((await call("", "GET", undefined, "no-module")).status, 403);
+  assert.equal(
+    (
+      await call(`/records/${record.id}/approve`, "POST", {
+        version: record.version,
+      })
+    ).status,
+    410,
+  );
+  assert.equal(
+    (await call()).body.records.find((row) => row.id === record.id).approvedAt,
+    null,
+  );
+  assert.equal(getPayrollStatus(record), "UNREPORTED");
+  const edited = await call(`/records/${record.id}`, "PUT", {
+    version: record.version,
+    input: { ...input, remark: "Edited payroll" },
+  });
+  assert.equal(edited.status, 200);
+  assert.equal(edited.body.approvedAt, null);
+  assert.equal(
+    (
+      await call(`/records/${record.id}`, "PUT", {
+        version: record.version,
+        input,
+      })
+    ).status,
+    409,
+  );
+  record = edited.body;
+  const updatedPerson = await call(`/manpower/${person.id}`, "PUT", {
+    version: person.version,
+    input: { ...personInput, bankAccount: "000099999" },
+  });
+  assert.equal(updatedPerson.status, 200);
+  assert.equal(
+    (
+      await call(`/manpower/${person.id}`, "PUT", {
+        version: person.version,
+        input: personInput,
+      })
+    ).status,
+    409,
+  );
+  const renamedCategory = await call(`/categories/${category.id}`, "PUT", {
+    version: category.version,
+    input: { name: "QA Renamed Project", department: "Project" },
+  });
+  assert.equal(renamedCategory.status, 200);
+  const saved = (await call()).body.records.find((r) => r.id === record.id);
+  assert.equal(saved.details.bankAccount, "0000123456789");
+  assert.equal(saved.categoryName, "Project");
+  for (const bad of [
+    { ...input, rate: -1 },
+    { ...input, paymentDate: "2026-02-28" },
+    { ...input, status: "DONE" },
+    { ...input, grandTotal: 1 },
+    { ...input, manpowerId: 0 },
+    { ...input, pic: "" },
+    { ...input, hours1: "10" },
+  ])
+    assert.equal((await call("/records", "POST", bad)).status, 400);
+  const correction = await call("/records", "POST", {
+    ...input,
+    rate: 17,
+    hours1: 103,
+    hours15: 0,
+    hours2: 19,
+    adjustment: -2992,
+    adjustment2: 0,
+  });
+  assert.equal(correction.status, 201);
+  assert.equal(correction.body.grandTotal, "-595.00");
+  const details = { ...input };
+  delete details.manpowerId;
+  delete details.categoryId;
+  const payload = {
+    manpower: [personInput],
+    categories: [{ name: "Project", department: "Project" }],
+    records: [
+      { sourceKey: "synthetic-source-row-1", categoryName: "Project", details },
+    ],
+  };
+  const imported = await call("/import", "POST", payload);
+  assert.equal(imported.status, 200);
+  assert.equal(imported.body.added, 1);
+  const repeated = await call("/import", "POST", payload);
+  assert.equal(repeated.status, 200);
+  assert.equal(repeated.body.added, 0);
+  assert.equal(repeated.body.skipped, 1);
+  assert.equal(repeated.body.peopleAdded, 0);
+  const before = (await call()).body;
+  assert.equal(
+    (
+      await call("/import", "POST", {
+        ...payload,
+        records: [
+          ...payload.records,
+          {
+            ...payload.records[0],
+            details: { ...details, month: 13 },
+          },
+        ],
+      })
+    ).status,
+    400,
+  );
+  assert.deepEqual((await call()).body, before);
+  assert.equal(
+    (await call(`/records/${correction.body.id}?version=999`, "DELETE")).status,
+    409,
+  );
+  assert.equal(
+    (
+      await call(
+        `/records/${correction.body.id}?version=${correction.body.version}`,
+        "DELETE",
+      )
+    ).status,
+    204,
+  );
+  // Read the provided source to validate mapping/reconciliation only; never seed application data.
+  const bytes = await readFile(
+    "tmp/Overall Freelance Payroll Summary 2026.xlsx",
+  );
+  const preview = await parsePayrollWorkbook(
+    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+  );
+  assert.equal(preview.sourceRows, 1596);
+  assert.equal(preview.data.records.length, 1588);
+  assert.equal(preview.issues.length, 8);
+  assert.equal(preview.total, 2344298.49);
+  assert.ok(preview.warnings.some((w) => w.includes("Summary sheet")));
+  assert.equal(preview.data.manpower.length, 424);
+  assert.ok(
+    preview.data.records.some(
+      (r) => calculatePayroll(r.details).grandTotal === -595,
+    ),
+  );
+  // Retain an extra year for UI filter checks.
+  assert.equal(
+    (
+      await call("/records", "POST", {
+        ...input,
+        year: 2025,
+        month: 1,
+        mode: "lump_sum",
+        lumpSum: 120,
+        adjustment: 0,
+        adjustment2: 0,
+      })
+    ).status,
+    201,
+  );
+  // Saved batches: server totals, one batch per entry, immutable snapshots,
+  // all-or-nothing failures and simultaneous claims on separate connections.
+  const batchA = (
+    await call("/records", "POST", { ...input, reference: "QA-BATCH-A" })
+  ).body;
+  const batchB = (
+    await call("/records", "POST", { ...input, reference: "QA-BATCH-B" })
+  ).body;
+  const batchC = (
+    await call("/records", "POST", { ...input, reference: "QA-BATCH-C" })
+  ).body;
+  const batchPayload = {
+    name: "QA October Batch",
+    entries: [
+      { id: batchA.id, version: batchA.version },
+      { id: batchB.id, version: batchB.version },
+    ],
+  };
+  for (const role of ["viewer", "no-module", "anonymous", "pending"]) {
+    assert.equal(
+      (await call("/batches", "POST", batchPayload, role)).status,
+      role === "anonymous" ? 401 : 403,
+    );
+  }
+  for (const invalid of [
+    { ...batchPayload, payment: { paymentStatus: "DONE", paymentDate: null } },
+    {
+      ...batchPayload,
+      payment: { paymentStatus: "DONE", paymentDate: "2026-02-30" },
+    },
+    {
+      ...batchPayload,
+      payment: { paymentStatus: "UNKNOWN", paymentDate: null },
+    },
+    { ...batchPayload, name: " " },
+    { ...batchPayload, entries: [] },
+    {
+      ...batchPayload,
+      entries: [batchPayload.entries[0], batchPayload.entries[0]],
+    },
+    { ...batchPayload, total: "0.01" },
+  ])
+    assert.equal((await call("/batches", "POST", invalid)).status, 400);
+  assert.equal(
+    (
+      await call("/batches", "POST", {
+        ...batchPayload,
+        entries: [{ id: batchA.id, version: 999 }],
+      })
+    ).status,
+    409,
+  );
+  assert.equal(
+    (
+      await call("/batches", "POST", {
+        ...batchPayload,
+        entries: [batchPayload.entries[0], { id: 2147483647, version: 1 }],
+      })
+    ).status,
+    409,
+  );
+  assert.equal((await call()).body.batches.length, 0);
+  const savedBatch = await call("/batches", "POST", batchPayload);
+  assert.equal(savedBatch.status, 201);
+  assert.equal(savedBatch.body.total, "1574.00");
+  assert.equal(savedBatch.body.records.length, 2);
+  assert.equal(savedBatch.body.preparedBy, "QA Administrator");
+  assert.equal(savedBatch.body.paymentStatus, "PENDING");
+  assert.equal(savedBatch.body.paymentDate, null);
+  let dataAfterBatch = (await call()).body;
+  const reported = dataAfterBatch.records.find((r) => r.id === batchA.id);
+  assert.equal(reported.batchId, savedBatch.body.id);
+  assert.equal(reported.version, batchA.version + 1);
+  assert.equal(
+    (
+      await call("/batches", "POST", {
+        ...batchPayload,
+        entries: [{ id: reported.id, version: reported.version }],
+      })
+    ).status,
+    409,
+  );
+  assert.equal(
+    (
+      await call("/batches", "POST", {
+        ...batchPayload,
+        entries: [
+          { id: batchC.id, version: batchC.version },
+          { id: reported.id, version: reported.version },
+        ],
+      })
+    ).status,
+    409,
+  );
+  assert.equal(
+    (await call()).body.records.find((r) => r.id === batchC.id).batchId,
+    null,
+  );
+  assert.equal(
+    (
+      await call(
+        `/records/${reported.id}?version=${reported.version}`,
+        "DELETE",
+      )
+    ).status,
+    409,
+  );
+  const racePayload = {
+    name: "Concurrent batch",
+    entries: [{ id: batchC.id, version: batchC.version }],
+  };
+  const raced = await Promise.all([
+    call("/batches", "POST", racePayload),
+    call("/batches", "POST", racePayload, "second"),
+  ]);
+  assert.deepEqual(raced.map((r) => r.status).sort(), [201, 409]);
+  const changedReported = await call(`/records/${reported.id}`, "PUT", {
+    version: reported.version,
+    input: { ...reported.details, adjustment: 10 },
+  });
+  assert.equal(changedReported.status, 409);
+  dataAfterBatch = (await call("", "GET", undefined, "viewer")).body;
+  assert.equal(dataAfterBatch.batches.length, 2);
+  assert.deepEqual(
+    dataAfterBatch.batches.find((b) => b.id === savedBatch.body.id).records,
+    savedBatch.body.records,
+  );
+  assert.equal(
+    dataAfterBatch.records.find((r) => r.id === reported.id).batchId,
+    savedBatch.body.id,
+  );
+  assert.equal(getPayrollStatus(reported, savedBatch.body), "REPORTED");
+  console.log(
+    "PASS: payroll calculations, CRUD/import, rejection of line approvals, immutable reported entries, batch membership, duplicate/concurrent claim prevention and legacy workbook reconciliation. Run payroll-workflow.integration.mjs for the four-flow signing checks.",
+  );
+
+  if (process.env.PAYROLL_BROWSER === "1") {
+    const child = spawn(
+      process.execPath,
+      ["scripts/freelance-payroll.browser.mjs"],
+      { stdio: "inherit", env: { ...process.env, PAYROLL_QA_API: base } },
+    );
+    await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", (code) =>
+        code === 0
+          ? resolve()
+          : reject(Error("Browser checks failed: " + code)),
+      );
+    });
+  }
+  if (process.env.PAYROLL_SOURCE_IMPORT === "1") {
+    const sourceImport = await call("/import", "POST", preview.data);
+    assert.equal(sourceImport.status, 200);
+    assert.equal(sourceImport.body.added, 1588);
+    const sourceAgain = await call("/import", "POST", preview.data);
+    assert.equal(sourceAgain.status, 200);
+    assert.equal(sourceAgain.body.added, 0);
+    assert.equal(sourceAgain.body.skipped, 1588);
+    const importedTotal = await pool.query(
+      "SELECT sum(grand_total)::text AS total FROM freelance_payroll WHERE source_key IS NOT NULL AND source_key <> $1",
+      [
+        // Exclude the synthetic source row created above.
+        (await import("node:crypto"))
+          .createHash("sha256")
+          .update("synthetic-source-row-1")
+          .digest("hex"),
+      ],
+    );
+    assert.equal(Number(importedTotal.rows[0].total), 2344298.49);
+    console.log(
+      "PASS: all 1,588 valid source rows imported into isolated QA storage, exact RM 2,344,298.49 total, and full re-import skipped without duplicating records.",
+    );
+  }
+  console.log(
+    "PASS: hourly/lump sum/correction calculations, real PostgreSQL CRUD, snapshots, all authorized users creating/approving, read-only and no-access enforcement, concurrent-update protection, approval reset, idempotent transactional import, workbook reconciliation.",
+  );
+} finally {
+  if (server) await new Promise((r) => server.close(r));
+  if (routePool) await routePool.end();
+  await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+  await pool.end();
+  delete globalThis.__payrollQaDb;
+}

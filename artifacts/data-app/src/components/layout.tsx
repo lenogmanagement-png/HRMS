@@ -180,6 +180,33 @@ const HRMS_ITEMS: NavItem[] = [
   },
 ];
 
+const HR_ADMINISTRATION_ITEMS: NavItem[] = [
+  {
+    href: "/hr-administration/independant-contractor-payroll",
+    label: "Independant Contractor Payroll",
+    icon: Wallet,
+  },
+  // Manpower hired from outside (CTR, freelance, others) and the project
+  // locations they are attached to. href is unused for a sub-group.
+  {
+    href: "",
+    label: "External Administration",
+    icon: Building2,
+    items: [
+      {
+        href: "/hr-administration/external/manpower",
+        label: "Manpower Database",
+        icon: Contact,
+      },
+      {
+        href: "/hr-administration/external/project-locations",
+        label: "Project Locations",
+        icon: MapPin,
+      },
+    ],
+  },
+];
+
 /* ─── Collapsible nav group (dropdown) ─────────────────────────────────────── */
 
 /**
@@ -520,7 +547,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const isActive = (href: string) =>
     href === "/" ? location === "/" : location.startsWith(href);
 
-  // Mirrors the backend's hasModuleAccess for the one module this app holds.
+  // Mirrors the backend's hasModuleAccess.
   const canSeeHrms =
     !!user &&
     (user.role === "super_admin" ||
@@ -528,6 +555,11 @@ export function AppLayout({ children }: { children: ReactNode }) {
       user.moduleAccess == null ||
       user.moduleAccess.includes("hrms"));
   const canSeeAdmin = user?.role === "super_admin";
+  const canSeeHrAdministration =
+    !!user &&
+    (user.role === "super_admin" ||
+      user.moduleAccess == null ||
+      user.moduleAccess.includes("hr-administration"));
 
   const [refreshing, setRefreshing] = useState(false);
   const qc = useQueryClient();
@@ -563,12 +595,23 @@ export function AppLayout({ children }: { children: ReactNode }) {
       variant: "card",
       visible: canSeeHrms,
     },
+    {
+      label: "HR Administration",
+      icon: Briefcase,
+      items: HR_ADMINISTRATION_ITEMS,
+      variant: "card",
+      visible: canSeeHrAdministration,
+    },
     { label: "Admin", icon: ShieldCheck, items: ADMIN_ITEMS, visible: canSeeAdmin },
   ];
   const visibleNavGroups = navGroups.filter((g) => g.visible);
 
-  // One module open at a time; HRMS starts open since it is the whole app.
-  const [openNavGroup, setOpenNavGroup] = useState<string | null>("HRMS");
+  // One module open at a time; open the module containing the current page.
+  const [openNavGroup, setOpenNavGroup] = useState<string | null>(() =>
+    location.startsWith("/hr-administration") || (!canSeeHrms && canSeeHrAdministration)
+      ? "HR Administration"
+      : "HRMS",
+  );
 
   return (
     <SidebarProvider

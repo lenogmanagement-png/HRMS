@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { UserSignatureSettings } from "@/components/user-signature-settings";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronDown,
@@ -73,9 +74,10 @@ const ROLE_CONFIRM: Record<UserRole, (name: string) => string> = {
     `Make ${n} a super admin? They'll get full access to everything, including this Users page.`,
 };
 
-// HRMS is the only module this system has (MODULE_KEYS in the API).
+// Mirrors MODULE_KEYS in the API.
 const MODULES: { key: ModuleKey; label: string }[] = [
   { key: "hrms", label: "HRMS" },
+  { key: "hr-administration", label: "HR Administration" },
 ];
 
 const DEPARTMENTS = [
@@ -160,8 +162,13 @@ function ManagementPanel({ user }: { user: PublicUser }) {
   );
 
   const saveModuleAccess = useMutation({
-    mutationFn: ({ access, view }: { access: ModuleKey[]; view: ModuleKey[] }) =>
-      adminSetModuleAccess(user.id, access, view),
+    mutationFn: ({
+      access,
+      view,
+    }: {
+      access: ModuleKey[];
+      view: ModuleKey[];
+    }) => adminSetModuleAccess(user.id, access, view),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin-users"] });
       toast({ title: `Access updated for ${user.firstName} ${user.lastName}` });
@@ -198,6 +205,7 @@ function ManagementPanel({ user }: { user: PublicUser }) {
 
   return (
     <div className="space-y-3">
+      <UserSignatureSettings user={user} />
       <div className="space-y-2">
         <p className="text-sm font-medium flex items-center gap-1.5">
           <Briefcase className="h-3.5 w-3.5" /> Position / Title
@@ -232,11 +240,17 @@ function ManagementPanel({ user }: { user: PublicUser }) {
           </Badge>
           <Select
             value={user.role}
-            disabled={setRole.isPending || (user.role === "super_admin" && isSelf)}
+            disabled={
+              setRole.isPending || (user.role === "super_admin" && isSelf)
+            }
             onValueChange={(next) => {
               const role = next as UserRole;
               if (role === user.role) return;
-              if (confirm(ROLE_CONFIRM[role](`${user.firstName} ${user.lastName}`)))
+              if (
+                confirm(
+                  ROLE_CONFIRM[role](`${user.firstName} ${user.lastName}`),
+                )
+              )
                 setRole.mutate(role);
             }}
           >
@@ -313,13 +327,13 @@ function ManagementPanel({ user }: { user: PublicUser }) {
           <p className="text-[11px] text-muted-foreground">
             View only lets someone open every screen in the module and read
             everything, including exports and reports, but not add, edit or
-            delete. It is enforced on the server, so it holds regardless of
-            what the interface shows.
-            {user.role === "hr_super_admin" && " HR super admins always keep edit access to HRMS."}
+            delete. It is enforced on the server, so it holds regardless of what
+            the interface shows.
+            {user.role === "hr_super_admin" &&
+              " HR super admins always keep edit access to HRMS."}
           </p>
         </div>
       )}
-
     </div>
   );
 }
@@ -349,7 +363,11 @@ function UserAdminActions({ user }: { user: PublicUser }) {
   });
 
   const approve = useMutation(
-    mutationFor(() => adminApproveUser(user.id), "approved", "Failed to approve"),
+    mutationFor(
+      () => adminApproveUser(user.id),
+      "approved",
+      "Failed to approve",
+    ),
   );
   const reject = useMutation(
     mutationFor(() => adminRejectUser(user.id), "rejected", "Failed to reject"),
@@ -618,6 +636,14 @@ function ApprovedUsersDirectory({ users }: { users: PublicUser[] }) {
         />
       ))}
       <DirectoryGroup
+        icon={Users2}
+        label="No Department"
+        users={lenogUsers.filter(
+          (user) => !DEPARTMENTS.includes(user.department ?? ""),
+        )}
+        onSelectUser={setSelected}
+      />
+      <DirectoryGroup
         icon={Building2}
         label="External Contacts"
         users={externalUsers}
@@ -629,7 +655,7 @@ function ApprovedUsersDirectory({ users }: { users: PublicUser[] }) {
       )}
 
       <Dialog open={!!selected} onOpenChange={(v) => !v && setSelected(null)}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
           {selected && (
             <>
               <DialogHeader>
@@ -800,7 +826,8 @@ function LenogConnectionPanel() {
         )}
         {result?.ok === true && (
           <p className="text-sm text-green-700 dark:text-green-400">
-            Connected — Lenog knows this system as “{result.status.system.name}”.
+            Connected — Lenog knows this system as “{result.status.system.name}
+            ”.
           </p>
         )}
         {result?.ok === false && (
@@ -969,7 +996,8 @@ export default function AdminUsers() {
         <div>
           <h1 className="text-2xl font-semibold">Users</h1>
           <p className="text-muted-foreground">
-            People arrive through Lenog and start with HRMS view-only. Give edit access or a role here, or reject someone to block them.
+            People arrive through Lenog and start with HRMS view-only. Give edit
+            access or a role here, or reject someone to block them.
           </p>
         </div>
         <Button
@@ -987,8 +1015,8 @@ export default function AdminUsers() {
           <DialogHeader>
             <DialogTitle>User Settings</DialogTitle>
             <DialogDescription>
-              Sub-departments available to assign to users, and the Lenog
-              data connection.
+              Sub-departments available to assign to users, and the Lenog data
+              connection.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">

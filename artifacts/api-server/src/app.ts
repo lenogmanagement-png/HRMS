@@ -37,6 +37,16 @@ app.use(
 // (e.g. the Vite dev server on a different port than the API in dev).
 app.use(cors({ origin: true, credentials: true }));
 app.use("/api/hrms/survey", express.json({ limit: "1mb" }));
+app.use(
+  "/api/hr-administration/payroll/import",
+  express.json({ limit: "8mb" }),
+);
+app.use(
+  "/api/hr-administration/payroll/batches",
+  express.json({ limit: "1mb" }),
+);
+app.use("/api/admin/users", express.json({ limit: "512kb" }));
+app.use("/api/admin/odos-sync/import", express.json({ limit: "2mb" }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());

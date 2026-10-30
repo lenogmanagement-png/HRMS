@@ -1,4 +1,10 @@
-import { Switch, Route, Router as WouterRouter, Redirect } from "wouter";
+import {
+  Switch,
+  Route,
+  Router as WouterRouter,
+  Redirect,
+  useRoute,
+} from "wouter";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -19,6 +25,10 @@ import HrmsTraining from "@/pages/hrms-training";
 import HrmsRecruitment from "@/pages/hrms-recruitment";
 import HrmsSatisfaction from "@/pages/hrms-satisfaction";
 import HrmsDashboard from "@/pages/hrms-dashboard";
+import PayrollBatchWorkflow from "@/pages/payroll-batch-workflow";
+import IndependantContractorPayroll from "@/pages/independant-contractor-payroll";
+import ExternalManpower from "@/pages/external-manpower";
+import ProjectLocations from "@/pages/project-locations";
 
 import { queryClient } from "@/lib/query-client";
 
@@ -27,7 +37,9 @@ import { queryClient } from "@/lib/query-client";
 // as-is once sign-in completes.
 function currentReturnTo(): string {
   const path = `${window.location.pathname}${window.location.search}`;
-  return path === import.meta.env.BASE_URL ? "" : `?returnTo=${encodeURIComponent(path)}`;
+  return path === import.meta.env.BASE_URL
+    ? ""
+    : `?returnTo=${encodeURIComponent(path)}`;
 }
 
 // Routes reachable without a signed-in session. Sign-in is only through
@@ -82,12 +94,41 @@ function ModuleRoute({
   );
 }
 
+function HomeRedirect() {
+  const { user } = useAuth();
+  if (!user) return <NotFound />;
+  if (
+    user.role === "super_admin" ||
+    user.role === "hr_super_admin" ||
+    user.moduleAccess == null ||
+    user.moduleAccess.includes("hrms")
+  ) {
+    return <Redirect to="/hrms/dashboard" />;
+  }
+  if (user.moduleAccess.includes("hr-administration")) {
+    return <Redirect to="/hr-administration/independant-contractor-payroll" />;
+  }
+  return <NotFound />;
+}
+
 function AuthenticatedRouter() {
+  const [reportPopup] = useRoute(
+    "/hr-administration/payroll-batches/:id/report",
+  );
+  if (reportPopup)
+    return (
+      <Route path="/hr-administration/payroll-batches/:id/report">
+        <ModuleRoute
+          moduleKey="hr-administration"
+          component={PayrollBatchWorkflow}
+        />
+      </Route>
+    );
   return (
     <AppLayout>
       <Switch>
         <Route path="/">
-          <Redirect to="/hrms/dashboard" />
+          <HomeRedirect />
         </Route>
         <Route path="/hrms/dashboard">
           <ModuleRoute moduleKey="hrms" component={HrmsDashboard} />
@@ -115,6 +156,27 @@ function AuthenticatedRouter() {
         </Route>
         <Route path="/admin/users">
           <SuperAdminRoute component={AdminUsers} />
+        </Route>
+        <Route path="/hr-administration">
+          <Redirect to="/hr-administration/independant-contractor-payroll" />
+        </Route>
+        <Route path="/hr-administration/independant-contractor-payroll">
+          <ModuleRoute
+            moduleKey="hr-administration"
+            component={IndependantContractorPayroll}
+          />
+        </Route>
+        <Route path="/hr-administration/external/manpower">
+          <ModuleRoute
+            moduleKey="hr-administration"
+            component={ExternalManpower}
+          />
+        </Route>
+        <Route path="/hr-administration/external/project-locations">
+          <ModuleRoute
+            moduleKey="hr-administration"
+            component={ProjectLocations}
+          />
         </Route>
         {/* Signed-in users hitting /login etc. just land on the dashboard. */}
         <Route path="/login">
