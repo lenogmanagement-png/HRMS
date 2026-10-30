@@ -33,7 +33,7 @@ export function OdosSyncStatus() {
   // Say so rather than vanish: a missing line looks like a missing feature.
   if (error)
     return (
-      <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">
+      <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-3 py-1 text-xs">
         <span className={`${dot} bg-slate-400`} aria-hidden />
         <span className="font-medium">Couldn't check the ODOS link</span>
         <span className="text-muted-foreground">{error.message}</span>
@@ -79,7 +79,7 @@ export function OdosSyncStatus() {
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border bg-muted/30 px-3 py-2 text-xs">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border bg-muted/30 px-3 py-1 text-xs">
       <span className="flex items-center gap-2 font-medium" role="status">
         <span className={`${dot} ${color}`} aria-hidden />
         {label}

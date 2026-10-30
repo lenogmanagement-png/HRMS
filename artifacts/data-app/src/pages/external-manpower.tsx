@@ -1,16 +1,20 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Contact, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import {
+  AlertCircle,
+  CalendarClock,
+  Contact,
+  Pencil,
+  Plus,
+  Trash2,
+  Users,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Card } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useCanWrite } from "@/components/module-scope";
 import { useToast } from "@/hooks/use-toast";
-import {
-  CONTRACT_TERMS,
-  MANPOWER_LEVELS,
-  manpowerAge,
-} from "@workspace/db/external-manpower";
+import { manpowerAge } from "@workspace/db/external-manpower";
 import {
   deleteExternalManpower,
   externalManpowerQueryKey,
@@ -22,49 +26,287 @@ import {
   ConfirmDeleteDialog,
   ExternalManpowerDialog,
 } from "@/components/external-manpower-forms";
-import { PayrollTableScroll } from "@/components/payroll-table-scroll";
 import { OdosSyncStatus } from "@/components/odos-sync-status";
 import {
-  payrollMoney as money,
-  payrollSelectClass as selectClass,
-} from "@/components/freelance-payroll-forms";
+  RegisterTable,
+  ROW_TINT,
+  type RegisterCard,
+  type RegisterColumn,
+  type RegisterLegendItem,
+} from "@/components/register-table";
 
-const th =
-  "px-3 py-2.5 text-left text-[11px] font-semibold text-muted-foreground whitespace-nowrap";
-const td = "px-3 py-2.5 text-xs align-top whitespace-nowrap";
-const tdMoney = `${td} text-right tabular-nums`;
-const HEADERS = [
-  "No.",
-  "Name",
-  "Attached To",
-  "Contract PIC",
-  "Contract Term",
-  "IC Number",
-  "Age",
-  "Phone Number",
-  "Position",
-  "Level",
-  "Current Basic Salary",
-  "Basic EPF (Employer)",
-  "Basic SOCSO (Employer)",
-  "Basic EIS (Employer)",
-  "Other Allowances",
-  "Contract Start Date",
-  "Contract End Date",
-  "Remark",
-] as const;
-const MONEY_HEADERS = new Set<string>([
-  "Current Basic Salary",
-  "Basic EPF (Employer)",
-  "Basic SOCSO (Employer)",
-  "Basic EIS (Employer)",
-  "Other Allowances",
-]);
+/* Laid out like ODOS's Overall Manpower Database, so the two registers read
+   the same: All Manpower and Expiring Soon tabs, cards that filter, row tints
+   for contract end dates, and the shared register table (components/
+   register-table.tsx). The page runs the full width of the window. */
 
-function formatDate(d: string | null) {
-  if (!d) return "—";
-  const [y, m, day] = d.split("-");
-  return `${day}/${m}/${y}`;
+type Tab = "all" | "expiring";
+type Expiry = "ok" | "expiring" | "ended";
+type Row = ExternalManpower & {
+  locationName: string;
+  age: number | null;
+  daysLeft: number | null;
+  expiry: Expiry;
+  withinMonth: boolean;
+};
+
+// As in ODOS: "Expiring Soon" means the contract ends within two months.
+const EXPIRING_MONTHS = 2;
+const DAY_MS = 86_400_000;
+const dash = <span className="text-muted-foreground">—</span>;
+
+function localIso(d: Date) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function monthsAhead(months: number) {
+  const d = new Date();
+  const day = d.getDate();
+  d.setMonth(d.getMonth() + months);
+  if (d.getDate() !== day) d.setDate(0); // 31 Jan + 1 month → 28/29 Feb
+  return localIso(d);
+}
+// Filled values first, then blanks; A–Z within each.
+function byText(a: string | null, b: string | null) {
+  if (!a !== !b) return a ? -1 : 1;
+  return (a ?? "").localeCompare(b ?? "");
+}
+
+const COMPARE: Record<Tab, (a: Row, b: Row) => number> = {
+  all: (a, b) =>
+    byText(a.contractStartDate, b.contractStartDate) ||
+    byText(a.name, b.name) ||
+    a.id - b.id,
+  expiring: (a, b) =>
+    byText(a.contractEndDate, b.contractEndDate) ||
+    byText(a.name, b.name) ||
+    a.id - b.id,
+};
+
+const CARDS: Record<Tab, RegisterCard<Row>[]> = {
+  all: [
+    {
+      key: "ctr",
+      label: "CTR",
+      hint: "Contract term CTR",
+      accent: "bg-sky-500",
+      tone: "text-sky-700 dark:text-sky-300",
+      test: (r) => r.contractTerm === "CTR",
+    },
+    {
+      key: "freelance",
+      label: "Freelance",
+      hint: "Contract term Freelance",
+      accent: "bg-violet-500",
+      tone: "text-violet-700 dark:text-violet-300",
+      test: (r) => r.contractTerm === "Freelance",
+    },
+    {
+      key: "others",
+      label: "Others",
+      hint: "Contract term Others",
+      accent: "bg-slate-400",
+      tone: "text-foreground",
+      test: (r) => r.contractTerm === "Others",
+    },
+    {
+      key: "expiring",
+      label: "Expiring Soon",
+      hint: `Contract ends within ${EXPIRING_MONTHS} months`,
+      accent: "bg-yellow-400",
+      tone: "text-yellow-700 dark:text-yellow-300",
+      test: (r) => r.expiry === "expiring",
+    },
+    {
+      key: "ended",
+      label: "Past End Date",
+      hint: "The contract end date has passed",
+      accent: "bg-orange-400",
+      tone: "text-orange-700 dark:text-orange-300",
+      test: (r) => r.expiry === "ended",
+    },
+  ],
+  expiring: [
+    {
+      key: "ended",
+      label: "Past End Date",
+      hint: "The contract end date has passed",
+      accent: "bg-orange-400",
+      tone: "text-orange-700 dark:text-orange-300",
+      test: (r) => r.expiry === "ended",
+    },
+    {
+      key: "month",
+      label: "Within 1 Month",
+      hint: "Contract ends within the next month",
+      accent: "bg-yellow-400",
+      tone: "text-yellow-700 dark:text-yellow-300",
+      test: (r) => r.expiry === "expiring" && r.withinMonth,
+    },
+    {
+      key: "two-months",
+      label: "1 – 2 Months",
+      hint: "Contract ends between one and two months from now",
+      accent: "bg-sky-400",
+      tone: "text-sky-700 dark:text-sky-300",
+      test: (r) => r.expiry === "expiring" && !r.withinMonth,
+    },
+    {
+      key: "no-remark",
+      label: "No Remark Yet",
+      hint: "Nobody has written a remark for this person",
+      accent: "bg-slate-400",
+      tone: "text-foreground",
+      test: (r) => !r.remark,
+    },
+  ],
+};
+
+const LEGEND: Record<Tab, RegisterLegendItem[]> = {
+  all: [
+    {
+      className: ROW_TINT.yellow,
+      label: `Ends within ${EXPIRING_MONTHS} months`,
+    },
+    { className: ROW_TINT.orange, label: "Past end date" },
+  ],
+  expiring: [
+    { className: ROW_TINT.yellow, label: "Ends within 1 month" },
+    { className: ROW_TINT.orange, label: "Past end date" },
+  ],
+};
+
+function rowTint(tab: Tab) {
+  return (r: Row) =>
+    r.expiry === "ended"
+      ? ROW_TINT.orange
+      : (tab === "all" ? r.expiry === "expiring" : r.withinMonth)
+        ? ROW_TINT.yellow
+        : "";
+}
+
+function buildColumns(onOpen: ((r: Row) => void) | null) {
+  const text = (
+    key: keyof Row,
+    label: string,
+    width: string,
+    left = false,
+  ): RegisterColumn<Row> => ({
+    key,
+    label,
+    width,
+    left,
+    get: (r) => (r[key] == null ? "" : String(r[key])),
+  });
+  const money = (key: keyof Row, label: string): RegisterColumn<Row> => ({
+    ...text(key, label, "min-w-[110px]"),
+    money: true,
+  });
+  const date = (key: keyof Row, label: string): RegisterColumn<Row> => ({
+    ...text(key, label, "min-w-[110px]"),
+    date: true,
+  });
+  const columns = {
+    name: {
+      ...text("name", "Name", "min-w-[180px]", true),
+      fixed: true,
+      cell: (r: Row) => (
+        <td key="name" className="px-2 py-2 font-medium">
+          {onOpen ? (
+            <button
+              type="button"
+              className="text-left text-primary hover:underline"
+              title="Edit this person"
+              onClick={() => onOpen(r)}
+            >
+              {r.name}
+            </button>
+          ) : (
+            r.name
+          )}
+        </td>
+      ),
+    },
+    attachedTo: text("locationName", "Attached To", "min-w-[160px]", true),
+    contractPic: text("contractPic", "Contract PIC", "min-w-[140px]", true),
+    contractTerm: text("contractTerm", "Contract Term", "min-w-[100px]"),
+    icNumber: text("icNumber", "IC Number", "min-w-[120px]"),
+    age: text("age", "Age", "min-w-[60px]"),
+    phone: text("phone", "Phone Number", "min-w-[120px]"),
+    position: text("position", "Position", "min-w-[150px]", true),
+    level: text("level", "Level", "min-w-[110px]"),
+    basicSalary: money("basicSalary", "Current Basic Salary (RM)"),
+    basicEpf: money("basicEpf", "Basic EPF (Employer)"),
+    basicSocso: money("basicSocso", "Basic SOCSO (Employer)"),
+    basicEis: money("basicEis", "Basic EIS (Employer)"),
+    otherAllowances: money("otherAllowances", "Other Allowances"),
+    contractStartDate: date("contractStartDate", "Contract Start Date"),
+    contractEndDate: date("contractEndDate", "Contract End Date"),
+    daysLeft: {
+      ...text("daysLeft", "Days Left", "min-w-[90px]"),
+      cell: (r: Row) => (
+        <td
+          key="daysLeft"
+          className={`px-2 py-2 text-center tabular-nums ${r.daysLeft != null && r.daysLeft < 0 ? "font-medium text-orange-700 dark:text-orange-300" : ""}`}
+        >
+          {r.daysLeft == null
+            ? dash
+            : r.daysLeft < 0
+              ? `Ended ${-r.daysLeft}d ago`
+              : r.daysLeft === 0
+                ? "Ends today"
+                : `${r.daysLeft}d`}
+        </td>
+      ),
+    },
+    remark: {
+      ...text("remark", "Remark", "min-w-[240px]", true),
+      cell: (r: Row) => (
+        <td
+          key="remark"
+          className="max-w-[360px] truncate px-2 py-2 text-left"
+          title={r.remark || undefined}
+        >
+          {r.remark || dash}
+        </td>
+      ),
+    },
+  } satisfies Record<string, RegisterColumn<Row>>;
+  const pick = (keys: (keyof typeof columns)[]) => keys.map((k) => columns[k]);
+  return {
+    // The user's column order.
+    all: pick([
+      "name",
+      "attachedTo",
+      "contractPic",
+      "contractTerm",
+      "icNumber",
+      "age",
+      "phone",
+      "position",
+      "level",
+      "basicSalary",
+      "basicEpf",
+      "basicSocso",
+      "basicEis",
+      "otherAllowances",
+      "contractStartDate",
+      "contractEndDate",
+      "remark",
+    ]),
+    expiring: pick([
+      "name",
+      "icNumber",
+      "position",
+      "contractTerm",
+      "attachedTo",
+      "contractPic",
+      "basicSalary",
+      "contractStartDate",
+      "contractEndDate",
+      "daysLeft",
+      "remark",
+    ]),
+  } satisfies Record<Tab, RegisterColumn<Row>[]>;
 }
 
 export default function ExternalManpowerPage() {
@@ -75,219 +317,200 @@ export default function ExternalManpowerPage() {
     queryKey: externalManpowerQueryKey,
     queryFn: fetchExternalManpower,
   });
-  const people = query.data?.manpower ?? [];
   const locations = query.data?.locations ?? [];
-  const locationName = useMemo(
-    () => new Map(locations.map((l) => [l.id, l.name])),
-    [locations],
+  const [tab, setTab] = useState<Tab>(() =>
+    typeof window !== "undefined" && window.location.hash === "#expiring"
+      ? "expiring"
+      : "all",
   );
-
-  const [search, setSearch] = useState("");
-  const [location, setLocation] = useState("all");
-  const [term, setTerm] = useState("all");
-  const [level, setLevel] = useState("all");
-  const [editing, setEditing] = useState<ExternalManpower | "new" | null>(
-    null,
-  );
+  const [editing, setEditing] = useState<ExternalManpower | "new" | null>(null);
   const [deleting, setDeleting] = useState<ExternalManpower | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const rows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return people.filter(
-      (p) =>
-        (location === "all" ||
-          (location === "none"
-            ? p.projectLocationId == null
-            : p.projectLocationId === Number(location))) &&
-        (term === "all" || p.contractTerm === term) &&
-        (level === "all" || p.level === level) &&
-        (!q ||
-          [p.name, p.icNumber, p.phone, p.position, p.contractPic].some((v) =>
-            v.toLowerCase().includes(q),
-          )),
-    );
-  }, [people, search, location, term, level]);
+  // Everyone, with what the table shows worked out once.
+  const rows = useMemo<Row[]>(() => {
+    const today = localIso(new Date());
+    const soon = monthsAhead(EXPIRING_MONTHS);
+    const month = monthsAhead(1);
+    const names = new Map(locations.map((l) => [l.id, l.name]));
+    const midnight = new Date(`${today}T00:00:00`).getTime();
+    return (query.data?.manpower ?? []).map((p) => {
+      const end = p.contractEndDate;
+      const expiry: Expiry = !end
+        ? "ok"
+        : end < today
+          ? "ended"
+          : end <= soon
+            ? "expiring"
+            : "ok";
+      return {
+        ...p,
+        locationName:
+          p.projectLocationId == null
+            ? ""
+            : (names.get(p.projectLocationId) ?? ""),
+        age: manpowerAge(p),
+        daysLeft: end
+          ? Math.round(
+              (new Date(`${end}T00:00:00`).getTime() - midnight) / DAY_MS,
+            )
+          : null,
+        expiry,
+        withinMonth: expiry !== "ok" && !!end && end <= month,
+      };
+    });
+  }, [query.data, locations]);
+  const expiring = useMemo(() => rows.filter((r) => r.expiry !== "ok"), [rows]);
+  const columns = useMemo(
+    () => buildColumns(canWrite ? (r) => setEditing(r) : null),
+    [canWrite],
+  );
 
-  const today = new Date();
-  return (
-    <div className="mx-auto w-full max-w-[1720px] px-5 py-5 sm:px-6 space-y-5">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="text-xs text-muted-foreground mb-1">
-            HR Administration · External Administration
+  function changeTab(next: string) {
+    setTab(next as Tab);
+    window.history.replaceState(null, "", `#${next}`);
+  }
+
+  const section = (key: Tab, sectionRows: Row[], title: string) => (
+    <div className="overflow-hidden rounded-lg border bg-card">
+      <div className="flex items-center justify-between border-b bg-muted/30 px-4 py-2.5">
+        <h3 className="text-sm font-semibold">
+          {title}
+          {query.data && (
+            <span className="ml-2 text-xs font-normal text-muted-foreground">
+              ({sectionRows.length} records)
+            </span>
+          )}
+        </h3>
+      </div>
+      {query.isLoading ? (
+        <div className="space-y-3 p-6">
+          {Array.from({ length: 6 }, (_, i) => (
+            <Skeleton key={i} className="h-12 w-full" />
+          ))}
+        </div>
+      ) : query.error ? (
+        <div className="m-4 flex flex-col items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm">
+          <div className="flex items-center gap-2 font-medium">
+            <AlertCircle className="h-4 w-4" /> Could not load the manpower
+            database
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {(query.error as Error).message}
           </p>
-          <h1 className="text-xl font-semibold flex items-center gap-2">
-            <Contact className="h-5 w-5 text-primary" />
-            External Manpower Database
+          <Button variant="outline" size="sm" onClick={() => query.refetch()}>
+            Try again
+          </Button>
+        </div>
+      ) : (
+        <RegisterTable
+          rows={sectionRows}
+          columns={columns[key]}
+          compare={COMPARE[key]}
+          sortTitle={
+            key === "expiring"
+              ? "Sort by contract end date"
+              : "Sort by contract start date (earliest first)"
+          }
+          storageKey={`external-manpower:${key}`}
+          exportTitle={
+            key === "expiring"
+              ? "External Manpower Expiring Soon"
+              : "External Manpower Database"
+          }
+          emptyText={
+            key === "expiring"
+              ? `No contract ends within the next ${EXPIRING_MONTHS} months.`
+              : "No external manpower yet. Add the first person to start the database."
+          }
+          cards={CARDS[key]}
+          legend={LEGEND[key]}
+          rowTint={rowTint(key)}
+          rowActions={(r) => (
+            <div className="flex justify-center gap-0.5">
+              <Button
+                size="icon"
+                variant="ghost"
+                className="h-6 w-6"
+                disabled={!canWrite}
+                aria-label={`Edit ${r.name}`}
+                onClick={() => setEditing(r)}
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="h-6 w-6 text-destructive"
+                disabled={!canWrite}
+                aria-label={`Delete ${r.name}`}
+                onClick={() => setDeleting(r)}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          )}
+        />
+      )}
+    </div>
+  );
+
+  return (
+    <div className="w-full space-y-4 px-4 py-5 sm:px-6">
+      {/* Kept short so the table gets the height: the button stays beside
+          the title, and the ODOS status shares the tabs' row. */}
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
+            <Contact className="h-5 w-5" /> External Manpower Database
           </h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            The master list of external manpower. Changes here are sent to
-            ODOS automatically.
+          <p className="mt-1 text-sm text-muted-foreground">
+            The master list of external manpower. Changes here are sent to ODOS
+            automatically; click a name to edit it.
           </p>
         </div>
         <Button
           size="sm"
+          className="shrink-0"
           disabled={!canWrite || !query.data}
           onClick={() => setEditing("new")}
         >
-          <Plus className="w-4 h-4 mr-1.5" />
+          <Plus className="mr-1.5 h-4 w-4" />
           Add manpower
         </Button>
-      </header>
-
-      <OdosSyncStatus />
-
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative w-full sm:w-72">
-          <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input
-            aria-label="Search manpower"
-            placeholder="Search name, IC, phone, position…"
-            className="pl-8"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-        <select
-          aria-label="Filter by attached to"
-          className={`${selectClass} sm:w-56`}
-          value={location}
-          onChange={(e) => setLocation(e.target.value)}
-        >
-          <option value="all">All locations</option>
-          <option value="none">Not attached</option>
-          {locations.map((l) => (
-            <option key={l.id} value={l.id}>
-              {l.name}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Filter by contract term"
-          className={`${selectClass} sm:w-40`}
-          value={term}
-          onChange={(e) => setTerm(e.target.value)}
-        >
-          <option value="all">All contract terms</option>
-          {CONTRACT_TERMS.map((t) => (
-            <option key={t}>{t}</option>
-          ))}
-        </select>
-        <select
-          aria-label="Filter by level"
-          className={`${selectClass} sm:w-40`}
-          value={level}
-          onChange={(e) => setLevel(e.target.value)}
-        >
-          <option value="all">All levels</option>
-          {MANPOWER_LEVELS.map((l) => (
-            <option key={l}>{l}</option>
-          ))}
-        </select>
-        <span className="text-xs text-muted-foreground ml-auto">
-          {rows.length} of {people.length} people
-        </span>
       </div>
 
-      <Card className="overflow-hidden">
-        {query.isLoading ? (
-          <p className="p-10 text-center text-sm text-muted-foreground">
-            Loading…
-          </p>
-        ) : query.error ? (
-          <p className="p-10 text-center text-sm text-destructive">
-            {(query.error as Error).message}
-          </p>
-        ) : !rows.length ? (
-          <p className="p-10 text-center text-sm text-muted-foreground">
-            {people.length
-              ? "No one matches these filters."
-              : "No external manpower yet. Add the first person to start the database."}
-          </p>
-        ) : (
-          <PayrollTableScroll label="External manpower table">
-            <table className="w-full">
-              <thead className="sticky top-0 z-10 bg-muted">
-                <tr>
-                  {HEADERS.map((h) => (
-                    <th
-                      key={h}
-                      className={MONEY_HEADERS.has(h) ? `${th} text-right` : th}
-                    >
-                      {h}
-                    </th>
-                  ))}
-                  <th className={th}>
-                    <span className="sr-only">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {rows.map((p, i) => (
-                  <tr key={p.id} className="hover:bg-muted/40">
-                    <td className={td}>{i + 1}</td>
-                    <td className={`${td} font-medium`}>{p.name}</td>
-                    <td className={td}>
-                      {p.projectLocationId == null
-                        ? "—"
-                        : locationName.get(p.projectLocationId)}
-                    </td>
-                    <td className={td}>{p.contractPic || "—"}</td>
-                    <td className={td}>{p.contractTerm}</td>
-                    <td className={`${td} tabular-nums`}>
-                      {p.icNumber || "—"}
-                    </td>
-                    <td className={`${td} tabular-nums`}>
-                      {manpowerAge(p, today) ?? "—"}
-                    </td>
-                    <td className={`${td} tabular-nums`}>{p.phone || "—"}</td>
-                    <td className={td}>{p.position || "—"}</td>
-                    <td className={td}>{p.level}</td>
-                    <td className={tdMoney}>{money(p.basicSalary)}</td>
-                    <td className={tdMoney}>{money(p.basicEpf)}</td>
-                    <td className={tdMoney}>{money(p.basicSocso)}</td>
-                    <td className={tdMoney}>{money(p.basicEis)}</td>
-                    <td className={tdMoney}>{money(p.otherAllowances)}</td>
-                    <td className={td}>{formatDate(p.contractStartDate)}</td>
-                    <td className={td}>{formatDate(p.contractEndDate)}</td>
-                    <td
-                      className={`${td} max-w-64 truncate`}
-                      title={p.remark}
-                    >
-                      {p.remark || "—"}
-                    </td>
-                    <td className={`${td} text-right`}>
-                      <div className="flex justify-end gap-1">
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7"
-                          disabled={!canWrite}
-                          aria-label={`Edit ${p.name}`}
-                          onClick={() => setEditing(p)}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7 text-destructive"
-                          disabled={!canWrite}
-                          aria-label={`Delete ${p.name}`}
-                          onClick={() => setDeleting(p)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </PayrollTableScroll>
-        )}
-      </Card>
+      <Tabs value={tab} onValueChange={changeTab}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <TabsList className="h-8">
+            <TabsTrigger value="all" className="gap-1.5 px-2.5 text-[11px]">
+              <Users className="h-3 w-3" /> All Manpower
+            </TabsTrigger>
+            <TabsTrigger
+              value="expiring"
+              className="gap-1.5 px-2.5 text-[11px]"
+            >
+              <CalendarClock className="h-3 w-3" /> Expiring Soon
+              {query.data && (
+                <span className="ml-0.5 rounded-full bg-yellow-400/25 px-1.5 text-[10px] font-semibold tabular-nums text-yellow-800 dark:text-yellow-200">
+                  {expiring.length}
+                </span>
+              )}
+            </TabsTrigger>
+          </TabsList>
+          <OdosSyncStatus />
+        </div>
+        <TabsContent value="all" className="mt-3">
+          {section("all", rows, "All Manpower")}
+        </TabsContent>
+        <TabsContent value="expiring" className="mt-3">
+          {section(
+            "expiring",
+            expiring,
+            `Expiring Soon — contract ends within ${EXPIRING_MONTHS} months`,
+          )}
+        </TabsContent>
+      </Tabs>
 
       {editing && (
         <ExternalManpowerDialog
@@ -302,7 +525,9 @@ export default function ExternalManpowerPage() {
                 input,
                 editing === "new" ? undefined : editing,
               );
-              await qc.invalidateQueries({ queryKey: externalManpowerQueryKey });
+              await qc.invalidateQueries({
+                queryKey: externalManpowerQueryKey,
+              });
               toast({ title: editing === "new" ? "Manpower added" : "Saved" });
               setEditing(null);
             } finally {
@@ -314,7 +539,7 @@ export default function ExternalManpowerPage() {
       {deleting && (
         <ConfirmDeleteDialog
           title="Delete manpower?"
-          description={`${deleting.name} will be removed from the database. This cannot be undone.`}
+          description={`${deleting.name} will be removed from the database, and their ODOS placements will be marked Inactive. This cannot be undone.`}
           busy={busy}
           onClose={() => setDeleting(null)}
           onConfirm={async () => {
@@ -330,7 +555,9 @@ export default function ExternalManpowerPage() {
                 variant: "destructive",
               });
             } finally {
-              await qc.invalidateQueries({ queryKey: externalManpowerQueryKey });
+              await qc.invalidateQueries({
+                queryKey: externalManpowerQueryKey,
+              });
               setBusy(false);
             }
           }}

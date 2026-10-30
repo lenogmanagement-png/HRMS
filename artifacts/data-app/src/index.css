@@ -1060,11 +1060,11 @@
 .no-spinner {
   -moz-appearance: textfield;
 }
-/* Drag-to-resize grips on the SRF list's column headers. The handle is a
-   pseudo-element rather than a real node so the ~50 hand-written <th>s in
-   srf-list.tsx don't each need one; the drag itself is delegated from the
-   <thead> (see useColumnResize there). */
-.srf-resizable thead th {
+/* Drag-to-resize grips on register table column headers (the same rules as
+   ODOS). The handle is a pseudo-element so no <th> needs an extra node; the
+   drag itself is delegated from the <thead> (components/register-table.tsx).
+   Sticky headers keep their own positioning, or they would stop sticking. */
+.srf-resizable thead th:not(.sticky) {
   position: relative;
 }
 .srf-resizable thead th::after {
