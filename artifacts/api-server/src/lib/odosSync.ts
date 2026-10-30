@@ -42,6 +42,30 @@ export interface OdosSyncSettings {
   secret: string;
 }
 
+/**
+ * Why this secret can't be used, or null. A URL pasted in by mistake is long
+ * enough to pass the length check but is public, and would let anyone who
+ * knows it pull the whole table.
+ */
+function secretProblem(secret: string): string | null {
+  if (secret.length < MIN_SECRET_LENGTH)
+    return `ODOS_SYNC_SECRET must be at least ${MIN_SECRET_LENGTH} characters.`;
+  const url = process.env.ODOS_SYNC_URL ?? "";
+  let host = "";
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    // An unusable URL is reported on its own by readOdosSyncSettings.
+  }
+  if (
+    /:\/\/|^www\.|\s/i.test(secret) ||
+    (url && url.includes(secret)) ||
+    (host && secret.includes(host))
+  )
+    return "ODOS_SYNC_SECRET looks like a URL or contains spaces. Set it to a random value (e.g. openssl rand -hex 32).";
+  return null;
+}
+
 /** ODOS_SYNC_URL and ODOS_SYNC_SECRET, or why they can't be used. */
 export function readOdosSyncSettings():
   | { ok: true; settings: OdosSyncSettings }
@@ -49,8 +73,8 @@ export function readOdosSyncSettings():
   const { ODOS_SYNC_URL: url, ODOS_SYNC_SECRET: secret } = process.env;
   if (!url || !secret)
     return { ok: false, reason: "ODOS_SYNC_URL and ODOS_SYNC_SECRET must both be set." };
-  if (secret.length < MIN_SECRET_LENGTH)
-    return { ok: false, reason: `ODOS_SYNC_SECRET must be at least ${MIN_SECRET_LENGTH} characters.` };
+  const problem = secretProblem(secret);
+  if (problem) return { ok: false, reason: problem };
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -68,7 +92,7 @@ export function readOdosSyncSettings():
 /** For the inbound pull: does this Authorization header carry the secret? */
 export function isOdosBearer(header: string | undefined): boolean {
   const secret = process.env.ODOS_SYNC_SECRET;
-  if (!secret || secret.length < MIN_SECRET_LENGTH || !header) return false;
+  if (!secret || secretProblem(secret) || !header) return false;
   const match = /^Bearer (.+)$/.exec(header);
   if (!match) return false;
   const given = Buffer.from(match[1]);

@@ -25,11 +25,20 @@ export function OdosSyncStatus() {
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [importing, setImporting] = useState(false);
-  const { data } = useQuery({
+  const { data, error } = useQuery({
     queryKey: odosSyncQueryKey,
     queryFn: fetchOdosSyncStatus,
     refetchInterval: 30_000,
   });
+  // Say so rather than vanish: a missing line looks like a missing feature.
+  if (error)
+    return (
+      <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">
+        <span className={`${dot} bg-slate-400`} aria-hidden />
+        <span className="font-medium">Couldn't check the ODOS link</span>
+        <span className="text-muted-foreground">{error.message}</span>
+      </div>
+    );
   if (!data) return null;
 
   const [color, label] = !data.configured
@@ -88,24 +97,25 @@ export function OdosSyncStatus() {
             <Upload className="mr-1 h-3 w-3" />
             Import from ODOS
           </Button>
+          {/* Always offered: when the link isn't set up, the test says why. */}
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 text-xs"
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                const r = await testOdosSync();
+                if (!r.ok) throw new Error(r.message);
+                return r.message;
+              })
+            }
+          >
+            <RefreshCw className="mr-1 h-3 w-3" />
+            Test connection
+          </Button>
           {data.configured && (
             <>
-              <Button
-                size="sm"
-                variant="outline"
-                className="h-7 text-xs"
-                disabled={busy}
-                onClick={() =>
-                  run(async () => {
-                    const r = await testOdosSync();
-                    if (!r.ok) throw new Error(r.message);
-                    return r.message;
-                  })
-                }
-              >
-                <RefreshCw className="mr-1 h-3 w-3" />
-                Test connection
-              </Button>
               <Button
                 size="sm"
                 variant="outline"
