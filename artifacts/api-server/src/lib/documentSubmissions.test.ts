@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  SUBMISSION_STATUSES,
+  submissionComplete,
+  submissionStatusSchema,
   defaultSubmissionMonths,
   submissionMonths,
   submissionApplicable,
@@ -55,4 +58,14 @@ test("documentation is due only for months overlapping contract dates", () => {
     ),
     false,
   );
+});
+
+test("only Approved completes a submission; all other statuses stay outstanding", () => {
+  assert.equal(submissionComplete(), false);
+  for (const status of SUBMISSION_STATUSES) {
+    assert.equal(submissionStatusSchema.safeParse(status).success, true);
+    assert.equal(submissionComplete({ status }), status === "Approved");
+  }
+  for (const invalid of ["", "Complete", "approved", true, null])
+    assert.equal(submissionStatusSchema.safeParse(invalid).success, false);
 });

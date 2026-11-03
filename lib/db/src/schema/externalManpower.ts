@@ -1,5 +1,6 @@
 import {
   boolean,
+  check,
   primaryKey,
   date,
   index,
@@ -10,7 +11,12 @@ import {
   text,
   timestamp,
 } from "drizzle-orm/pg-core";
-import type { ContractTerm, ManpowerLevel } from "../external-manpower";
+import { sql } from "drizzle-orm";
+import type {
+  SubmissionStatus,
+  ContractTerm,
+  ManpowerLevel,
+} from "../external-manpower";
 import { usersTable } from "./users";
 
 export const projectLocationsTable = pgTable("project_locations", {
@@ -76,7 +82,7 @@ export const externalManpowerTable = pgTable(
   ],
 );
 
-// Keep an unchecked row too, so version checks protect concurrent corrections.
+// Monthly status, with the legacy checkbox kept in sync for compatibility.
 export const documentSubmissionsTable = pgTable(
   "external_document_submissions",
   {
@@ -85,6 +91,10 @@ export const documentSubmissionsTable = pgTable(
       .references(() => externalManpowerTable.id, { onDelete: "cascade" }),
     month: text("month").notNull(),
     received: boolean("received").notNull().default(false),
+    status: text("status")
+      .$type<SubmissionStatus>()
+      .notNull()
+      .default("Not Available"),
     version: integer("version").notNull().default(1),
     updatedBy: integer("updated_by").references(() => usersTable.id, {
       onDelete: "set null",
@@ -93,5 +103,11 @@ export const documentSubmissionsTable = pgTable(
       .notNull()
       .defaultNow(),
   },
-  (t) => [primaryKey({ columns: [t.manpowerId, t.month] })],
+  (t) => [
+    primaryKey({ columns: [t.manpowerId, t.month] }),
+    check(
+      "external_document_submissions_status_check",
+      sql`${t.status} IN ('Not Available', 'Pending', 'Received', 'Returned', 'Approved')`,
+    ),
+  ],
 );

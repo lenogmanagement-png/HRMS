@@ -211,8 +211,10 @@ Under **HR Administration → External Administration**:
   and EIS, and allowances. Age is worked out from a 12-digit Malaysian IC number; for a
   passport or other ID it is typed in.
 - **Document Submission Tracker** — select an Attached To contract to see its
-  inherited manpower list. Tick a month when HR receives the documents; changes
-  save automatically. The default is the previous and current month, with
+  inherited manpower list. Choose a centred, colour-coded monthly status: Not
+  Available, Pending, Received, Returned or Approved. Only Approved counts as
+  complete; all other statuses remain outstanding. Existing checked boxes become
+  Approved. Changes save automatically. The default is the previous and current month, with
   inclusive From month / To month filters (up to 60 months). The overview shows
   last month’s outstanding count; click it to see names and contracts. Months
   outside contract start/end dates are N/A; missing dates leave that boundary

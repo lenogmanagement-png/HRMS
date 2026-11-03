@@ -117,11 +117,11 @@ export const fetchDocumentSubmissions = (from: string, to: string) =>
 export const saveDocumentSubmission = (
   manpowerId: number,
   month: string,
-  received: boolean,
+  status: import("@workspace/db/external-manpower").SubmissionStatus,
   version: number,
 ) =>
   request<import("@workspace/db/external-manpower").DocumentSubmission>(
     `/document-submissions/${manpowerId}/${month}`,
     "PUT",
-    { received, version },
+    { status, version },
   );

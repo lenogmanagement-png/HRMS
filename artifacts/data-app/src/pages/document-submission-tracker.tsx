@@ -3,10 +3,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, FileCheck2, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Checkbox } from "@/components/ui/checkbox";
 import { useCanWrite } from "@/components/module-scope";
 import { useToast } from "@/hooks/use-toast";
 import {
+  SUBMISSION_STATUSES,
+  submissionComplete,
+  type SubmissionStatus,
   defaultSubmissionMonths,
   submissionMonths,
   submissionApplicable,
@@ -18,6 +20,18 @@ import {
   saveDocumentSubmission,
 } from "@/lib/external-manpower-api";
 
+const STATUS_COLORS: Record<SubmissionStatus, string> = {
+  "Not Available":
+    "border-slate-300 bg-slate-100 text-slate-700 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200",
+  Pending:
+    "border-amber-300 bg-amber-100 text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200",
+  Received:
+    "border-sky-300 bg-sky-100 text-sky-800 dark:border-sky-700 dark:bg-sky-950 dark:text-sky-200",
+  Returned:
+    "border-rose-300 bg-rose-100 text-rose-800 dark:border-rose-700 dark:bg-rose-950 dark:text-rose-200",
+  Approved:
+    "border-emerald-300 bg-emerald-100 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-200",
+};
 function monthLabel(month: string) {
   return new Date(`${month}-01T12:00:00`).toLocaleDateString("en-GB", {
     month: "long",
@@ -61,7 +75,7 @@ export default function DocumentSubmissionTracker() {
   const missing = people.filter(
     (p) =>
       submissionApplicable(p, defaults.from) &&
-      !receipts.get(`${p.id}:${defaults.from}`)?.received,
+      !submissionComplete(receipts.get(`${p.id}:${defaults.from}`)),
   );
   const contracts = [
     ...(query.data?.locations.map((l) => String(l.id)) ?? []),
@@ -75,10 +89,10 @@ export default function DocumentSubmissionTracker() {
       .includes(search.toLowerCase()),
   );
 
-  async function toggle(
+  async function changeStatus(
     person: SubmissionPerson,
     month: string,
-    received: boolean,
+    status: SubmissionStatus,
   ) {
     const key = `${person.id}:${month}`;
     if (pending.has(key)) return;
@@ -87,17 +101,17 @@ export default function DocumentSubmissionTracker() {
       await saveDocumentSubmission(
         person.id,
         month,
-        received,
+        status,
         receipts.get(key)?.version ?? 0,
       );
       await qc.invalidateQueries({ queryKey: documentSubmissionQueryKey });
       toast({
-        title: received ? "Document marked as received" : "Receipt cleared",
+        title: `Submission status: ${status}`,
         description: `${person.name} · ${monthLabel(month)}`,
       });
     } catch (error) {
       toast({
-        title: "Could not save receipt",
+        title: "Could not save submission status",
         description: error instanceof Error ? error.message : "Try again.",
         variant: "destructive",
       });
@@ -159,7 +173,7 @@ export default function DocumentSubmissionTracker() {
                   <p className="mt-2 text-3xl font-semibold tabular-nums">
                     {missing.length}
                     <span className="ml-2 text-sm font-normal text-muted-foreground">
-                      manpower yet to submit
+                      manpower awaiting approval
                     </span>
                   </p>
                   <p className="mt-2 text-xs text-muted-foreground">
@@ -238,8 +252,8 @@ export default function DocumentSubmissionTracker() {
                 </h2>
                 <p className="text-sm text-muted-foreground">
                   {outstanding
-                    ? `${missing.length} manpower have not submitted last month's documents. Select a contract to record receipt.`
-                    : "Tick a month when HR receives the documents. Changes save automatically."}
+                    ? `${missing.length} manpower have incomplete submissions for last month. Only Approved counts as complete. Select a contract to update a status.`
+                    : "Select the monthly submission status. Changes save automatically; only Approved counts as complete."}
                 </p>
               </div>
               {!outstanding && (
@@ -310,12 +324,17 @@ export default function DocumentSubmissionTracker() {
               {!canWrite && !outstanding && (
                 <p className="text-sm text-muted-foreground">
                   You have view-only access. An HR administrator with edit
-                  access can record receipt.
+                  access can update submission status.
                 </p>
               )}
-              <div className="overflow-x-auto rounded-lg border bg-card">
+              <div
+                role="region"
+                aria-label="Document submissions table"
+                tabIndex={0}
+                className="max-h-[60vh] overflow-auto overscroll-contain rounded-lg border bg-card"
+              >
                 <table className="w-full text-sm">
-                  <thead className="bg-muted/50">
+                  <thead className="sticky top-0 z-10 bg-muted">
                     <tr>
                       <th
                         scope="col"
@@ -328,7 +347,7 @@ export default function DocumentSubmissionTracker() {
                           <th scope="col" className="px-4 py-3 text-left">
                             Attached contract
                           </th>
-                          <th scope="col" className="px-4 py-3 text-left">
+                          <th scope="col" className="px-4 py-3 text-center">
                             Status
                           </th>
                         </>
@@ -365,8 +384,13 @@ export default function DocumentSubmissionTracker() {
                                 {contractName(contractKey(p))}
                               </button>
                             </td>
-                            <td className="px-4 py-3 text-amber-700 dark:text-amber-400">
-                              Not received
+                            <td className="px-4 py-3 text-center align-middle">
+                              <span
+                                className={`inline-flex rounded-full border px-3 py-1 text-xs font-medium ${STATUS_COLORS[receipts.get(`${p.id}:${defaults.from}`)?.status ?? "Not Available"]}`}
+                              >
+                                {receipts.get(`${p.id}:${defaults.from}`)
+                                  ?.status ?? "Not Available"}
+                              </span>
                             </td>
                           </>
                         ) : (
@@ -374,27 +398,48 @@ export default function DocumentSubmissionTracker() {
                             const key = `${p.id}:${month}`;
                             const receipt = receipts.get(key);
                             return (
-                              <td key={month} className="px-4 py-3 text-center">
+                              <td
+                                key={month}
+                                className="px-4 py-3 text-center align-middle"
+                              >
                                 {submissionApplicable(p, month) ? (
-                                  <Checkbox
-                                    aria-label={`Documents received from ${p.name} for ${monthLabel(month)}`}
-                                    checked={receipt?.received ?? false}
-                                    disabled={
-                                      !canWrite ||
-                                      pending.has(key) ||
-                                      query.isFetching
-                                    }
-                                    onCheckedChange={(value) =>
-                                      toggle(p, month, value === true)
-                                    }
-                                    title={
-                                      pending.has(key)
-                                        ? "Saving…"
-                                        : receipt?.received
-                                          ? `Received · updated ${new Date(receipt.updatedAt).toLocaleString()}`
-                                          : "Not received"
-                                    }
-                                  />
+                                  <div className="flex items-center justify-center">
+                                    <select
+                                      aria-label={`Submission status for ${p.name} for ${monthLabel(month)}`}
+                                      value={receipt?.status ?? "Not Available"}
+                                      disabled={
+                                        !canWrite ||
+                                        pending.has(key) ||
+                                        query.isFetching
+                                      }
+                                      onChange={(event) =>
+                                        changeStatus(
+                                          p,
+                                          month,
+                                          event.target
+                                            .value as SubmissionStatus,
+                                        )
+                                      }
+                                      title={
+                                        pending.has(key)
+                                          ? "Saving…"
+                                          : receipt
+                                            ? `${receipt.status} · updated ${new Date(receipt.updatedAt).toLocaleString()}`
+                                            : "Not Available"
+                                      }
+                                      className={`h-9 w-[150px] rounded-full border px-2 text-center text-xs font-semibold [text-align-last:center] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-70 ${STATUS_COLORS[receipt?.status ?? "Not Available"]}`}
+                                    >
+                                      {SUBMISSION_STATUSES.map((status) => (
+                                        <option
+                                          key={status}
+                                          value={status}
+                                          className={STATUS_COLORS[status]}
+                                        >
+                                          {status}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
                                 ) : (
                                   <span
                                     className="text-xs text-muted-foreground"
@@ -418,7 +463,7 @@ export default function DocumentSubmissionTracker() {
                           {search
                             ? "No matching manpower."
                             : outstanding
-                              ? "All documents for last month have been received."
+                              ? "All submissions for last month are approved."
                               : "No manpower attached to this contract."}
                         </td>
                       </tr>
@@ -427,11 +472,26 @@ export default function DocumentSubmissionTracker() {
                 </table>
               </div>
               {!outstanding && (
-                <p className="text-xs text-muted-foreground">
-                  Checked = received · Unchecked = not received · N/A = outside
-                  contract dates. People with no contract dates are included for
-                  all months.
-                </p>
+                <div className="space-y-2 text-xs text-muted-foreground">
+                  <div
+                    className="flex flex-wrap items-center gap-2"
+                    aria-label="Submission status colours"
+                  >
+                    {SUBMISSION_STATUSES.map((status) => (
+                      <span
+                        key={status}
+                        className={`rounded-full border px-3 py-1 font-medium ${STATUS_COLORS[status]}`}
+                      >
+                        {status}
+                      </span>
+                    ))}
+                  </div>
+                  <p>
+                    Only Approved counts as complete. All other statuses remain
+                    outstanding. N/A = outside contract dates. People with no
+                    contract dates are included for all months.
+                  </p>
+                </div>
               )}
             </>
           )}

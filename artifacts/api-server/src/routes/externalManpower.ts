@@ -10,6 +10,7 @@ import {
 import {
   defaultSubmissionMonths,
   submissionMonthSchema,
+  submissionStatusSchema,
   submissionMonths,
   submissionApplicable,
   externalManpowerInputSchema,
@@ -104,15 +105,13 @@ router.get(`${base}/odos-sync`, async (req, res) => {
 // Tracker responses deliberately contain only the identity and contract fields.
 router.use(`${base}/document-submissions`, async (_req, res, next) => {
   const ready = await db.execute(
-    sql`SELECT to_regclass('external_document_submissions') IS NOT NULL AS ready`,
+    sql`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='external_document_submissions' AND column_name='status') AS ready`,
   );
   if (!ready.rows[0]?.ready) {
-    res
-      .status(503)
-      .json({
-        error:
-          "Document tracker storage is not ready. Run the External Administration migration.",
-      });
+    res.status(503).json({
+      error:
+        "Document tracker storage is not ready. Run the External Administration migration.",
+    });
     return;
   }
   next();
@@ -123,12 +122,10 @@ router.get(`${base}/document-submissions`, async (req, res) => {
   const months =
     from.success && to.success ? submissionMonths(from.data, to.data) : [];
   if (!months.length) {
-    res
-      .status(400)
-      .json({
-        error:
-          "Choose a valid month range of up to 60 months, with From month before or equal to To month.",
-      });
+    res.status(400).json({
+      error:
+        "Choose a valid month range of up to 60 months, with From month before or equal to To month.",
+    });
     return;
   }
   // Always include last month for the overview, independent of the chosen range.
@@ -149,7 +146,7 @@ router.get(`${base}/document-submissions`, async (req, res) => {
       .select({
         manpowerId: submissions.manpowerId,
         month: submissions.month,
-        received: submissions.received,
+        status: submissions.status,
         version: submissions.version,
         updatedAt: submissions.updatedAt,
       })
@@ -162,13 +159,16 @@ router.put(`${base}/document-submissions/:id/:month`, async (req, res) => {
   const id = idSchema.safeParse(req.params.id);
   const month = submissionMonthSchema.safeParse(req.params.month);
   const input = z
-    .object({ received: z.boolean(), version: z.number().int().min(0) })
+    .object({
+      status: submissionStatusSchema,
+      version: z.number().int().min(0).max(2147483646),
+    })
     .strict()
     .safeParse(req.body);
   if (!id.success || !month.success || !input.success) {
     res
       .status(400)
-      .json({ error: "Check the manpower, month and receipt status." });
+      .json({ error: "Check the manpower, month and submission status." });
     return;
   }
   const result = await db.transaction(async (tx) => {
@@ -189,7 +189,8 @@ router.put(`${base}/document-submissions/:id/:month`, async (req, res) => {
         error: "This month is outside the person's contract dates.",
       };
     const values = {
-      received: input.data.received,
+      status: input.data.status,
+      received: input.data.status === "Approved",
       updatedBy: req.user!.id,
       updatedAt: new Date(),
     };

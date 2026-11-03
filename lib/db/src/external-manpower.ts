@@ -223,10 +223,24 @@ export function submissionApplicable(
     (!person.contractEndDate || person.contractEndDate.slice(0, 7) >= month)
   );
 }
+export const SUBMISSION_STATUSES = [
+  "Not Available",
+  "Pending",
+  "Received",
+  "Returned",
+  "Approved",
+] as const;
+export type SubmissionStatus = (typeof SUBMISSION_STATUSES)[number];
+export const submissionStatusSchema = z.enum(SUBMISSION_STATUSES);
+export function submissionComplete(submission?: {
+  status: SubmissionStatus;
+}): boolean {
+  return submission?.status === "Approved";
+}
 export interface DocumentSubmission {
   manpowerId: number;
   month: string;
-  received: boolean;
+  status: SubmissionStatus;
   version: number;
   updatedAt: string;
 }

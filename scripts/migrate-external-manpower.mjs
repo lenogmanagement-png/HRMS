@@ -18,6 +18,7 @@ try {
     "20261030_odos_sync_outbox.sql",
     "20261030_external_manpower_odos_ids.sql",
     "20261103_document_submissions.sql",
+    "20261103_document_submission_status.sql",
   ]) {
     await client.query(
       await readFile(
@@ -27,7 +28,9 @@ try {
     );
   }
   await client.query("COMMIT");
-  console.log("Project locations, the external manpower table, the ODOS sync outbox and document submission tracker are ready.");
+  console.log(
+    "Project locations, the external manpower table, the ODOS sync outbox and document submission tracker are ready.",
+  );
 } catch (error) {
   await client.query("ROLLBACK");
   throw error;
