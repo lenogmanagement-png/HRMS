@@ -1,4 +1,6 @@
 import {
+  boolean,
+  primaryKey,
   date,
   index,
   integer,
@@ -55,10 +57,7 @@ export const externalManpowerTable = pgTable(
     remark: text("remark").notNull().default(""),
     // ODOS placement ids this person was copied from in the one-time import.
     // Set only by that import and echoed to ODOS so it links exactly.
-    odosManpowerIds: integer("odos_manpower_ids")
-      .array()
-      .notNull()
-      .default([]),
+    odosManpowerIds: integer("odos_manpower_ids").array().notNull().default([]),
     version: integer("version").notNull().default(1),
     createdBy: integer("created_by").references(() => usersTable.id),
     updatedBy: integer("updated_by").references(() => usersTable.id),
@@ -75,4 +74,24 @@ export const externalManpowerTable = pgTable(
     index("external_manpower_updated_idx").on(t.updatedAt),
     index("external_manpower_odos_ids_idx").using("gin", t.odosManpowerIds),
   ],
+);
+
+// Keep an unchecked row too, so version checks protect concurrent corrections.
+export const documentSubmissionsTable = pgTable(
+  "external_document_submissions",
+  {
+    manpowerId: integer("manpower_id")
+      .notNull()
+      .references(() => externalManpowerTable.id, { onDelete: "cascade" }),
+    month: text("month").notNull(),
+    received: boolean("received").notNull().default(false),
+    version: integer("version").notNull().default(1),
+    updatedBy: integer("updated_by").references(() => usersTable.id, {
+      onDelete: "set null",
+    }),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.manpowerId, t.month] })],
 );

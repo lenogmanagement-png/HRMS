@@ -99,6 +99,25 @@ It also adds three demo accounts, insert-only, for dev login's **Sign in as**:
 `hr.super@example.test` (sees salary bands), `editor@example.test` (HRMS edit)
 and `viewer@example.test` (HRMS view-only).
 
+## Testing with a live database copy
+
+Development was refreshed from a read-only live snapshot on 3 November 2026.
+The copy contains 31 tables and 3,095 rows, including 120 external manpower
+records and 8 project locations. The newer document submission tracker table
+is retained in development. The previous development data is backed up under
+`.local/database-backups/`; backups are private and excluded from Git.
+
+For another refresh, set `LIVE_DATABASE_URL` in the development workspace and
+run `node scripts/copy-live-to-development.mjs`. The importer only writes to a
+local development database, backs it up, stops its API, and verifies row
+checksums and foreign keys before committing. Restart the Project workflow
+afterwards. If the agent cannot see a newly saved Secret, run
+`node scripts/prepare-live-database-connection.mjs` in Replit's Shell first;
+the importer removes that private connection file after a successful copy.
+
+The API's development launcher disables ODOS sync and SMTP so testing copied
+records does not send updates or emails. Production startup is unchanged.
+
 ## Dummy IC payroll
 
 Run `node scripts/seed-ic-payroll.mjs` to add 12 fictional contractors, 3 demo
@@ -191,12 +210,20 @@ Under **HR Administration → External Administration**:
   attached to, contract term and dates, level, basic salary, employer EPF, SOCSO
   and EIS, and allowances. Age is worked out from a 12-digit Malaysian IC number; for a
   passport or other ID it is typed in.
+- **Document Submission Tracker** — select an Attached To contract to see its
+  inherited manpower list. Tick a month when HR receives the documents; changes
+  save automatically. The default is the previous and current month, with
+  inclusive From month / To month filters (up to 60 months). The overview shows
+  last month’s outstanding count; click it to see names and contracts. Months
+  outside contract start/end dates are N/A; missing dates leave that boundary
+  open. Unassigned manpower has its own group. Receipts follow the manpower
+  record if its current attachment changes.
 - **Project Locations** — the list behind the "Attached To" drop-down. A
   location still holding manpower cannot be deleted.
 
-Both follow HR Administration access (view-only users can read but not
+All follow HR Administration access (view-only users can read but not
 change). Run `node scripts/migrate-external-manpower.mjs` once per database to
-create the tables; it is safe to run again.
+create or upgrade the tables, including monthly document receipts; it is safe to run again.
 
 ### Sync to ODOS
 

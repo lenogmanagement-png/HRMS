@@ -1,12 +1,17 @@
 import { Router, type IRouter } from "express";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql, inArray } from "drizzle-orm";
 import { z } from "zod/v4";
 import {
   db,
+  documentSubmissionsTable as submissions,
   externalManpowerTable as manpower,
   projectLocationsTable as locations,
 } from "@workspace/db";
 import {
+  defaultSubmissionMonths,
+  submissionMonthSchema,
+  submissionMonths,
+  submissionApplicable,
   externalManpowerInputSchema,
   projectLocationInputSchema,
   type ExternalManpowerInput,
@@ -29,7 +34,8 @@ const idSchema = z.coerce.number().int().positive().max(2147483647);
 const versionSchema = z.number().int().positive();
 const pgCode = (error: unknown) =>
   (error as { cause?: { code?: string } }).cause?.code;
-const STALE_ERROR = "This record changed or was removed. Refresh and try again.";
+const STALE_ERROR =
+  "This record changed or was removed. Refresh and try again.";
 
 router.use(
   base,
@@ -95,6 +101,123 @@ router.get(`${base}/odos-sync`, async (req, res) => {
   });
 });
 
+// Tracker responses deliberately contain only the identity and contract fields.
+router.use(`${base}/document-submissions`, async (_req, res, next) => {
+  const ready = await db.execute(
+    sql`SELECT to_regclass('external_document_submissions') IS NOT NULL AS ready`,
+  );
+  if (!ready.rows[0]?.ready) {
+    res
+      .status(503)
+      .json({
+        error:
+          "Document tracker storage is not ready. Run the External Administration migration.",
+      });
+    return;
+  }
+  next();
+});
+router.get(`${base}/document-submissions`, async (req, res) => {
+  const from = submissionMonthSchema.safeParse(req.query.from);
+  const to = submissionMonthSchema.safeParse(req.query.to);
+  const months =
+    from.success && to.success ? submissionMonths(from.data, to.data) : [];
+  if (!months.length) {
+    res
+      .status(400)
+      .json({
+        error:
+          "Choose a valid month range of up to 60 months, with From month before or equal to To month.",
+      });
+    return;
+  }
+  // Always include last month for the overview, independent of the chosen range.
+  const lastMonth = defaultSubmissionMonths().from;
+  const [people, places, receipts] = await Promise.all([
+    db
+      .select({
+        id: manpower.id,
+        name: manpower.name,
+        projectLocationId: manpower.projectLocationId,
+        contractStartDate: manpower.contractStartDate,
+        contractEndDate: manpower.contractEndDate,
+      })
+      .from(manpower)
+      .orderBy(asc(manpower.name)),
+    db.select().from(locations).orderBy(asc(locations.name)),
+    db
+      .select({
+        manpowerId: submissions.manpowerId,
+        month: submissions.month,
+        received: submissions.received,
+        version: submissions.version,
+        updatedAt: submissions.updatedAt,
+      })
+      .from(submissions)
+      .where(inArray(submissions.month, [...new Set([...months, lastMonth])])),
+  ]);
+  res.json({ manpower: people, locations: places, submissions: receipts });
+});
+router.put(`${base}/document-submissions/:id/:month`, async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  const month = submissionMonthSchema.safeParse(req.params.month);
+  const input = z
+    .object({ received: z.boolean(), version: z.number().int().min(0) })
+    .strict()
+    .safeParse(req.body);
+  if (!id.success || !month.success || !input.success) {
+    res
+      .status(400)
+      .json({ error: "Check the manpower, month and receipt status." });
+    return;
+  }
+  const result = await db.transaction(async (tx) => {
+    // Serialise against changes to contract dates and deletion as well as receipt writes.
+    const [person] = await tx
+      .select()
+      .from(manpower)
+      .where(eq(manpower.id, id.data))
+      .for("update");
+    if (!person)
+      return {
+        status: 404,
+        error: "This person no longer exists. Refresh the tracker.",
+      };
+    if (!submissionApplicable(person, month.data))
+      return {
+        status: 400,
+        error: "This month is outside the person's contract dates.",
+      };
+    const values = {
+      received: input.data.received,
+      updatedBy: req.user!.id,
+      updatedAt: new Date(),
+    };
+    const rows =
+      input.data.version === 0
+        ? await tx
+            .insert(submissions)
+            .values({ ...values, manpowerId: id.data, month: month.data })
+            .onConflictDoNothing()
+            .returning()
+        : await tx
+            .update(submissions)
+            .set({ ...values, version: input.data.version + 1 })
+            .where(
+              and(
+                eq(submissions.manpowerId, id.data),
+                eq(submissions.month, month.data),
+                eq(submissions.version, input.data.version),
+              ),
+            )
+            .returning();
+    return rows[0]
+      ? { status: 200, row: rows[0] }
+      : { status: 409, error: STALE_ERROR };
+  });
+  res.status(result.status).json(result.row ?? { error: result.error });
+});
+
 /* ─── Manpower ─────────────────────────────────────────────────────────────── */
 
 router.post(`${base}/manpower`, async (req, res) => {
@@ -148,9 +271,7 @@ router.put(`${base}/manpower/:id`, async (req, res) => {
         updatedBy: req.user!.id,
         updatedAt: new Date(),
       })
-      .where(
-        and(eq(manpower.id, id.data), eq(manpower.version, version.data)),
-      )
+      .where(and(eq(manpower.id, id.data), eq(manpower.version, version.data)))
       .returning();
     if (row) await enqueueManpowerUpserts(tx, [row.id]);
     return row;
@@ -165,7 +286,11 @@ router.put(`${base}/manpower/:id`, async (req, res) => {
 
 router.delete(`${base}/manpower/:id`, async (req, res) => {
   const id = idSchema.safeParse(req.params.id);
-  const version = z.coerce.number().int().positive().safeParse(req.query.version);
+  const version = z.coerce
+    .number()
+    .int()
+    .positive()
+    .safeParse(req.query.version);
   if (!id.success || !version.success) {
     res.status(400).json({ error: "Check the record and version." });
     return;
@@ -173,9 +298,7 @@ router.delete(`${base}/manpower/:id`, async (req, res) => {
   const deleted = await db.transaction(async (tx) => {
     const [row] = await tx
       .delete(manpower)
-      .where(
-        and(eq(manpower.id, id.data), eq(manpower.version, version.data)),
-      )
+      .where(and(eq(manpower.id, id.data), eq(manpower.version, version.data)))
       .returning({ id: manpower.id });
     if (row) await enqueueManpowerDelete(tx, row.id);
     return !!row;
@@ -257,7 +380,11 @@ router.put(`${base}/locations/:id`, async (req, res) => {
 
 router.delete(`${base}/locations/:id`, async (req, res) => {
   const id = idSchema.safeParse(req.params.id);
-  const version = z.coerce.number().int().positive().safeParse(req.query.version);
+  const version = z.coerce
+    .number()
+    .int()
+    .positive()
+    .safeParse(req.query.version);
   if (!id.success || !version.success) {
     res.status(400).json({ error: "Check the record and version." });
     return;

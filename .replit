@@ -59,7 +59,7 @@ task = "shell.exec"
 args = "pnpm --filter @workspace/api-server run dev"
 cwd = "./artifacts/api-server"
 waitForPort = 8080
-ensurePreviewReachable = "/"
+ensurePreviewReachable = "/api/healthz"
 router = "path"
 
 [workflows.workflow.tasks.env]

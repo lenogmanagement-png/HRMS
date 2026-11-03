@@ -105,3 +105,23 @@ export const importOdosFile = (
   defaults: Pick<ExternalManpowerInput, "contractTerm" | "level">,
   records: unknown[],
 ) => adminPost<OdosImportResult>("/import", { defaults, records });
+
+export const documentSubmissionQueryKey = [
+  ...externalManpowerQueryKey,
+  "document-submissions",
+] as const;
+export const fetchDocumentSubmissions = (from: string, to: string) =>
+  request<import("@workspace/db/external-manpower").DocumentSubmissionData>(
+    `/document-submissions?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+  );
+export const saveDocumentSubmission = (
+  manpowerId: number,
+  month: string,
+  received: boolean,
+  version: number,
+) =>
+  request<import("@workspace/db/external-manpower").DocumentSubmission>(
+    `/document-submissions/${manpowerId}/${month}`,
+    "PUT",
+    { received, version },
+  );

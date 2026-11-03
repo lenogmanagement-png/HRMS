@@ -27,6 +27,7 @@ import HrmsSatisfaction from "@/pages/hrms-satisfaction";
 import HrmsDashboard from "@/pages/hrms-dashboard";
 import PayrollBatchWorkflow from "@/pages/payroll-batch-workflow";
 import IndependantContractorPayroll from "@/pages/independant-contractor-payroll";
+import DocumentSubmissionTracker from "@/pages/document-submission-tracker";
 import ExternalManpower from "@/pages/external-manpower";
 import ProjectLocations from "@/pages/project-locations";
 
@@ -164,6 +165,12 @@ function AuthenticatedRouter() {
           <ModuleRoute
             moduleKey="hr-administration"
             component={IndependantContractorPayroll}
+          />
+        </Route>
+        <Route path="/hr-administration/external/document-submissions">
+          <ModuleRoute
+            moduleKey="hr-administration"
+            component={DocumentSubmissionTracker}
           />
         </Route>
         <Route path="/hr-administration/external/manpower">

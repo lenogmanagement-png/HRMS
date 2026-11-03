@@ -199,6 +199,11 @@ const HR_ADMINISTRATION_ITEMS: NavItem[] = [
         icon: Contact,
       },
       {
+        href: "/hr-administration/external/document-submissions",
+        label: "Document Submission Tracker",
+        icon: ClipboardCheck,
+      },
+      {
         href: "/hr-administration/external/project-locations",
         label: "Project Locations",
         icon: MapPin,

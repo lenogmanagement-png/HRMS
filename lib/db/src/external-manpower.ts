@@ -89,8 +89,14 @@ export const odosImportRecordSchema = z.object({
   basicSocso: importMoney,
   basicEis: importMoney,
   otherAllowances: importMoney,
-  contractStartDate: z.string().nullish().transform((v) => v || null),
-  contractEndDate: z.string().nullish().transform((v) => v || null),
+  contractStartDate: z
+    .string()
+    .nullish()
+    .transform((v) => v || null),
+  contractEndDate: z
+    .string()
+    .nullish()
+    .transform((v) => v || null),
   remark: importText,
 });
 export const odosImportSchema = z.object({
@@ -118,11 +124,10 @@ export interface ProjectLocation extends ProjectLocationInput {
 }
 
 // Money comes back from Postgres numeric columns as strings.
-export interface ExternalManpower
-  extends Omit<
-    ExternalManpowerInput,
-    "basicSalary" | "basicEpf" | "basicSocso" | "basicEis" | "otherAllowances"
-  > {
+export interface ExternalManpower extends Omit<
+  ExternalManpowerInput,
+  "basicSalary" | "basicEpf" | "basicSocso" | "basicEis" | "otherAllowances"
+> {
   id: number;
   odosManpowerIds: number[];
   basicSalary: string;
@@ -174,4 +179,59 @@ export function manpowerAge(
 ): number | null {
   const birth = birthDateFromNric(p.icNumber, today);
   return birth ? ageOn(birth, today) : p.age;
+}
+
+export const submissionMonthSchema = z
+  .string()
+  .regex(/^[1-9]\d{3}-(0[1-9]|1[0-2])$/, "Use a valid month (YYYY-MM).");
+export function monthKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+}
+export function defaultSubmissionMonths(today = new Date()) {
+  return {
+    from: monthKey(new Date(today.getFullYear(), today.getMonth() - 1, 1)),
+    to: monthKey(today),
+  };
+}
+export function submissionMonths(from: string, to: string): string[] {
+  if (
+    !submissionMonthSchema.safeParse(from).success ||
+    !submissionMonthSchema.safeParse(to).success ||
+    from > to
+  )
+    return [];
+  const start = Number(from.slice(0, 4)) * 12 + Number(from.slice(5)) - 1;
+  const end = Number(to.slice(0, 4)) * 12 + Number(to.slice(5)) - 1;
+  // Bound the table and server response to a practical range.
+  if (end - start >= 60) return [];
+  return Array.from({ length: end - start + 1 }, (_, i) => {
+    const value = start + i;
+    return `${Math.floor(value / 12)}-${String((value % 12) + 1).padStart(2, "0")}`;
+  });
+}
+export type SubmissionPerson = Pick<
+  ExternalManpower,
+  "id" | "name" | "projectLocationId" | "contractStartDate" | "contractEndDate"
+>;
+export function submissionApplicable(
+  person: Pick<SubmissionPerson, "contractStartDate" | "contractEndDate">,
+  month: string,
+): boolean {
+  return (
+    (!person.contractStartDate ||
+      person.contractStartDate.slice(0, 7) <= month) &&
+    (!person.contractEndDate || person.contractEndDate.slice(0, 7) >= month)
+  );
+}
+export interface DocumentSubmission {
+  manpowerId: number;
+  month: string;
+  received: boolean;
+  version: number;
+  updatedAt: string;
+}
+export interface DocumentSubmissionData {
+  manpower: SubmissionPerson[];
+  locations: ProjectLocation[];
+  submissions: DocumentSubmission[];
 }
