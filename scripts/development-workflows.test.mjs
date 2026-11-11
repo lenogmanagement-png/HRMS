@@ -85,7 +85,11 @@ for (const [project, route, ready] of [
             p.output.includes("Another workflow owns"),
           ),
           owner = children.find((p) => p !== waiter);
-        assert.ok(owner.output.includes(ready), owner.output);
+        // The health response can arrive before the child's stdout is delivered.
+        await until(
+          () => owner.output.includes(ready),
+          "owner readiness log",
+        );
         waiter.child.kill("SIGTERM");
         await until(() => waiter.exited, "waiter stops");
         assert.equal(owner.exited, false);

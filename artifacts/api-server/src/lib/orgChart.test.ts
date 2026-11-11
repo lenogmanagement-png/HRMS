@@ -8,7 +8,7 @@ import {
   safePhoto,
   validateStructure,
 } from "./orgChart";
-import { orgReference } from "./orgChartReference";
+import { orgReference, referencePreview } from "./orgChartReference";
 import type { OrgPosition } from "@workspace/db/org-chart";
 const position = (values: Partial<OrgPosition> = {}): OrgPosition => ({
   id: randomUUID(),
@@ -20,6 +20,24 @@ const position = (values: Partial<OrgPosition> = {}): OrgPosition => ({
   capacity: 1,
   status: "active",
   ...values,
+});
+test("development reference preview retains structure without PDF names or employee assignments", () => {
+  const preview = referencePreview();
+  assert.equal(preview.positions.length, 78);
+  assert.equal(preview.positions.filter((p) => !p.parentId).length, 1);
+  assert.equal(preview.departments.length, 8);
+  assert.ok(
+    preview.positions.every(
+      (p) => p.vacant && !p.occupants.length && p.id.startsWith("reference:"),
+    ),
+  );
+  assert.equal(preview.canAdmin, false);
+  assert.equal(JSON.stringify(preview).includes("referenceOccupant"), false);
+  for (const n of orgReference.nodes) {
+    const p = preview.positions.find((p) => p.id === `reference:${n.key}`)!;
+    assert.equal(p.title, n.title);
+    assert.equal(p.parentId, n.parentKey ? `reference:${n.parentKey}` : null);
+  }
 });
 test("reject a cycle across differently titled positions and retain input", () => {
   const root = position(),

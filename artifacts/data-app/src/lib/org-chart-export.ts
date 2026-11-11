@@ -1,4 +1,9 @@
-import { chartSvg, type OrgLayout } from "./org-chart-layout";
+import {
+  CARD_WIDTH,
+  lines,
+  chartSvg,
+  type OrgLayout,
+} from "./org-chart-layout";
 export function pdfTiles(layout: OrgLayout) {
   const tileWidth = 1600,
     stride = 1280;
@@ -29,7 +34,7 @@ export function pdfTiles(layout: OrgLayout) {
       const nodes = layout.nodes.filter(
         (n) =>
           n.x >= left &&
-          n.x + 280 <= left + tileWidth &&
+          n.x + CARD_WIDTH <= left + tileWidth &&
           n.y >= band.top &&
           n.y + n.height <= band.top + band.height,
       );
@@ -81,9 +86,39 @@ export async function exportOrgChart(
   label: string,
 ) {
   if (!layout.nodes.length) throw new Error("There are no positions to export");
+  const reference = layout.nodes.some(({ node }) =>
+    node.id.startsWith("reference:"),
+  );
+  // Reserve space for a long scope label without moving or clipping card text.
+  const header = [
+    reference ? "Reference Structure — Not Yet Approved" : "",
+    label,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const labelWidth = Math.max(28, Math.min(110, (layout.width - 80) / 8));
+  const extraTop = Math.max(0, (lines(header, labelWidth).length - 2) * 17);
+  if (extraTop) {
+    const shifted = layout.nodes.map((n) => ({ ...n, y: n.y + extraTop }));
+    const byId = new Map(shifted.map((n) => [n.node.id, n]));
+    layout = {
+      ...layout,
+      height: layout.height + extraTop,
+      nodes: shifted,
+      edges: layout.edges.map((e) => ({
+        parent: byId.get(e.parent.node.id)!,
+        child: byId.get(e.child.node.id)!,
+      })),
+    };
+  }
   const file =
-    "LENOG-Organisation-Chart-" + new Date().toISOString().slice(0, 10);
-  const svg = chartSvg(layout);
+    (reference
+      ? "LENOG-Reference-Structure-Not-Approved-"
+      : "LENOG-Organisation-Chart-") +
+    label.replace(/[^a-zA-Z0-9]+/g, "-").slice(0, 70) +
+    "-" +
+    new Date().toISOString().slice(0, 10);
+  const svg = chartSvg(layout, new Set(), false, { label });
   if (kind === "png") {
     const scale = Math.min(
       2,
@@ -123,7 +158,13 @@ export async function exportOrgChart(
   for (const tile of tiles) {
     if (page++) doc.addPage();
     doc.setFontSize(12);
-    doc.text("LENOG · Company Organisation Chart", 10, 10);
+    doc.text(
+      reference
+        ? "LENOG · Reference Structure — Not Yet Approved"
+        : "LENOG · Company Organisation Chart",
+      10,
+      10,
+    );
     doc.setFontSize(8);
     doc.text(
       `${label.slice(0, 100)} · ${new Date().toISOString()} · row ${tile.row + 1}/${tile.rows}, column ${tile.col + 1}/${tile.columns}`,
@@ -134,7 +175,12 @@ export async function exportOrgChart(
       throw new Error(
         "This position contains too many occupants for one PDF sheet. Export a smaller structure.",
       );
-    const pageSvg = chartSvg({ ...layout, nodes: tile.nodes }).replace(
+    const pageSvg = chartSvg(
+      { ...layout, nodes: tile.nodes },
+      new Set(),
+      false,
+      { label },
+    ).replace(
       /width="[^"]+" height="[^"]+" viewBox="[^"]+"/,
       `width="${tile.width}" height="${tile.height}" viewBox="${tile.left} ${tile.top} ${tile.width} ${tile.height}"`,
     );

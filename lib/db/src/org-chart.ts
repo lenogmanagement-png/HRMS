@@ -17,10 +17,15 @@ export type OrgAssignment = {
 };
 export type OrgEmployee = {
   id: number;
+  empCode: string;
   fullName: string;
   position: string | null;
   departmentId: number | null;
   departmentName: string | null;
+  subDepartmentId: number | null;
+  subDepartmentName: string | null;
+  employmentType: string;
+  employmentStatus: "active" | "inactive";
   photo: string | null;
 };
 export type OrgNode = OrgPosition & {
@@ -58,10 +63,37 @@ export type OrgChangeSet = {
   reviewedAt: string | null;
 };
 export type OrgAdminData = {
+  version: number;
+  summary: {
+    totalPositions: number;
+    assignedPositions: number;
+    vacantPositions: number;
+    unassignedEligibleEmployees: number;
+    assignmentsRequiringReview: number;
+  };
+  unassignedEmployees: OrgEmployee[];
   positions: OrgPosition[];
   assignments: OrgAssignment[];
   employees: OrgEmployee[];
   subDepartments: { id: number; departmentId: number; name: string }[];
-  issues: { employeeId: number; employeeName: string; reason: string }[];
+  issues: {
+    employeeId: number;
+    employeeName: string;
+    reason: string;
+    kind: "unassigned" | "ineligible" | "manager";
+  }[];
   changes: OrgChangeSet[];
 };
+
+/** Shared organisational placement rule; never changes the employee master. */
+export function matchesOrgPosition(
+  employee: { departmentId: number | null; subDepartmentId?: number | null },
+  position: Pick<OrgPosition, "departmentId" | "subDepartmentId">,
+) {
+  return (
+    (position.departmentId === null ||
+      employee.departmentId === position.departmentId) &&
+    (position.subDepartmentId === null ||
+      employee.subDepartmentId === position.subDepartmentId)
+  );
+}

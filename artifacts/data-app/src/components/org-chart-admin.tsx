@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
+import { OrgAssignmentManager } from "./org-chart-assignment";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -44,9 +45,7 @@ export function OrgChartAdmin({ chart }: { chart: OrgChart }) {
     queryFn: fetchOrgAudit,
   });
   const [position, setPosition] = useState<OrgPosition>(blank);
-  const [employeeId, setEmployeeId] = useState(""),
-    [assignmentPosition, setAssignmentPosition] = useState(""),
-    [managerId, setManagerId] = useState("");
+  const [assignmentPosition, setAssignmentPosition] = useState("");
   const [mapping, setMapping] = useState<Record<string, string>>({}),
     [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false),
@@ -79,12 +78,6 @@ export function OrgChartAdmin({ chart }: { chart: OrgChart }) {
     return (
       <p role="alert">{query.error?.message ?? "Administration unavailable"}</p>
     );
-  const selectedPosition = data.positions.find(
-    (p) => p.id === assignmentPosition,
-  );
-  const managerCandidates = data.assignments
-    .filter((a) => a.positionId === selectedPosition?.parentId)
-    .flatMap((a) => data.employees.filter((e) => e.id === a.employeeId));
   function positionName(id: string | null) {
     return (
       data!.positions.find((p) => p.id === id)?.title ??
@@ -292,127 +285,41 @@ export function OrgChartAdmin({ chart }: { chart: OrgChart }) {
           </div>
         </form>
       </section>
-      <section className="rounded-xl border bg-card p-5">
-        <h2 className="mb-2 text-lg font-semibold">Employee assignments</h2>
-        <p className="mb-4 text-sm text-muted-foreground">
-          Use an existing active employee. A reassignment closes their previous
-          assignment while retaining its history. Department-specific positions
-          require the employee’s saved department to match.
+      <OrgAssignmentManager />
+      <section className="space-y-3 rounded-xl border bg-card p-5">
+        <h2 className="font-semibold">Vacate an approved position</h2>
+        <p className="text-sm text-muted-foreground">
+          Preparing a vacancy draft does not remove employees or their history.
+          Approval closes the selected position's current assignments.
         </p>
-        <form
-          className="grid gap-4 sm:grid-cols-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void propose(`Assign ${employeeName(Number(employeeId))}`, [
-              {
-                type: "assign",
-                assignment: {
-                  id: crypto.randomUUID(),
-                  employeeId: Number(employeeId),
-                  positionId: assignmentPosition,
-                  managerEmployeeId: Number(managerId) || null,
-                },
-              },
-            ]);
-          }}
+        <Label htmlFor="org-vacate-position">Position to vacate</Label>
+        <select
+          id="org-vacate-position"
+          className={selectClass}
+          value={assignmentPosition}
+          onChange={(e) => setAssignmentPosition(e.target.value)}
         >
-          <div>
-            <Label htmlFor="org-assignment-employee">Employee</Label>
-            <select
-              id="org-assignment-employee"
-              className={selectClass}
-              required
-              value={employeeId}
-              onChange={(e) => setEmployeeId(e.target.value)}
-            >
-              <option value="">Select employee</option>
-              {data.employees.map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.fullName} · {e.departmentName ?? "No department"}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <Label htmlFor="org-assignment-position">Approved position</Label>
-            <select
-              id="org-assignment-position"
-              className={selectClass}
-              required
-              value={assignmentPosition}
-              onChange={(e) => {
-                setAssignmentPosition(e.target.value);
-                setManagerId("");
-              }}
-            >
-              <option value="">Select position</option>
-              {data.positions
-                .filter((p) => p.status === "active")
-                .map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.title} ·{" "}
-                    {chart.departments.find((d) => d.id === p.departmentId)
-                      ?.name ?? "Company-wide"}
-                  </option>
-                ))}
-            </select>
-          </div>
-          <div>
-            <Label htmlFor="org-assignment-manager">
-              Specific reporting manager
-            </Label>
-            <select
-              id="org-assignment-manager"
-              className={selectClass}
-              value={managerId}
-              onChange={(e) => setManagerId(e.target.value)}
-            >
-              <option value="">Report to parent position</option>
-              {managerCandidates
-                .filter((e) => e.id !== Number(employeeId))
-                .map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.fullName}
-                  </option>
-                ))}
-            </select>
-          </div>
-          <div className="flex flex-wrap items-end gap-2">
-            <Button type="submit" disabled={busy}>
-              Save assignment draft
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={
-                busy ||
-                !employeeId ||
-                !data.assignments.some(
-                  (a) => a.employeeId === Number(employeeId),
-                )
-              }
-              onClick={() =>
-                void propose(`Unassign ${employeeName(Number(employeeId))}`, [
-                  { type: "unassign", employeeId: Number(employeeId) },
-                ])
-              }
-            >
-              Mark employee unassigned
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy || !assignmentPosition}
-              onClick={() =>
-                void propose(`Vacate ${positionName(assignmentPosition)}`, [
-                  { type: "vacate", positionId: assignmentPosition },
-                ])
-              }
-            >
-              Mark position vacant
-            </Button>
-          </div>
-        </form>
+          <option value="">Select position</option>
+          {data.positions
+            .filter((p) => p.status === "active")
+            .map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.title}
+              </option>
+            ))}
+        </select>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={busy || !assignmentPosition}
+          onClick={() =>
+            void propose(`Vacate ${positionName(assignmentPosition)}`, [
+              { type: "vacate", positionId: assignmentPosition },
+            ])
+          }
+        >
+          Mark position vacant
+        </Button>
       </section>
       <section className="rounded-xl border bg-card p-5">
         <h2 className="mb-3 text-lg font-semibold">

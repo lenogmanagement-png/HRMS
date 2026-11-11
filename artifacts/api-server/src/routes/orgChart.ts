@@ -26,7 +26,7 @@ import {
   validateStructure,
   safePhoto,
 } from "../lib/orgChart";
-import { orgReference } from "../lib/orgChartReference";
+import { orgReference, referencePreview } from "../lib/orgChartReference";
 import { z } from "zod/v4";
 
 const router = Router(),
@@ -110,9 +110,12 @@ async function state(tx: Tx) {
   const employees = await tx
     .select({
       id: employeesTable.id,
+      empCode: employeesTable.empCode,
       fullName: employeesTable.fullName,
       position: employeesTable.position,
       departmentId: employeesTable.departmentId,
+      subDepartmentId: employeesTable.subDepartmentId,
+      employmentType: employeesTable.employmentType,
       photo: employeesTable.photo,
       exitDate: employeesTable.exitDate,
     })
@@ -164,11 +167,17 @@ type State = Awaited<ReturnType<typeof state>>;
 function employeeView(s: State, e: State["employees"][number]) {
   return {
     id: e.id,
+    empCode: e.empCode,
     fullName: e.fullName,
     position: e.position,
     departmentId: e.departmentId,
     departmentName:
       s.departments.find((d) => d.id === e.departmentId)?.name ?? null,
+    subDepartmentId: e.subDepartmentId,
+    subDepartmentName:
+      s.subDepartments.find((d) => d.id === e.subDepartmentId)?.name ?? null,
+    employmentType: e.employmentType,
+    employmentStatus: e.exitDate ? ("inactive" as const) : ("active" as const),
     photo: safePhoto(e.photo),
   };
 }
@@ -246,6 +255,13 @@ router.get(
     });
   }),
 );
+router.get(base + "/reference-preview", (_req, res) => {
+  if (process.env.NODE_ENV !== "development") {
+    res.status(404).json({ error: "Reference preview is development-only" });
+    return;
+  }
+  res.json(referencePreview());
+});
 router.use(base + "/admin", (req, res, next) => {
   if (!admin(req.user)) {
     res.status(403).json({ error: "HR administration permission required" });
@@ -268,6 +284,7 @@ router.get(
           employeeId: number;
           employeeName: string;
           reason: string;
+          kind: "unassigned" | "ineligible" | "manager";
         }[] = [];
         for (const e of s.employees) {
           const a = s.assignments.find((a) => a.employeeId === e.id),
@@ -278,7 +295,7 @@ router.get(
               : a && !eligible(e, p)
                 ? e.exitDate
                   ? "Inactive employee retained in assignment history; position shown vacant"
-                  : "Employee department differs from approved position; reassignment required"
+                  : "Employee department/subdepartment or position status differs from approved placement; reassignment required"
                 : "";
           if (!reason && a?.managerEmployeeId) {
             const m = s.assignments.find(
@@ -295,19 +312,55 @@ router.get(
               reason = "Reporting manager assignment needs review";
           }
           if (reason)
-            issues.push({ employeeId: e.id, employeeName: e.fullName, reason });
+            issues.push({
+              employeeId: e.id,
+              employeeName: e.fullName,
+              reason,
+              kind: !a
+                ? "unassigned"
+                : !eligible(e, p)
+                  ? "ineligible"
+                  : "manager",
+            });
         }
         const changes = await tx
           .select()
           .from(C)
           .orderBy(desc(C.createdAt))
           .limit(100);
+        const activeEmployees = s.employees.filter((e) => !e.exitDate);
+        const unassignedEmployees = activeEmployees
+          .filter(
+            (e) =>
+              !s.assignments.some(
+                (a) =>
+                  a.employeeId === e.id &&
+                  eligible(
+                    e,
+                    s.positions.find((p) => p.id === a.positionId),
+                  ),
+              ),
+          )
+          .map((e) => employeeView(s, e));
+        const visiblePositions = chart(s);
+        const assignedPositions = visiblePositions.filter(
+          (p) => p.occupants.length > 0,
+        ).length;
         return {
+          version: s.version,
+          summary: {
+            totalPositions: visiblePositions.length,
+            assignedPositions,
+            vacantPositions: visiblePositions.length - assignedPositions,
+            unassignedEligibleEmployees: unassignedEmployees.length,
+            assignmentsRequiringReview: issues.filter(
+              (i) => i.kind !== "unassigned",
+            ).length,
+          },
+          unassignedEmployees,
           positions: s.positions,
           assignments: s.assignments,
-          employees: s.employees
-            .filter((e) => !e.exitDate)
-            .map((e) => employeeView(s, e)),
+          employees: activeEmployees.map((e) => employeeView(s, e)),
           subDepartments: s.subDepartments,
           issues,
           changes,

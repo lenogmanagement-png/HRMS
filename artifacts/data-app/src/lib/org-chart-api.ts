@@ -30,6 +30,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body;
 }
 export const fetchOrgChart = () => request<OrgChart>("");
+export const fetchOrgReferencePreview = () =>
+  request<OrgChart>("/reference-preview");
 export const fetchOrgAdmin = () => request<OrgAdminData>("/admin");
 export type OrgReference = {
   source: string;

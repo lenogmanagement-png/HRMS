@@ -115,12 +115,23 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
         sameSite: "Lax",
       });
     }
-    async function open(path, text) {
+    async function open(path, text, full = true) {
       await cdp("Page.navigate", { url: host + path });
       await wait(
         `document.body?.innerText.toLocaleLowerCase().includes(${JSON.stringify(text.toLocaleLowerCase())})`,
         path,
       );
+      if (path === "/hrms/organisation-chart") {
+        await wait(
+          "document.querySelector('[data-org-overview]') || document.querySelector('[data-org-chart]')",
+          "initial readable view",
+        );
+        if (
+          full &&
+          (await evaluate("!!document.querySelector('[data-org-overview]')"))
+        )
+          await click("View Full Organisation Chart");
+      }
     }
     await cdp("Page.enable");
     await cdp("Runtime.enable");
@@ -139,7 +150,18 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
       eventsEnabled: true,
     });
     await signIn(1);
-    await open("/hrms/organisation-chart", "Company Organisation Chart");
+    await open("/hrms/organisation-chart", "Company Organisation Chart", false);
+    await wait(
+      "document.querySelector('[data-org-overview]')",
+      "management overview is the default",
+    );
+    assert.ok(
+      await evaluate(
+        "document.querySelectorAll('[data-overview-position-id]').length > 0",
+      ),
+    );
+    checks++;
+    await click("View Full Organisation Chart");
     await wait(
       "document.querySelector('[data-org-chart] svg')",
       "chart renders",
@@ -172,12 +194,12 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
       ).startsWith("100%"),
     );
     checks++;
-    await click("Fit chart");
+    await click("Fit to view");
     const beforePan = await evaluate(
-      "document.querySelector('[data-org-transform]').style.transform",
+      "document.querySelector('[aria-label=\"Organisation chart viewport\"]').scrollTop",
     );
     const bounds = await evaluate(
-      "(()=>{const r=document.querySelector('[aria-label=\"Organisation chart viewport\"]').getBoundingClientRect();return {x:r.left+20,y:r.top+20}})()",
+      "(()=>{const r=document.querySelector('[aria-label=\"Organisation chart viewport\"]').getBoundingClientRect();return {x:r.left+120,y:r.top+120}})()",
     );
     await cdp("Input.dispatchMouseEvent", {
       type: "mousePressed",
@@ -188,20 +210,20 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
     });
     await cdp("Input.dispatchMouseEvent", {
       type: "mouseMoved",
-      x: bounds.x + 90,
-      y: bounds.y + 60,
+      x: bounds.x - 90,
+      y: bounds.y - 60,
       button: "left",
       buttons: 1,
     });
     await cdp("Input.dispatchMouseEvent", {
       type: "mouseReleased",
-      x: bounds.x + 90,
-      y: bounds.y + 60,
+      x: bounds.x - 90,
+      y: bounds.y - 60,
       button: "left",
       clickCount: 1,
     });
     await wait(
-      `document.querySelector('[data-org-transform]').style.transform!==${JSON.stringify(beforePan)}`,
+      `document.querySelector('[aria-label=\"Organisation chart viewport\"]').scrollTop!==${JSON.stringify(beforePan)}`,
       "drag changes chart position",
     );
     const expanded = await evaluate(
@@ -267,7 +289,50 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
       `document.querySelector('[data-position-id="${ids.finance}"]')&&!document.querySelector('[data-position-id="${ids.manager}"]')`,
       "department view with ancestors",
     );
+    await input("org-search", "Finance");
+    await wait(
+      `document.querySelector('[data-search-result="${ids.finance}"]')`,
+      "selectable search result",
+    );
+    await evaluate(
+      `document.querySelector('[data-search-result="${ids.finance}"]').click()`,
+    );
+    await wait(
+      `document.querySelector('[data-position-id="${ids.finance}"][data-highlighted="true"]')`,
+      "search selection highlights real position",
+    );
+    assert.equal(
+      await evaluate("document.getElementById('org-branch').value"),
+      ids.finance,
+    );
+    checks++;
+    await evaluate(
+      `document.querySelector('[data-details="${ids.finance}"]').dispatchEvent(new MouseEvent('click',{bubbles:true}))`,
+    );
+    await wait(
+      "document.querySelector('[role=dialog]')?.textContent.includes('Direct reporting positions')",
+      "selected position details",
+    );
+    assert.ok(
+      !/NRIC|PRIVATE|bank|payroll/i.test(
+        await evaluate("document.querySelector('[role=dialog]').textContent"),
+      ),
+    );
+    checks++;
+    await cdp("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Escape",
+      code: "Escape",
+      windowsVirtualKeyCode: 27,
+    });
+    await cdp("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Escape",
+      code: "Escape",
+      windowsVirtualKeyCode: 27,
+    });
     await input("org-filter", "");
+    await click("View Full Organisation Chart");
     await click("Collapse all");
     await click("Export PNG");
     await wait(
@@ -368,7 +433,7 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
     await input("org-search", "QA Chief");
     // Actual employee PATCH -> shared API wrapper -> chart invalidation, with no polling.
     await evaluate(
-      `(async()=>{const response=await fetch('/api/hrms/employees/1',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({fullName:'QA Browser Updated Chief'})});if(!response.ok)throw Error('Synthetic update failed');window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));})()`,
+      `(async()=>{const response=await fetch('/api/hrms/employees/1',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({fullName:'QA Browser Updated Chief Alessandro Montgomery With A Very Long Complete Employee Name 李明文',position:'Executive Leadership and Strategic Organisational Development for International Operations'})});if(!response.ok)throw Error('Synthetic update failed');window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));})()`,
     );
     await input("org-search", "");
     await click("Refresh");

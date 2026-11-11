@@ -4,6 +4,7 @@ import type {
   OrgOperation,
   OrgPosition,
 } from "@workspace/db/org-chart";
+import { matchesOrgPosition } from "@workspace/db/org-chart";
 
 const positiveId = z.number().int().positive();
 const positionSchema = z
@@ -67,6 +68,7 @@ export function ensure(value: unknown, message: string): asserts value {
 export type ValidationEmployee = {
   id: number;
   departmentId: number | null;
+  subDepartmentId?: number | null;
   exitDate: string | null;
 };
 export function eligible(
@@ -79,8 +81,7 @@ export function eligible(
     !employee.exitDate &&
     !!position &&
     position.status === "active" &&
-    (position.departmentId === null ||
-      employee.departmentId === position.departmentId)
+    matchesOrgPosition(employee, position)
   );
 }
 
@@ -189,7 +190,7 @@ export function validateStructure(
     if (newlyAssigned.has(assignment.id))
       ensure(
         eligible(employee, position),
-        "Assign an active employee whose current department matches this position. Reconcile the employee in Staff Directory first.",
+        "Assign an active employee whose current department and subdepartment match this position. Reconcile the employee in Staff Directory first.",
       );
     ensure(
       assignment.managerEmployeeId !== assignment.employeeId,

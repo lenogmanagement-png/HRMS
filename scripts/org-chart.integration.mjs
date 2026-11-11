@@ -436,6 +436,7 @@ try {
         "real cookie authentication works",
       );
       await request("/api/auth/dev/login", { code: "anything" }, 0, 404);
+      await request("/reference-preview", undefined, 1, 404);
     },
   );
   await group(
@@ -731,6 +732,37 @@ try {
         vacant: true,
         openPlaces: 1,
       }));
+      const preview = m.reference.referencePreview();
+      const overview = m.layout.overviewNodes(preview.positions);
+      check(
+        overview.length === 14,
+        "overview contains leadership and eight department entry points",
+      );
+      check(
+        overview.filter((n) => n.parentId === "reference:ceo").length === 5,
+        "five executive branches come from structure",
+      );
+      const engineering = m.layout.selectNodes(
+        preview.positions,
+        "",
+        String(preview.departments.find((d) => d.name === "Engineering").id),
+      );
+      check(
+        engineering.length === 9 &&
+          engineering.some((n) => n.id === "reference:ceo") &&
+          !engineering.some((n) => n.id === "reference:sales"),
+        "department navigation preserves management chain and removes unrelated branches",
+      );
+      const technical = m.layout.branchNodes(
+        preview.positions,
+        "reference:cto",
+      );
+      check(
+        technical.some((n) => n.id === "reference:rd") &&
+          technical.some((n) => n.id === "reference:engineering") &&
+          !technical.some((n) => n.id === "reference:coo"),
+        "technical branch is derived from actual reporting links",
+      );
       const layout = m.layout.layoutChart(nodes);
       check(
         layout.nodes.length === 78 && layout.edges.length === 77,
@@ -746,7 +778,7 @@ try {
         for (const node of tile.nodes)
           check(
             node.x >= tile.left &&
-              node.x + 280 <= tile.left + tile.width &&
+              node.x + m.layout.CARD_WIDTH <= tile.left + tile.width &&
               node.y >= tile.top &&
               node.y + node.height <= tile.top + tile.height,
             "PDF sheets never cut through cards",
@@ -755,8 +787,8 @@ try {
         for (const b of layout.nodes)
           if (a !== b)
             check(
-              a.x + 280 <= b.x ||
-                b.x + 280 <= a.x ||
+              a.x + m.layout.CARD_WIDTH <= b.x ||
+                b.x + m.layout.CARD_WIDTH <= a.x ||
                 a.y + a.height <= b.y ||
                 b.y + b.height <= a.y,
               "no card overlap",

@@ -1,5 +1,9 @@
 # LENOG HRMS Organisation Chart release readiness
 
+The latest [final production readiness assessment](ORGANISATION_CHART_FINAL_PRODUCTION_READINESS.md) contains fresh targeted verification, HR reconciliation, exact Replit interface checks, live LOS acceptance steps and the production migration/recovery procedure. Production binding and HR/live-login approvals remain unresolved.
+
+Fresh verification after session recovery is recorded in [the resumption report](ORGANISATION_CHART_RESUMPTION_REPORT.md). It confirms the completed remediation below and records the remaining production gates and a corrected development-launcher test timing race.
+
 Development remediation is complete and all executed automated test suites pass. The recommendation is **NOT READY TO PUBLISH** because the published database binding, production schema/release scope, HR structure approval and genuine LOS user sign-in remain unresolved. No production migration, publication, employee reassignment, account change or authentication configuration change was performed.
 
 This report records the remediation completed on 11 November 2026. The earlier [implementation report](ORGANISATION_CHART_IMPLEMENTATION_REPORT.md) describes the module and initial verification; its payroll failures and development installation blocker have been superseded by the results below.

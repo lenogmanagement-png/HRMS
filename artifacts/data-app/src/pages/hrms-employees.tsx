@@ -48,6 +48,7 @@ import {
 } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/components/auth-provider";
+import { OrgAssignmentManager } from "@/components/org-chart-assignment";
 import { useCanWrite } from "@/components/module-scope";
 import { SpreadsheetImportDialog } from "@/components/spreadsheet-import-dialog";
 import { EdpDueCell, EdpReminder, EdpAssessmentDialog } from "@/components/employee-edp";
@@ -284,7 +285,7 @@ export default function HrmsEmployeesPage() {
     reset,
     setValue,
     watch,
-    formState: { errors },
+    formState: { errors, isDirty },
   } = useForm<FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: EMPTY,
@@ -1204,6 +1205,8 @@ export default function HrmsEmployeesPage() {
               </Button>
             </DialogFooter>
           </form>
+          {editing && mayDelete && user && user.id > 0 && canWrite && <OrgAssignmentManager key={editing.id} employeeId={editing.id} hasUnsavedChanges={isDirty} />}
+          {!editing && mayDelete && <p className="text-xs text-muted-foreground">Save the employee first. The saved Directory record will then be available for reviewed Organisation Chart placement.</p>}
         </DialogContent>
       </Dialog>
 

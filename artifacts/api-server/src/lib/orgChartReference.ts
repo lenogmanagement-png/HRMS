@@ -2,6 +2,8 @@
  * Preparing this template creates a draft. HR must map departments, review links,
  * approve structure, and assign verified existing employees in separate changes.
  */
+import type { OrgChart } from "@workspace/db/org-chart";
+
 type ReferenceNode = {
   key: string;
   parentKey: string | null;
@@ -343,3 +345,34 @@ export const orgReference = {
   ],
   nodes,
 };
+
+/** Read-only visual reference. Virtual IDs are never persisted or assignments. */
+export function referencePreview(): OrgChart {
+  const departments = orgReference.departments.map((name, i) => ({
+    id: -(i + 1),
+    name,
+  }));
+  return {
+    ready: true,
+    version: 0,
+    canAdmin: false,
+    generatedAt: new Date().toISOString(),
+    departments,
+    positions: nodes.map((n, i) => ({
+      id: `reference:${n.key}`,
+      title: n.title,
+      parentId: n.parentKey ? `reference:${n.parentKey}` : null,
+      departmentId:
+        departments.find((d) => d.name === n.department)?.id ?? null,
+      departmentName: n.department,
+      subDepartmentId: null,
+      subDepartmentName: null,
+      displayOrder: i,
+      capacity: 1,
+      status: "active",
+      occupants: [],
+      vacant: true,
+      openPlaces: 1,
+    })),
+  };
+}
