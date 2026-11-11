@@ -1,9 +1,11 @@
+import RrfWorkflowDialog from "@/components/rrf-workflow-dialog";
+import RrfWorkflowTools from "@/components/rrf-workflow-tools";
+import { Link } from "wouter";
 import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Briefcase,
   Plus,
-  Pencil,
   Trash2,
   Info,
   Clock,
@@ -113,7 +115,9 @@ function Tile({
       <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">
         {label}
       </p>
-      <p className={`text-xl font-bold mt-0.5 tabular-nums ${tone ?? ""}`}>{value}</p>
+      <p className={`text-xl font-bold mt-0.5 tabular-nums ${tone ?? ""}`}>
+        {value}
+      </p>
     </div>
   );
 }
@@ -122,6 +126,8 @@ export default function HrmsRecruitmentPage() {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
+  const [workflowOpen, setWorkflowOpen] = useState(false);
+  const [workflowId, setWorkflowId] = useState<number | null>(null);
   const [editing, setEditing] = useState<RecruitmentRequest | null>(null);
   const [form, setForm] = useState({ ...EMPTY });
   const [statusFilter, setStatusFilter] = useState("__all__");
@@ -184,7 +190,9 @@ export default function HrmsRecruitmentPage() {
       closedDate: form.closedDate || null,
       // Existing employee links and their stored fallback names are maintained
       // by the API. This form only edits typed names for unlinked requests.
-      ...(!editing?.filledByLinked && { filledName: form.filledName.trim() || null }),
+      ...(!editing?.filledByLinked && {
+        filledName: form.filledName.trim() || null,
+      }),
       requestedBy: form.requestedBy || null,
       remark: form.remark || null,
     };
@@ -192,16 +200,18 @@ export default function HrmsRecruitmentPage() {
 
   const saveMutation = useMutation({
     mutationFn: () =>
-      editing
-        ? updateRequest(editing.id, payload())
-        : createRequest(payload()),
+      editing ? updateRequest(editing.id, payload()) : createRequest(payload()),
     onSuccess: () => {
       invalidate();
       setOpen(false);
       toast({ title: editing ? "Request updated" : "Request created" });
     },
     onError: (e: Error) =>
-      toast({ title: "Could not save", description: e.message, variant: "destructive" }),
+      toast({
+        title: "Could not save",
+        description: e.message,
+        variant: "destructive",
+      }),
   });
 
   const deleteMutation = useMutation({
@@ -211,13 +221,18 @@ export default function HrmsRecruitmentPage() {
       toast({ title: "Request deleted" });
     },
     onError: (e: Error) =>
-      toast({ title: "Could not delete", description: e.message, variant: "destructive" }),
+      toast({
+        title: "Could not delete",
+        description: e.message,
+        variant: "destructive",
+      }),
   });
 
   function openNew() {
     setEditing(null);
     setForm({ ...EMPTY });
-    setOpen(true);
+    setWorkflowId(null);
+    setWorkflowOpen(true);
   }
 
   function openEdit(r: RecruitmentRequest) {
@@ -288,7 +303,8 @@ export default function HrmsRecruitmentPage() {
   const unanswered = useMemo(
     () =>
       (requests ?? []).filter(
-        (r) => r.status === "completed" && !r.filledByName,
+        (r) =>
+          r.status === "completed" && !r.filledByName && !r.fulfilments?.length,
       ).length,
     [requests],
   );
@@ -325,21 +341,38 @@ export default function HrmsRecruitmentPage() {
         </div>
       </div>
 
+      <div className="flex gap-2 flex-wrap">
+        <RrfWorkflowTools
+          onOpen={(id) => {
+            setWorkflowId(id);
+            setWorkflowOpen(true);
+          }}
+        />
+      </div>
       <div className="grid grid-cols-2 md:grid-cols-7 gap-3">
         <Tile label="Total Requests" value={requests?.length ?? 0} />
-        <Tile label="Completed" value={counts.completed ?? 0} tone="text-emerald-600" />
+        <Tile
+          label="Completed"
+          value={counts.completed ?? 0}
+          tone="text-emerald-600"
+        />
         <Tile label="Open" value={counts.open ?? 0} tone="text-blue-600" />
-        <Tile label="On Hold" value={counts.on_hold ?? 0} tone="text-amber-600" />
-        <Tile label="Not Completed" value={counts.not_completed ?? 0} tone="text-rose-600" />
+        <Tile
+          label="On Hold"
+          value={counts.on_hold ?? 0}
+          tone="text-amber-600"
+        />
+        <Tile
+          label="Not Completed"
+          value={counts.not_completed ?? 0}
+          tone="text-rose-600"
+        />
         <Tile
           label="Overdue (Open)"
           value={summary?.delayed ?? 0}
           tone="text-red-600"
         />
-        <Tile
-          label="Avg Days to Fill"
-          value={summary?.avgDaysToFill ?? "—"}
-        />
+        <Tile label="Avg Days to Fill" value={summary?.avgDaysToFill ?? "—"} />
       </div>
 
       {unanswered > 0 && (
@@ -347,8 +380,8 @@ export default function HrmsRecruitmentPage() {
           <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
           <div className="space-y-0.5">
             <p className="font-medium text-blue-900 dark:text-blue-200">
-              {unanswered} completed request{unanswered === 1 ? "" : "s"} do
-              not say who was hired
+              {unanswered} completed request{unanswered === 1 ? "" : "s"} do not
+              say who was hired
             </p>
             <p className="text-blue-800/80 dark:text-blue-300/80">
               Edit the completed request and enter the hired person's name in
@@ -416,7 +449,9 @@ export default function HrmsRecruitmentPage() {
               <TableHead className="text-xs text-center">Department</TableHead>
               <TableHead className="text-xs text-center">Grade</TableHead>
               <TableHead className="text-xs text-center">Type</TableHead>
-              <TableHead className="text-xs text-center">Requested By</TableHead>
+              <TableHead className="text-xs text-center">
+                Requested By
+              </TableHead>
               <TableHead className="text-xs text-center">Requested</TableHead>
               <TableHead className="text-xs text-center">Deadline</TableHead>
               <TableHead className="text-xs text-center">Status</TableHead>
@@ -428,39 +463,82 @@ export default function HrmsRecruitmentPage() {
           <TableBody>
             {isLoading && (
               <TableRow>
-                <TableCell colSpan={13} className="text-center text-xs py-8 text-muted-foreground">
+                <TableCell
+                  colSpan={13}
+                  className="text-center text-xs py-8 text-muted-foreground"
+                >
                   Loading…
                 </TableCell>
               </TableRow>
             )}
             {!isLoading && rows.length === 0 && (
               <TableRow>
-                <TableCell colSpan={13} className="text-center text-xs py-8 text-muted-foreground">
+                <TableCell
+                  colSpan={13}
+                  className="text-center text-xs py-8 text-muted-foreground"
+                >
                   No requests match this filter.
                 </TableCell>
               </TableRow>
             )}
             {rows.map((r) => (
               <TableRow key={r.id}>
-                <TableCell className="text-xs font-mono text-center">{r.rrfNo}</TableCell>
+                <TableCell className="text-xs font-mono text-center">
+                  <button
+                    className="underline"
+                    onClick={() => {
+                      setWorkflowId(r.id);
+                      setWorkflowOpen(true);
+                    }}
+                  >
+                    {r.rrfNo}
+                  </button>
+                  {r.workflow && (
+                    <span className="block text-[10px] text-muted-foreground mt-1">
+                      Stage {r.workflow.stage} of 7
+                    </span>
+                  )}
+                </TableCell>
                 <TableCell className="text-xs text-center whitespace-nowrap">
                   {/* The short code where the entity has one — a legal name
                       does not fit a table cell — with the full name on hover. */}
                   {r.companyLabel ? (
-                    <span title={r.companyName ?? undefined}>{r.companyLabel}</span>
+                    <span title={r.companyName ?? undefined}>
+                      {r.companyLabel}
+                    </span>
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}
                 </TableCell>
-                <TableCell className="text-xs font-medium">{r.position}</TableCell>
-                <TableCell className="text-xs text-center">{r.departmentName ?? "—"}</TableCell>
-                <TableCell className="text-xs text-center">{r.gradeLabel ?? "—"}</TableCell>
-                <TableCell className="text-xs text-center">{r.employmentType ?? "—"}</TableCell>
-                <TableCell className="text-xs text-center">{r.requestedBy ?? "—"}</TableCell>
-                <TableCell className="text-xs text-center">{r.requestedDate ?? "—"}</TableCell>
+                <TableCell className="text-xs font-medium">
+                  {r.position}
+                  <p className="text-muted-foreground font-normal">
+                    Headcount: {r.headcount}
+                    {r.fulfilments?.length
+                      ? ` · ${r.fulfilments.length} joined via workflow`
+                      : ""}
+                  </p>
+                </TableCell>
+                <TableCell className="text-xs text-center">
+                  {r.departmentName ?? "—"}
+                </TableCell>
+                <TableCell className="text-xs text-center">
+                  {r.gradeLabel ?? "—"}
+                </TableCell>
+                <TableCell className="text-xs text-center">
+                  {r.employmentType ?? "—"}
+                </TableCell>
+                <TableCell className="text-xs text-center">
+                  {r.requestedBy ?? "—"}
+                </TableCell>
+                <TableCell className="text-xs text-center">
+                  {r.requestedDate ?? "—"}
+                </TableCell>
                 <TableCell className="text-xs text-center whitespace-nowrap">
                   {r.deadline ? (
-                    <span className={r.delayed ? "text-red-600 font-medium" : ""}>
+                    <span
+                      className={r.delayed ? "text-red-600 font-medium" : ""}
+                    >
                       {r.deadline}
                     </span>
                   ) : (
@@ -484,11 +562,26 @@ export default function HrmsRecruitmentPage() {
                   )}
                 </TableCell>
                 <TableCell className="text-xs text-center">
+                  {r.fulfilments?.map((f) => (
+                    <Link
+                      key={f.applicationId}
+                      className="block text-primary underline"
+                      href="/hrms/employees"
+                    >
+                      {f.employeeName} · {f.employeeCode}
+                    </Link>
+                  ))}
                   {r.filledByName ? (
-                    <span title={r.filledByLinked ? "Employee directory name" : "Recorded hire name"}>
+                    <span
+                      title={
+                        r.filledByLinked
+                          ? "Employee directory name"
+                          : "Recorded hire name"
+                      }
+                    >
                       {r.filledByName}
                     </span>
-                  ) : (
+                  ) : r.fulfilments?.length ? null : (
                     "—"
                   )}
                 </TableCell>
@@ -504,24 +597,30 @@ export default function HrmsRecruitmentPage() {
                 </TableCell>
                 <TableCell>
                   <div className="flex gap-1 justify-end">
-                    <button
-                      onClick={() => openEdit(r)}
-                      disabled={!canWrite}
-                      className="text-muted-foreground hover:text-primary transition-colors"
-                      title="Edit"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
+                    <Button
+                      size="sm"
+                      variant="outline"
                       onClick={() => {
-                        if (confirm(`Delete ${r.rrfNo} — ${r.position}?`))
-                          deleteMutation.mutate(r.id);
+                        setWorkflowId(r.id);
+                        setWorkflowOpen(true);
                       }}
-                      className="text-muted-foreground hover:text-destructive transition-colors"
-                      title="Delete"
+                      title="Process recruitment request"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                      Process
+                    </Button>
+                    {!r.workflow && (
+                      <button
+                        disabled={!canWrite}
+                        onClick={() => {
+                          if (confirm(`Delete ${r.rrfNo} — ${r.position}?`))
+                            deleteMutation.mutate(r.id);
+                        }}
+                        className="text-muted-foreground hover:text-destructive transition-colors"
+                        title="Delete"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </TableCell>
               </TableRow>
@@ -530,6 +629,24 @@ export default function HrmsRecruitmentPage() {
         </Table>
       </div>
 
+      <RrfWorkflowDialog
+        open={workflowOpen}
+        onClose={() => setWorkflowOpen(false)}
+        requestId={workflowId}
+        onCreated={setWorkflowId}
+        legacy={requests?.find((r) => r.id === workflowId)}
+        onLegacyEdit={
+          workflowId
+            ? () => {
+                const r = requests?.find((r) => r.id === workflowId);
+                if (r) {
+                  setWorkflowOpen(false);
+                  openEdit(r);
+                }
+              }
+            : undefined
+        }
+      />
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
@@ -556,7 +673,9 @@ export default function HrmsRecruitmentPage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="rrf-work-location" className="text-xs">Work Location</Label>
+              <Label htmlFor="rrf-work-location" className="text-xs">
+                Work Location
+              </Label>
               <Input
                 id="rrf-work-location"
                 className="h-9"
@@ -564,17 +683,27 @@ export default function HrmsRecruitmentPage() {
                 placeholder="Enter any work location"
                 disabled={!canWrite}
                 value={form.workLocation}
-                onChange={(e) => setForm({ ...form, workLocation: e.target.value })}
+                onChange={(e) =>
+                  setForm({ ...form, workLocation: e.target.value })
+                }
               />
               <datalist id="rrf-work-location-options">
-                {Array.from(new Set([
-                  ...MALAYSIAN_STATES,
-                  ...(requests ?? []).flatMap((r) => r.workLocation ? [r.workLocation] : []),
-                ])).sort().map((location) => (
-                  <option key={location} value={location} />
-                ))}
+                {Array.from(
+                  new Set([
+                    ...MALAYSIAN_STATES,
+                    ...(requests ?? []).flatMap((r) =>
+                      r.workLocation ? [r.workLocation] : [],
+                    ),
+                  ]),
+                )
+                  .sort()
+                  .map((location) => (
+                    <option key={location} value={location} />
+                  ))}
               </datalist>
-              <p className="text-[10px] text-muted-foreground">Enter any work location. Leave blank if not specified.</p>
+              <p className="text-[10px] text-muted-foreground">
+                Enter any work location. Leave blank if not specified.
+              </p>
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs">Company</Label>
@@ -603,8 +732,8 @@ export default function HrmsRecruitmentPage() {
                 </p>
               ) : (companies ?? []).length === 0 ? (
                 <p className="text-[10px] text-amber-600 dark:text-amber-400">
-                  No companies registered yet — add them under Reference Lists
-                  → Companies.
+                  No companies registered yet — add them under Reference Lists →
+                  Companies.
                 </p>
               ) : editing && editing.companyId == null ? (
                 <p className="text-[10px] text-muted-foreground">
@@ -680,7 +809,9 @@ export default function HrmsRecruitmentPage() {
                 </SelectTrigger>
                 <SelectContent>
                   {RECRUITMENT_EMPLOYMENT_TYPES.map((t) => (
-                    <SelectItem key={t} value={t}>{t}</SelectItem>
+                    <SelectItem key={t} value={t}>
+                      {t}
+                    </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
@@ -692,7 +823,9 @@ export default function HrmsRecruitmentPage() {
                 min="1"
                 className="h-9"
                 value={form.headcount}
-                onChange={(e) => setForm({ ...form, headcount: e.target.value })}
+                onChange={(e) =>
+                  setForm({ ...form, headcount: e.target.value })
+                }
               />
             </div>
             <div className="space-y-1.5">
@@ -701,7 +834,9 @@ export default function HrmsRecruitmentPage() {
                 type="date"
                 className="h-9"
                 value={form.requestedDate}
-                onChange={(e) => setForm({ ...form, requestedDate: e.target.value })}
+                onChange={(e) =>
+                  setForm({ ...form, requestedDate: e.target.value })
+                }
               />
             </div>
             <div className="space-y-1.5">
@@ -721,7 +856,9 @@ export default function HrmsRecruitmentPage() {
               <Label className="text-xs">Status</Label>
               <Select
                 value={form.status}
-                onValueChange={(v) => setForm({ ...form, status: v as RecruitmentStatus })}
+                onValueChange={(v) =>
+                  setForm({ ...form, status: v as RecruitmentStatus })
+                }
               >
                 <SelectTrigger className="h-9">
                   <SelectValue />
@@ -741,24 +878,37 @@ export default function HrmsRecruitmentPage() {
                 type="date"
                 className="h-9"
                 value={form.closedDate}
-                onChange={(e) => setForm({ ...form, closedDate: e.target.value })}
+                onChange={(e) =>
+                  setForm({ ...form, closedDate: e.target.value })
+                }
               />
               <p className="text-[10px] text-muted-foreground">
                 Fills in automatically when set to Completed
               </p>
             </div>
             <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor="rrf-filled-by" className="text-xs">Filled By</Label>
+              <Label htmlFor="rrf-filled-by" className="text-xs">
+                Filled By
+              </Label>
               <Input
                 id="rrf-filled-by"
                 className="h-9"
                 placeholder="Name of the person hired"
-                value={editing?.filledByLinked ? editing.filledByName ?? "" : form.filledName}
+                value={
+                  editing?.filledByLinked
+                    ? (editing.filledByName ?? "")
+                    : form.filledName
+                }
                 readOnly={editing?.filledByLinked ?? false}
                 aria-describedby="rrf-filled-by-help"
-                onChange={(e) => setForm({ ...form, filledName: e.target.value })}
+                onChange={(e) =>
+                  setForm({ ...form, filledName: e.target.value })
+                }
               />
-              <p id="rrf-filled-by-help" className="text-[10px] text-muted-foreground">
+              <p
+                id="rrf-filled-by-help"
+                className="text-[10px] text-muted-foreground"
+              >
                 {editing?.filledByLinked
                   ? "This request already uses an employee directory record. Update the employee's name in the directory."
                   : "Enter the name of the person hired, if applicable. An employee directory record is not required."}
@@ -769,7 +919,9 @@ export default function HrmsRecruitmentPage() {
               <Input
                 className="h-9"
                 value={form.requestedBy}
-                onChange={(e) => setForm({ ...form, requestedBy: e.target.value })}
+                onChange={(e) =>
+                  setForm({ ...form, requestedBy: e.target.value })
+                }
               />
             </div>
             <div className="space-y-1.5">
@@ -787,7 +939,12 @@ export default function HrmsRecruitmentPage() {
             </Button>
             <Button
               size="sm"
-              disabled={!canWrite || !form.rrfNo || !form.position || saveMutation.isPending}
+              disabled={
+                !canWrite ||
+                !form.rrfNo ||
+                !form.position ||
+                saveMutation.isPending
+              }
               onClick={() => saveMutation.mutate()}
             >
               {editing ? "Save Changes" : "Create"}

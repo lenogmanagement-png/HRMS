@@ -1,4 +1,5 @@
 import { queryClient } from "./query-client";
+import { refreshOrgChart } from "./org-chart-api";
 import { refreshTrainingCache, isTrainingRead } from "./training-cache";
 import type { SectionAnswers, SurveySectionScore } from "@workspace/db/survey-sections";
 /**
@@ -207,6 +208,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   if (res.status === 204) {
+    refreshOrgChart(path, init);
     void refreshTrainingCache(queryClient, path, init);
     return undefined as T;
   }
@@ -219,6 +221,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     );
   }
   void refreshTrainingCache(queryClient, path, init);
+  refreshOrgChart(path, init);
   return body as T;
 }
 
@@ -832,6 +835,8 @@ export type RecruitmentEmploymentType =
   (typeof RECRUITMENT_EMPLOYMENT_TYPES)[number];
 
 export interface RecruitmentRequest {
+  workflow?:{rrfId:number;stage:number;status:string}|null;
+  fulfilments?: { applicationId: number; employeeId: number; employeeName: string; employeeCode: string; joinedAt: string }[];
   id: number;
   rrfNo: string;
   position: string;

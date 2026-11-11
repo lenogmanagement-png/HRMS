@@ -1,3 +1,4 @@
+import { documentSubmissionDataSchema } from "@workspace/db/external-manpower";
 import type {
   OdosImportResult,
   ExternalManpower,
@@ -109,11 +110,20 @@ export const importOdosFile = (
 export const documentSubmissionQueryKey = [
   ...externalManpowerQueryKey,
   "document-submissions",
+  "odos-contracts-v1",
 ] as const;
-export const fetchDocumentSubmissions = (from: string, to: string) =>
-  request<import("@workspace/db/external-manpower").DocumentSubmissionData>(
+export const fetchDocumentSubmissions = async (from: string, to: string) => {
+  const data = await request<unknown>(
     `/document-submissions?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
   );
+  const parsed = documentSubmissionDataSchema.safeParse(data);
+  if (!parsed.success) {
+    throw new Error(
+      "Contract details are being updated. Try again in a moment.",
+    );
+  }
+  return parsed.data;
+};
 export const saveDocumentSubmission = (
   manpowerId: number,
   month: string,

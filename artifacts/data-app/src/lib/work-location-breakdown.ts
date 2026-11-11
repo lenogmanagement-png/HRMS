@@ -12,7 +12,7 @@ export function standardizeWorkLocation(value: string | null | undefined): strin
 
 export function workLocationBreakdown(
   employees: readonly { name: string; value: number }[],
-  requisitions: readonly { work_location: string | null; headcount: number; status: string }[],
+  requisitions: readonly { work_location: string | null; headcount: number; remaining_headcount?: number; status: string }[],
 ) {
   const locations = new Map<string, { name: string; currentEmployees: number; openPositions: number }>();
   function at(value: string | null) {
@@ -29,7 +29,7 @@ export function workLocationBreakdown(
   for (const requisition of requisitions) {
     if (requisition.status !== "open") continue;
     // Requested heads, never the number of requests or a default of one.
-    at(requisition.work_location).openPositions += requisition.headcount;
+    at(requisition.work_location).openPositions += requisition.remaining_headcount ?? requisition.headcount;
   }
   return [...locations.values()].sort((a, b) =>
     a.name === "Not Specified" ? (b.name === "Not Specified" ? 0 : 1)

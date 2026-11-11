@@ -3,6 +3,8 @@ import { and, asc, eq, sql, inArray } from "drizzle-orm";
 import { z } from "zod/v4";
 import {
   db,
+  externalContractsTable as contracts,
+  externalContractPlacementsTable as contractPlacements,
   documentSubmissionsTable as submissions,
   externalManpowerTable as manpower,
   projectLocationsTable as locations,
@@ -105,7 +107,7 @@ router.get(`${base}/odos-sync`, async (req, res) => {
 // Tracker responses deliberately contain only the identity and contract fields.
 router.use(`${base}/document-submissions`, async (_req, res, next) => {
   const ready = await db.execute(
-    sql`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='external_document_submissions' AND column_name='status') AS ready`,
+    sql`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='external_document_submissions' AND column_name='status') AND to_regclass('external_contracts') IS NOT NULL AND to_regclass('external_contract_placements') IS NOT NULL AS ready`,
   );
   if (!ready.rows[0]?.ready) {
     res.status(503).json({
@@ -130,18 +132,30 @@ router.get(`${base}/document-submissions`, async (req, res) => {
   }
   // Always include last month for the overview, independent of the chosen range.
   const lastMonth = defaultSubmissionMonths().from;
-  const [people, places, receipts] = await Promise.all([
+  const [people, contractRows, assignments, receipts] = await Promise.all([
     db
       .select({
         id: manpower.id,
         name: manpower.name,
-        projectLocationId: manpower.projectLocationId,
         contractStartDate: manpower.contractStartDate,
         contractEndDate: manpower.contractEndDate,
       })
       .from(manpower)
       .orderBy(asc(manpower.name)),
-    db.select().from(locations).orderBy(asc(locations.name)),
+    db
+      .select({ id: contracts.id, name: contracts.name })
+      .from(contracts)
+      .orderBy(asc(contracts.name)),
+    db
+      .select({
+        manpowerId: manpower.id,
+        contractId: contractPlacements.contractId,
+      })
+      .from(manpower)
+      .innerJoin(
+        contractPlacements,
+        sql`${contractPlacements.odosManpowerId} = ANY(${manpower.odosManpowerIds})`,
+      ),
     db
       .select({
         manpowerId: submissions.manpowerId,
@@ -153,7 +167,20 @@ router.get(`${base}/document-submissions`, async (req, res) => {
       .from(submissions)
       .where(inArray(submissions.month, [...new Set([...months, lastMonth])])),
   ]);
-  res.json({ manpower: people, locations: places, submissions: receipts });
+  const byPerson = new Map<number, Set<number>>();
+  for (const assignment of assignments) {
+    const ids = byPerson.get(assignment.manpowerId) ?? new Set<number>();
+    ids.add(assignment.contractId);
+    byPerson.set(assignment.manpowerId, ids);
+  }
+  res.json({
+    manpower: people.map((person) => ({
+      ...person,
+      contractIds: [...(byPerson.get(person.id) ?? [])].sort((a, b) => a - b),
+    })),
+    contracts: contractRows,
+    submissions: receipts,
+  });
 });
 router.put(`${base}/document-submissions/:id/:month`, async (req, res) => {
   const id = idSchema.safeParse(req.params.id);

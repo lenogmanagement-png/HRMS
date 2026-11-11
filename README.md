@@ -14,8 +14,13 @@ one link is the external manpower table, which HRMS sends to ODOS (see
 - **Admin:** Users (role, and HRMS edit or view-only), for super admins.
 - **Sign-in:** only through Lenog (OpenID Connect). No passwords.
 
-Not included (stays in ODOS): Offer Letters, Payroll Summary, statutory
-calculations, record linking to manpower/HSE.
+Recruitment-specific offer letters are now supported by the additive Recruitment &
+Onboarding workflow, with separate CEO hiring and signatory offer approvals. This
+does not integrate with or change ODOS. Other ODOS offer/payroll processes remain
+outside this enhancement.
+
+Not included (stays in ODOS): Payroll Summary, statutory calculations, record
+linking to manpower/HSE.
 
 ## First-time setup
 
@@ -210,7 +215,7 @@ Under **HR Administration → External Administration**:
   attached to, contract term and dates, level, basic salary, employer EPF, SOCSO
   and EIS, and allowances. Age is worked out from a 12-digit Malaysian IC number; for a
   passport or other ID it is typed in.
-- **Document Submission Tracker** — select an Attached To contract to see its
+- **Document Submission Tracker** — select an ODOS contract name to see its
   inherited manpower list. Choose a centred, colour-coded monthly status: Not
   Available, Pending, Received, Returned or Approved. Only Approved counts as
   complete; all other statuses remain outstanding. Existing checked boxes become
@@ -218,14 +223,32 @@ Under **HR Administration → External Administration**:
   inclusive From month / To month filters (up to 60 months). The overview shows
   last month’s outstanding count; click it to see names and contracts. Months
   outside contract start/end dates are N/A; missing dates leave that boundary
-  open. Unassigned manpower has its own group. Receipts follow the manpower
-  record if its current attachment changes.
+  open. Manpower missing from the ODOS contract export appears in **No contract
+  assigned**. A person linked to multiple contracts appears in each, with one
+  shared monthly status and a single entry in the overall outstanding count.
 - **Project Locations** — the list behind the "Attached To" drop-down. A
   location still holding manpower cannot be deleted.
 
 All follow HR Administration access (view-only users can read but not
 change). Run `node scripts/migrate-external-manpower.mjs` once per database to
 create or upgrade the tables, including monthly document receipts; it is safe to run again.
+
+
+### ODOS contract names for document submissions
+
+Run `node scripts/migrate-external-manpower.mjs`, then
+`node scripts/import-odos-contracts.mjs /path/to/odos-contract-manpower-export.csv`.
+The CSV columns are **Contract ID**, **Contract Name** and **Assigned Manpower
+IDs** (a JSON array such as `[239,240]`). The import validates every row before
+writing, saves a private backup of the previous mappings, and can be rerun.
+For contracts included in the file, names and placement assignments are replaced
+with the exported values; contracts absent from the file are retained.
+
+The tracker matches those placement IDs against each person's imported ODOS
+links. Project locations remain separate. Empty contracts are still selectable;
+people missing from the export remain visible under **No contract assigned**.
+This is a CSV snapshot: subsequent ODOS assignment changes require reimporting
+an updated export. The import does not change manpower or submission statuses.
 
 ### Sync to ODOS
 
@@ -377,3 +400,64 @@ the export, then delete the dump file.
 - `user` needs HRMS granted on the Users page, as edit or view-only.
   `moduleAccess = null` (never managed, e.g. imported from ODOS) means full
   access, deliberately.
+
+## Recruitment & onboarding enhancement
+
+The existing Recruitment Requests register remains at `/hrms/recruitment`.
+Open **HRMS → Recruitment & Onboarding** for applications, interviews, separate
+CEO/signatory approvals, private documents, onboarding, employee conversion and
+reports. Before enabling workflow use, review and apply the additive
+`lib/db/migrations/20261104_recruitment_workflow.sql`, followed by
+`lib/db/migrations/20261104_recruitment_qa_hardening.sql`, through the normal
+administrator change process, then configure company-scoped responsibilities and
+templates. Existing users/global roles and historical RRF/employee records are
+not backfilled or reset. The two recruitment migrations were subsequently installed on the verified
+workspace development database with a private backup and unchanged-data checks
+for all 34 existing tables. Live remains unchanged; production installation
+requires its own reviewed release process.
+
+- [Implementation plan](docs/RECRUITMENT_IMPLEMENTATION_PLAN.md)
+- [Workflow specification and API contract](docs/RECRUITMENT_WORKFLOW_SPEC.md)
+- [User and administrator guide](docs/RECRUITMENT_USER_GUIDE.md)
+- [QA results and release limitations](docs/RECRUITMENT_QA_REPORT.md)
+
+Validation: `pnpm run typecheck`, `pnpm run build`,
+`pnpm --filter @workspace/api-server test`, and
+`node scripts/recruitment-workflow.integration.mjs`. The integration suite starts
+its own temporary PostgreSQL cluster with synthetic records, ignores application
+database URLs and forbids external mail. It requires `initdb` and `pg_ctl`.
+After building, `RECRUITMENT_INDEPENDENT=1 RECRUITMENT_REGRESSION=1 RECRUITMENT_BROWSER=1 node scripts/recruitment-workflow.integration.mjs`
+also runs Chromium route/responsive/action-gate smoke checks; set CHROMIUM_BIN
+if Chromium is not on PATH. No live SMTP, WhatsApp or ODOS messages are sent.
+
+Development workflow launchers coordinate simultaneous Run actions through a
+per-project/port lock. A duplicate workflow waits for the running server and
+can take over when its owner stops, preventing duplicate API/Vite port errors.
+Validate with `node --test scripts/development-workflows.test.mjs` (temporary
+ports; no application database access).
+
+The independent QA hardening migration includes a read-only normalised-identity
+conflict preflight and a unique employee identity index. Review conflicts and
+write-lock impact before applying it; it never rewrites or removes identities.
+With all three QA flags enabled, the synthetic suite also exercises adversarial
+permissions/state transitions and a complete eleven-stage browser journey.
+
+Recruitment installation checks: `node scripts/migrate-recruitment.mjs --check`
+(read-only). The `--apply` mode is restricted to verified local/Replit development
+hosts, takes a private backup, and verifies existing records before committing.
+It does not assign business responsibilities. Installer regression:
+`node --test scripts/recruitment-migration.test.mjs` (self-created synthetic cluster).
+
+### Recruitment Requests: seven-stage process
+
+New recruitment work now starts in **HRMS → Recruitment Requests → New RRF**. The RRF popup contains seven stages on the left: Create Request, C-Level Approval/HR Acknowledgement, Candidates/Documents, Interview, Recommendation/Signatures, FTE/ICS Onboarding, and Finalisation/Staff Directory. The form contains one Site Allowance field. Historical eleven-stage applications and RRF records remain intact.
+
+Configure Requester, scoped C-Level and HR assignments using **Recruitment Setup** on the register. Define company FTE/ICS lists in **Onboarding Checklists**. Approval authority is explicit; existing management flags do not confer C-Level authority. New-process notifications are in-app and do not represent candidate email delivery.
+
+The additive migration `20261104_rrf_seven_stage_workflow.sql` follows the two earlier recruitment migrations. It is installed on the workspace development database with backup and unchanged-record verification; production has not been deployed. `node scripts/migrate-recruitment.mjs --check` performs a read-only installation preflight. The guarded `--apply` mode is restricted to known development targets and saves a private backup; production SQL requires separate operational review.
+
+See [the user guide](docs/RECRUITMENT_USER_GUIDE.md), [workflow specification](docs/RECRUITMENT_WORKFLOW_SPEC.md), [implementation plan](docs/RECRUITMENT_IMPLEMENTATION_PLAN.md), and [QA report](docs/RECRUITMENT_QA_REPORT.md). Run the isolated combined QA with `RRF_SEVEN_STAGE=1 RECRUITMENT_INDEPENDENT=1 RECRUITMENT_BROWSER=1 RECRUITMENT_REGRESSION=1 node scripts/recruitment-workflow.integration.mjs` after building the frontend.
+
+Super Admin and HR Super Admin can use **Super Admin Edit Mode**, beside top-bar Refresh in Recruitment Requests, to act on behalf of an assigned person with a recorded reason. Signatures and history retain the actual administrator, represented person and timestamp; stored signature images are never copied from the represented person. The mode is confined to existing seven-stage RRF actions and clears when leaving the register or reloading. See the user guide for setup and operation.
+
+The RRF **C-Level Approver** field now selects approved HRMS editors directly from User Management. Choosing a person appoints them only for that RRF and its hiring recommendations; no prior C-Level setup role is needed and no global permission is granted. Sensitive-document permissions and protected C-Level self-approval remain separate.

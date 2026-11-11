@@ -3,12 +3,14 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
+import { createPayrollTestDatabase } from "./payroll-test-database.mjs";
+const testDatabase = await createPayrollTestDatabase();
 const root = process.cwd(),
   require = createRequire(root + "/artifacts/api-server/package.json"),
   dbRequire = createRequire(root + "/lib/db/package.json");
 const schema = `payroll_workflow_qa_${Date.now()}`;
 const pool = new (dbRequire("pg").Pool)({
-  connectionString: "postgresql://runner@127.0.0.1:25543/postgres",
+  connectionString: testDatabase.url,
   max: 5,
   options: `-c search_path=${schema}`,
 });
@@ -240,6 +242,8 @@ try {
   }
   let created = await call("/batches", "POST", {
     name: "QA Four Flow Report",
+    approverId: roles.manager,
+    reviewerId: roles.reviewer,
     entries: rows.map(({ id, version }) => ({ id, version })),
   });
   assert.equal(created.status, 201);
@@ -477,6 +481,8 @@ try {
     let value = (
       await call("/batches", "POST", {
         name: `QA Rejection ${label}`,
+        approverId: roles.manager,
+        reviewerId: roles.reviewer,
         entries: [{ id: row.id, version: row.version }],
       })
     ).body;
@@ -683,6 +689,8 @@ try {
     const b = (
       await call("/batches", "POST", {
         name: "QA Popup Report",
+        approverId: roles.manager,
+        reviewerId: roles.reviewer,
         entries: [{ id: r.id, version: r.version }],
       })
     ).body;
@@ -695,6 +703,8 @@ try {
     const rejectBatch = (
       await call("/batches", "POST", {
         name: "QA Rejection Report",
+        approverId: roles.manager,
+        reviewerId: roles.reviewer,
         entries: [{ id: rejectRow.id, version: rejectRow.version }],
       })
     ).body;
@@ -726,8 +736,11 @@ try {
     "PASS: super-admin signature depository and role assignment, raster validation, sequential signing, stored signature snapshots, fallback signatures, Management-only approval, HR-only finalisation, duplicate/concurrent/stale protection, payment-date override and automatic Paid status.",
   );
 } finally {
-  if (server) await new Promise((r) => server.close(r));
-  await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
-  await pool.end();
-  delete globalThis.__workflowDb;
+  try {
+    if (server) await new Promise((r) => server.close(r));
+    await pool.end();
+  } finally {
+    delete globalThis.__workflowDb;
+    await testDatabase.close();
+  }
 }

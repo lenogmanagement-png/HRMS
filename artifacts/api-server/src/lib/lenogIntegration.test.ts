@@ -355,7 +355,7 @@ describe("routes", () => {
     lenogState.tokenError = { status: 400, error: "unauthorized_client" };
     currentUser = { role: "super_admin", status: "approved" };
     const res = await fetch(`${base}/admin/lenog-integration/test`, { method: "POST" });
-    const body = await res.json();
+    const body = await res.json() as { ok: boolean; stage: string; error: string };
     assert.deepEqual([body.ok, body.stage, body.error], [false, "token", "unauthorized_client"]);
     process.env.SSO_CLIENT_SECRET = CLIENT_SECRET;
   });

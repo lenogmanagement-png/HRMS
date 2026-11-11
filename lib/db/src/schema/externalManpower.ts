@@ -111,3 +111,25 @@ export const documentSubmissionsTable = pgTable(
     ),
   ],
 );
+
+// Contract IDs and placement IDs come from the ODOS contract export.
+export const externalContractsTable = pgTable("external_contracts", {
+  id: integer("id").primaryKey(),
+  name: text("name").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+export const externalContractPlacementsTable = pgTable(
+  "external_contract_placements",
+  {
+    contractId: integer("contract_id")
+      .notNull()
+      .references(() => externalContractsTable.id, { onDelete: "cascade" }),
+    odosManpowerId: integer("odos_manpower_id").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.contractId, t.odosManpowerId] }),
+    index("external_contract_placements_manpower_idx").on(t.odosManpowerId),
+  ],
+);

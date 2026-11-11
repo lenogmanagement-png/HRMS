@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { acquireDevelopmentServerLock } from "../../../scripts/development-server-lock.mjs";
 import { readdir, readFile, readlink } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
@@ -104,6 +105,8 @@ async function releasePreviousServer() {
   }
 }
 
+// Acquire before building: concurrent builds also remove the same dist files.
+const releaseLock = await acquireDevelopmentServerLock(appRoot, port);
 const buildCode = await run(["./build.mjs"]);
 if (buildCode !== 0 || stopping) {
   process.exitCode = buildCode;
@@ -112,3 +115,5 @@ if (buildCode !== 0 || stopping) {
   if (!stopping)
     process.exitCode = await run(["--enable-source-maps", entryPoint]);
 }
+
+releaseLock();

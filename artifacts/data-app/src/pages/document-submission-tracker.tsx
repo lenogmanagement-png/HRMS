@@ -8,6 +8,7 @@ import { useToast } from "@/hooks/use-toast";
 import {
   SUBMISSION_STATUSES,
   submissionComplete,
+  submissionContractKeys,
   type SubmissionStatus,
   defaultSubmissionMonths,
   submissionMonths,
@@ -38,10 +39,6 @@ function monthLabel(month: string) {
     year: "numeric",
   });
 }
-const contractKey = (person: SubmissionPerson) =>
-  person.projectLocationId == null
-    ? "unassigned"
-    : String(person.projectLocationId);
 
 export default function DocumentSubmissionTracker() {
   const defaults = defaultSubmissionMonths();
@@ -69,22 +66,28 @@ export default function DocumentSubmissionTracker() {
   );
   const people = query.data?.manpower ?? [];
   const names = new Map(
-    query.data?.locations.map((l) => [String(l.id), l.name]) ?? [],
+    query.data?.contracts?.map((contract) => [
+      String(contract.id),
+      contract.name,
+    ]) ?? [],
   );
-  const contractName = (key: string) => names.get(key) ?? "Unassigned";
+  const contractName = (key: string) =>
+    names.get(key) ?? "No contract assigned";
   const missing = people.filter(
     (p) =>
       submissionApplicable(p, defaults.from) &&
       !submissionComplete(receipts.get(`${p.id}:${defaults.from}`)),
   );
   const contracts = [
-    ...(query.data?.locations.map((l) => String(l.id)) ?? []),
-    ...(people.some((p) => p.projectLocationId == null) ? ["unassigned"] : []),
+    ...(query.data?.contracts?.map((contract) => String(contract.id)) ?? []),
+    ...(people.some((p) => !p.contractIds?.length) ? ["unassigned"] : []),
   ];
   const filtered = (
-    outstanding ? missing : people.filter((p) => contractKey(p) === selected)
+    outstanding
+      ? missing
+      : people.filter((p) => submissionContractKeys(p).includes(selected!))
   ).filter((p) =>
-    `${p.name} ${contractName(contractKey(p))}`
+    `${p.name} ${submissionContractKeys(p).map(contractName).join(" ")}`
       .toLowerCase()
       .includes(search.toLowerCase()),
   );
@@ -135,7 +138,7 @@ export default function DocumentSubmissionTracker() {
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Track monthly documents received from external manpower, grouped by
-          their Attached To contract.
+          their ODOS contract name.
         </p>
       </div>
       {query.isLoading && (
@@ -185,16 +188,16 @@ export default function DocumentSubmissionTracker() {
               <div className="space-y-3">
                 <h2 className="text-lg font-semibold">Select a contract</h2>
                 <p className="text-sm text-muted-foreground">
-                  Names and attachments follow the Manpower Database
-                  automatically.
+                  Names follow the Manpower Database. Contract names and
+                  assignments come from the ODOS contract export.
                 </p>
                 <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                   {contracts.map((key) => {
-                    const count = people.filter(
-                      (p) => contractKey(p) === key,
+                    const count = people.filter((p) =>
+                      submissionContractKeys(p).includes(key),
                     ).length;
-                    const due = missing.filter(
-                      (p) => contractKey(p) === key,
+                    const due = missing.filter((p) =>
+                      submissionContractKeys(p).includes(key),
                     ).length;
                     return (
                       <button
@@ -224,8 +227,8 @@ export default function DocumentSubmissionTracker() {
                 </div>
                 {!contracts.length && (
                   <p className="rounded-lg border p-6 text-sm text-muted-foreground">
-                    No contracts yet. Add project locations and manpower in the
-                    Manpower Database to begin.
+                    No contracts imported yet. Import the ODOS
+                    contract-to-manpower export to begin.
                   </p>
                 )}
               </div>
@@ -371,18 +374,23 @@ export default function DocumentSubmissionTracker() {
                         {outstanding ? (
                           <>
                             <td className="px-4 py-3">
-                              <button
-                                className="text-left text-primary hover:underline"
-                                onClick={() => {
-                                  setSelected(contractKey(p));
-                                  setOutstanding(false);
-                                  setRange(defaults);
-                                  setDraft(defaults);
-                                  setSearch("");
-                                }}
-                              >
-                                {contractName(contractKey(p))}
-                              </button>
+                              <div className="flex flex-col items-start gap-2">
+                                {submissionContractKeys(p).map((key) => (
+                                  <button
+                                    key={key}
+                                    className="text-left text-primary hover:underline"
+                                    onClick={() => {
+                                      setSelected(key);
+                                      setOutstanding(false);
+                                      setRange(defaults);
+                                      setDraft(defaults);
+                                      setSearch("");
+                                    }}
+                                  >
+                                    {contractName(key)}
+                                  </button>
+                                ))}
+                              </div>
                             </td>
                             <td className="px-4 py-3 text-center align-middle">
                               <span

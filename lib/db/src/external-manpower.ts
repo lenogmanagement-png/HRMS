@@ -211,8 +211,17 @@ export function submissionMonths(from: string, to: string): string[] {
 }
 export type SubmissionPerson = Pick<
   ExternalManpower,
-  "id" | "name" | "projectLocationId" | "contractStartDate" | "contractEndDate"
->;
+  "id" | "name" | "contractStartDate" | "contractEndDate"
+> & { contractIds: number[] };
+
+/** A person may belong to several ODOS contracts; location is not a contract. */
+export function submissionContractKeys(person: {
+  contractIds?: number[] | null;
+}): string[] {
+  return person.contractIds?.length
+    ? [...new Set(person.contractIds)].map(String)
+    : ["unassigned"];
+}
 export function submissionApplicable(
   person: Pick<SubmissionPerson, "contractStartDate" | "contractEndDate">,
   month: string,
@@ -246,6 +255,76 @@ export interface DocumentSubmission {
 }
 export interface DocumentSubmissionData {
   manpower: SubmissionPerson[];
-  locations: ProjectLocation[];
+  contracts: { id: number; name: string }[];
   submissions: DocumentSubmission[];
 }
+
+/** The three-column CSV exported by ODOS, validated before any import writes. */
+export const odosContractExportSchema = z
+  .array(
+    z
+      .object({
+        "Contract ID": z.coerce.number().int().positive().max(2147483647),
+        "Contract Name": z.string().trim().min(1).max(1000),
+        "Assigned Manpower IDs": z
+          .string()
+          .transform((value, ctx): unknown => {
+            try {
+              return JSON.parse(value);
+            } catch {
+              ctx.addIssue({
+                code: "custom",
+                message: "Assigned Manpower IDs must be a JSON array of IDs.",
+              });
+              return z.NEVER;
+            }
+          })
+          .pipe(
+            z.array(z.number().int().positive().max(2147483647)).max(50000),
+          ),
+      })
+      .transform((row) => ({
+        id: row["Contract ID"],
+        name: row["Contract Name"],
+        odosManpowerIds: [...new Set(row["Assigned Manpower IDs"])],
+      })),
+  )
+  .min(1)
+  .max(10000)
+  .superRefine((records, ctx) => {
+    const seen = new Set<number>();
+    records.forEach((record, index) => {
+      if (seen.has(record.id))
+        ctx.addIssue({
+          code: "custom",
+          path: [index, "Contract ID"],
+          message: "Duplicate contract ID.",
+        });
+      seen.add(record.id);
+    });
+  });
+
+/** Reject older location-based payloads before they enter the tracker cache. */
+export const documentSubmissionDataSchema = z.object({
+  contracts: z.array(
+    z.object({ id: z.number().int().positive(), name: z.string() }),
+  ),
+  manpower: z.array(
+    z.object({
+      id: z.number().int().positive(),
+      name: z.string(),
+      contractIds: z.array(z.number().int().positive()),
+      contractStartDate: z.string().nullable(),
+      contractEndDate: z.string().nullable(),
+    }),
+  ),
+  submissions: z.array(
+    z.object({
+      manpowerId: z.number().int().positive(),
+      month: submissionMonthSchema,
+      status: submissionStatusSchema,
+      version: z.number().int().positive(),
+      updatedAt: z.string(),
+    }),
+  ),
+});

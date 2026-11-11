@@ -5,7 +5,9 @@ import {
   integer,
   date,
   timestamp,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import {
@@ -140,7 +142,11 @@ export const employeesTable = pgTable("employees", {
 
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (t) => [
+  uniqueIndex("employees_nric_normalized_unique")
+    .on(sql`upper(regexp_replace(${t.nric}, '[[:space:]-]', '', 'g'))`)
+    .where(sql`${t.nric} IS NOT NULL AND upper(regexp_replace(${t.nric}, '[[:space:]-]', '', 'g')) <> ''`),
+]);
 
 export const EMPLOYMENT_TYPES = ["FTE", "ICS", "Intern"] as const;
 

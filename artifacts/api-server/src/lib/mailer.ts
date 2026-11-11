@@ -51,6 +51,7 @@ function transporterFor(s: MailSettings) {
 }
 
 export interface MailMessage {
+  attachments?: { filename: string; content: Buffer; contentType: string }[];
   to: string;
   subject: string;
   text: string;

@@ -13,12 +13,15 @@ import subDepartmentsRouter from "./subDepartments";
 import employeesRouter from "./employees";
 import hrmsTrainingDirectoryRouter from "./hrmsTrainingDirectory";
 import hrmsTrainingRouter from "./hrmsTraining";
+import rrfWorkflowRouter from "./rrfWorkflow";
+import recruitmentWorkflowRouter from "./recruitmentWorkflow";
 import hrmsRecruitmentRouter from "./hrmsRecruitment";
 import hrmsSurveyActionsRouter from "./hrmsSurveyActions";
 import hrmsSurveyRouter from "./hrmsSurvey";
 import hrmsTrainingAnalyticsRouter from "./hrmsTrainingAnalytics";
 import hrmsDashboardRouter from "./hrmsDashboard";
 import { requireAuth } from "../middlewares/auth";
+import orgChartRouter from "./orgChart";
 
 const router: IRouter = Router();
 // Public — no session required. Sign-in and sign-out are only through Lenog
@@ -37,6 +40,7 @@ router.use(odosIntegrationRouter);
 // Everything below requires an approved, authenticated user. View-only is
 // enforced by each HRMS router's requireModule("hrms") gate.
 router.use(requireAuth);
+router.use(orgChartRouter);
 router.use(freelancePayrollRouter);
 router.use(externalManpowerRouter);
 router.use(adminUsersRouter);
@@ -46,6 +50,8 @@ router.use(employeesRouter);
 router.use(hrmsTrainingRouter);
 router.use(hrmsTrainingDirectoryRouter);
 router.use(hrmsRecruitmentRouter);
+router.use(recruitmentWorkflowRouter);
+router.use(rrfWorkflowRouter);
 router.use(hrmsSurveyRouter);
 router.use(hrmsSurveyActionsRouter);
 router.use(hrmsTrainingAnalyticsRouter);

@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
+import { createPayrollTestDatabase } from "./payroll-test-database.mjs";
+const testDatabase = await createPayrollTestDatabase();
 const root = process.cwd(),
   require = createRequire(root + "/artifacts/api-server/package.json"),
   dbRequire = createRequire(root + "/lib/db/package.json");
 const pool = new (dbRequire("pg").Pool)({
-  connectionString: "postgresql://runner@127.0.0.1:25543/postgres",
+  connectionString: testDatabase.url,
   max: 1,
 });
 const schema = `freelance_payroll_qa_${Date.now()}`;
@@ -15,9 +17,36 @@ let server, routePool;
 try {
   await pool.query(`CREATE SCHEMA ${schema}`);
   await pool.query(`SET search_path TO ${schema}`);
-  await pool.query(
-    "CREATE TABLE users(id integer PRIMARY KEY); INSERT INTO users VALUES (1),(2)",
+  // Batch assignees are real approved users under the current API contract.
+  // Build the synthetic table from the current model so no account columns drift.
+  const userBuild = await require("esbuild").build({
+    entryPoints: [root + "/lib/db/src/schema/users.ts"],
+    bundle: true,
+    write: false,
+    platform: "node",
+    format: "cjs",
+    external: ["drizzle-orm", "drizzle-orm/pg-core"],
+  });
+  const userModule = { exports: {} };
+  new Function("require", "module", "exports", userBuild.outputFiles[0].text)(
+    dbRequire,
+    userModule,
+    userModule.exports,
   );
+  const userConfig = dbRequire("drizzle-orm/pg-core").getTableConfig(
+    userModule.exports.usersTable,
+  );
+  await pool.query(
+    `CREATE TABLE users (${userConfig.columns.map((c) => `"${c.name}" ${c.getSQLType()}`).join(",")}, PRIMARY KEY(id))`,
+  );
+  for (const [id, firstName] of [
+    [1, "QA"],
+    [2, "Second"],
+  ])
+    await pool.query(
+      "INSERT INTO users(id,first_name,last_name,company_type,email,phone,password_hash,role,status,module_access,module_view_only,is_management,is_payroll_hr,created_at,updated_at) VALUES($1,$2,'Administrator','lenog',$3,'QA','disabled','user','approved',ARRAY['hr-administration'],ARRAY[]::text[],$4,false,now(),now())",
+      [id, firstName, `payroll-${id}@example.test`, id === 1],
+    );
   await pool.query(
     await readFile("lib/db/migrations/20261029_freelance_payroll.sql", "utf8"),
   );
@@ -46,7 +75,7 @@ try {
     ),
   );
   routePool = new (dbRequire("pg").Pool)({
-    connectionString: "postgresql://runner@127.0.0.1:25543/postgres",
+    connectionString: testDatabase.url,
     max: 5,
     options: `-c search_path=${schema}`,
   });
@@ -418,6 +447,8 @@ try {
   ).body;
   const batchPayload = {
     name: "QA October Batch",
+    approverId: 1,
+    reviewerId: null,
     entries: [
       { id: batchA.id, version: batchA.version },
       { id: batchB.id, version: batchB.version },
@@ -430,6 +461,10 @@ try {
     );
   }
   for (const invalid of [
+    { ...batchPayload, approverId: undefined },
+    { ...batchPayload, reviewerId: undefined },
+    { ...batchPayload, approverId: 2 }, // Existing user lacks Management approval.
+    { ...batchPayload, reviewerId: 2147483647 },
     { ...batchPayload, payment: { paymentStatus: "DONE", paymentDate: null } },
     {
       ...batchPayload,
@@ -514,6 +549,8 @@ try {
   );
   const racePayload = {
     name: "Concurrent batch",
+    approverId: 1,
+    reviewerId: null,
     entries: [{ id: batchC.id, version: batchC.version }],
   };
   const raced = await Promise.all([
@@ -583,9 +620,12 @@ try {
     "PASS: hourly/lump sum/correction calculations, real PostgreSQL CRUD, snapshots, all authorized users creating/approving, read-only and no-access enforcement, concurrent-update protection, approval reset, idempotent transactional import, workbook reconciliation.",
   );
 } finally {
-  if (server) await new Promise((r) => server.close(r));
-  if (routePool) await routePool.end();
-  await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
-  await pool.end();
-  delete globalThis.__payrollQaDb;
+  try {
+    if (server) await new Promise((r) => server.close(r));
+    if (routePool) await routePool.end();
+    await pool.end();
+  } finally {
+    delete globalThis.__payrollQaDb;
+    await testDatabase.close();
+  }
 }

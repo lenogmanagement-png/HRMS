@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./org-chart": "./src/org-chart.ts",
     ".": "./src/index.ts",
     "./schema": "./src/schema/index.ts",
     "./survey-sections": "./src/survey-sections.ts",

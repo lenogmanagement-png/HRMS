@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { acquireDevelopmentServerLock } from "../../../scripts/development-server-lock.mjs";
 import { readdir, readFile, readlink } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
@@ -29,6 +30,8 @@ async function portAvailable() {
     server.listen(port, "0.0.0.0", () => server.close(() => resolve(true)));
   });
 }
+
+const releaseLock = await acquireDevelopmentServerLock(appRoot, port);
 
 if (!(await portAvailable())) {
   // Replit can leave a previous workflow's Vite child running. Replace only
@@ -96,6 +99,7 @@ child.once("error", (error) => {
   process.exitCode = 1;
 });
 child.once("exit", (code, signal) => {
+  releaseLock();
   process.exitCode =
     code ?? (signal === "SIGINT" || signal === "SIGTERM" ? 0 : 1);
 });

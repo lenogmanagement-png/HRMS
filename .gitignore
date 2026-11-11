@@ -70,3 +70,6 @@ uploads-*/
 # Git bundles used to import code
 *.bundle
 .test-dist
+
+# ODOS contract/manpower exports contain workforce assignment data.
+odos-contract-manpower-export*.csv

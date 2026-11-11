@@ -25,6 +25,7 @@ export function UserSignatureSettings({ user }: { user: PublicUser }) {
     try {
       await adminSetSignature(user.id, image);
       await qc.invalidateQueries({ queryKey: ["user-signature", user.id] });
+      await qc.invalidateQueries({ queryKey: ["rrf-flow"] });
     } catch (error) {
       setError(
         error instanceof Error ? error.message : "Could not save signature.",
@@ -42,9 +43,9 @@ export function UserSignatureSettings({ user }: { user: PublicUser }) {
         Signature depository &amp; payroll roles
       </h3>
       <p className="text-xs text-muted-foreground">
-        Signatures are used only when this user clicks Sign in a report. If none
-        is registered, the report stamps “Signed”. Previously signed reports
-        retain their original signature.
+        Recruitment signing uses this saved signature. Previously signed records
+        keep the signature used at the time. Other reports can display a
+        “Signed” stamp when no image is registered.
       </p>
       {signature.isLoading ? (
         <p className="text-xs">Loading signature…</p>

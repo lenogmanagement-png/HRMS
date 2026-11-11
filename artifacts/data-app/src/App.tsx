@@ -22,9 +22,12 @@ import HrmsReference from "@/pages/hrms-reference";
 import HrmsAttrition from "@/pages/hrms-attrition";
 import HrmsEndOfContract from "@/pages/hrms-end-of-contract";
 import HrmsTraining from "@/pages/hrms-training";
+import RrfChecklists from "@/pages/rrf-checklists";
+import RecruitmentWorkflow from "@/pages/recruitment-workflow";
 import HrmsRecruitment from "@/pages/hrms-recruitment";
 import HrmsSatisfaction from "@/pages/hrms-satisfaction";
 import HrmsDashboard from "@/pages/hrms-dashboard";
+import HrmsOrganisationChart from "@/pages/hrms-organisation-chart";
 import PayrollBatchWorkflow from "@/pages/payroll-batch-workflow";
 import IndependantContractorPayroll from "@/pages/independant-contractor-payroll";
 import DocumentSubmissionTracker from "@/pages/document-submission-tracker";
@@ -137,6 +140,9 @@ function AuthenticatedRouter() {
         <Route path="/hrms/employees">
           <ModuleRoute moduleKey="hrms" component={HrmsEmployees} />
         </Route>
+        <Route path="/hrms/organisation-chart">
+          <ModuleRoute moduleKey="hrms" component={HrmsOrganisationChart} />
+        </Route>
         <Route path="/hrms/attrition">
           <ModuleRoute moduleKey="hrms" component={HrmsAttrition} />
         </Route>
@@ -148,6 +154,10 @@ function AuthenticatedRouter() {
         </Route>
         <Route path="/hrms/training">
           <ModuleRoute moduleKey="hrms" component={HrmsTraining} />
+        </Route>
+        <Route path="/hrms/recruitment/checklists"><ModuleRoute moduleKey="hrms" component={RrfChecklists}/></Route>
+        <Route path="/hrms/recruitment/:section/:id?">
+          <ModuleRoute moduleKey="hrms" component={RecruitmentWorkflow} />
         </Route>
         <Route path="/hrms/recruitment">
           <ModuleRoute moduleKey="hrms" component={HrmsRecruitment} />

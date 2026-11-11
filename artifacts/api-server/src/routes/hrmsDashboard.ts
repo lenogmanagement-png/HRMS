@@ -4,8 +4,16 @@ import { surveyEsiSql, surveyParticipationSql } from "../lib/surveyScores";
 import { Router, type IRouter } from "express";
 import { sql } from "drizzle-orm";
 import { workforceYearReport } from "../lib/workforceReporting";
-import { db, MIN_REPORTABLE_RESPONSES, employeesTable, employeeEmploymentHistoryTable, hrmsDepartmentsTable, hrmsGradesTable } from "@workspace/db";
+import {
+  db,
+  MIN_REPORTABLE_RESPONSES,
+  employeesTable,
+  employeeEmploymentHistoryTable,
+  hrmsDepartmentsTable,
+  hrmsGradesTable,
+} from "@workspace/db";
 import { requireModule } from "../middlewares/auth";
+import { recruitmentRequestScope } from "../lib/recruitmentAccess";
 import { recruitmentReferenceOrder } from "../lib/recruitment-order";
 import { gradeByDepartmentQuery } from "../lib/grade-by-department";
 import { workBaseCountsQuery } from "../lib/work-base-counts";
@@ -80,25 +88,36 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       return;
     }
     const [employees, periods, departments, grades] = await Promise.all([
-      db.select({
-        id: employeesTable.id, fullName: employeesTable.fullName,
-        joinDate: employeesTable.joinDate, exitDate: employeesTable.exitDate,
-        exitType: employeesTable.exitType, employmentType: employeesTable.employmentType,
-        departmentId: employeesTable.departmentId, gradeId: employeesTable.gradeId,
-        dateOfBirth: employeesTable.dateOfBirth, gender: employeesTable.gender,
-        education: employeesTable.education, educationLevel: employeesTable.educationLevel,
-        location: employeesTable.location, workBased: employeesTable.workBased,
-        updatedAt: employeesTable.updatedAt,
-      }).from(employeesTable),
+      db
+        .select({
+          id: employeesTable.id,
+          fullName: employeesTable.fullName,
+          joinDate: employeesTable.joinDate,
+          exitDate: employeesTable.exitDate,
+          exitType: employeesTable.exitType,
+          employmentType: employeesTable.employmentType,
+          departmentId: employeesTable.departmentId,
+          gradeId: employeesTable.gradeId,
+          dateOfBirth: employeesTable.dateOfBirth,
+          gender: employeesTable.gender,
+          education: employeesTable.education,
+          educationLevel: employeesTable.educationLevel,
+          location: employeesTable.location,
+          workBased: employeesTable.workBased,
+          updatedAt: employeesTable.updatedAt,
+        })
+        .from(employeesTable),
       db.select().from(employeeEmploymentHistoryTable),
       db.select().from(hrmsDepartmentsTable),
       db.select().from(hrmsGradesTable),
     ]);
-    res.json(workforceYearReport({ employees, periods, departments, grades }, year, {
-      departmentId: departmentId ?? undefined,
-      employmentType: employmentType ?? undefined,
-      gradeId: gradeId ?? undefined,
-    }));
+    res.json(
+      workforceYearReport({ employees, periods, departments, grades }, year, {
+        departmentId: departmentId ?? undefined,
+        employmentType: employmentType ?? undefined,
+        gradeId: gradeId ?? undefined,
+      }),
+    );
     return;
   }
 
@@ -488,11 +507,12 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
    * Grouped on the selected status. Overdue requests remain in Open; timing
    * is reported separately in the requisition listing and overdue counter.
    */
+  const recruitmentScope = await recruitmentRequestScope(req.user!, false, "r");
   const recruitmentByStatus = rowsOf(
     await db.execute(sql`
       SELECT r.status AS name, count(*)::int AS value
       FROM hrms_recruitment_requests r
-      WHERE true ${deptFilter("r")}
+      WHERE true ${deptFilter("r")} AND ${recruitmentScope}
       GROUP BY 1
     `),
   );
@@ -501,7 +521,7 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       SELECT COALESCE(d.name,'Unassigned') AS name, count(*)::int AS value
       FROM hrms_recruitment_requests r
       LEFT JOIN hrms_departments d ON d.id = r.department_id
-      WHERE true ${deptFilter("r")}
+      WHERE true ${deptFilter("r")} AND ${recruitmentScope}
       GROUP BY d.name ORDER BY count(*) DESC
     `),
   );
@@ -537,7 +557,7 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
         FROM hrms_recruitment_requests r
         WHERE r.status = 'completed'
           AND COALESCE(r.closed_date, r.requested_date) IS NOT NULL
-          ${deptFilter("r")}
+          ${deptFilter("r")} AND ${recruitmentScope}
       ),
       years AS (
         SELECT generate_series(
@@ -578,7 +598,7 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       WHERE r.status = 'completed'
         AND r.closed_date IS NULL
         AND r.requested_date IS NULL
-        ${deptFilter("r")}
+        ${deptFilter("r")} AND ${recruitmentScope}
     `),
   );
 
@@ -596,9 +616,15 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
    * and stops at the closed date for anything that is not — an on-hold request
    * raised eight months ago is the one worth looking at first.
    */
+  const sevenStageReady = await db.execute(
+    sql`select to_regclass('hrms_rrf_flows') is not null as ready`,
+  );
+  const remainingHeads = sevenStageReady.rows[0]?.ready
+    ? sql`CASE WHEN EXISTS(select 1 from hrms_rrf_flows wf where wf.rrf_id=r.id) THEN greatest(0,r.headcount-(select count(*)::int from hrms_recruitment_fulfilments ff where ff.rrf_id=r.id)-CASE WHEN (r.filled_employee_id is not null and not exists(select 1 from hrms_recruitment_fulfilments lf where lf.rrf_id=r.id and lf.employee_id=r.filled_employee_id)) or (r.filled_employee_id is null and r.filled_name is not null and r.filled_name <> '') THEN 1 ELSE 0 END) ELSE r.headcount END`
+    : sql`r.headcount`;
   const openRequisitions = rowsOf(
     await db.execute(sql`
-      SELECT r.rrf_no, r.position, r.work_location, r.level, r.headcount, r.status,
+      SELECT r.rrf_no, r.position, r.work_location, r.level, r.headcount, ${remainingHeads} AS remaining_headcount, r.status,
              r.requested_date, r.deadline, r.closed_date, r.requested_by,
              r.remark,
              COALESCE(d.name, 'Unassigned') AS department,
@@ -629,7 +655,7 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       LEFT JOIN hrms_grades g      ON g.id = r.grade_id
       LEFT JOIN companies co       ON co.id = r.company_id
       LEFT JOIN employees e        ON e.id = r.filled_employee_id
-      WHERE r.status <> 'completed' ${deptFilter("r")}
+      WHERE r.status <> 'completed' ${deptFilter("r")} AND ${recruitmentScope}
       ORDER BY ${sql.join(
         recruitmentReferenceOrder(sql`r.rrf_no`, sql`r.id`),
         sql`, `,

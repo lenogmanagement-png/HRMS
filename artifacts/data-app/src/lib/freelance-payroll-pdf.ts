@@ -58,9 +58,9 @@ export function createPayrollPdf(
               {
                 content: `REJECTED | ${workflow.rejected.step} | ${workflow.rejected.name} | ${new Date(workflow.rejected.rejectedAt).toLocaleString("en-GB")}\nReason: ${workflow.rejected.reason}`,
                 styles: {
-                  fillColor: [254, 242, 242],
-                  textColor: [153, 27, 27],
-                  fontStyle: "bold",
+                  fillColor: [254, 242, 242] as [number, number, number],
+                  textColor: [153, 27, 27] as [number, number, number],
+                  fontStyle: "bold" as const,
                 },
               },
             ],

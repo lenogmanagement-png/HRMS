@@ -154,6 +154,7 @@ export const insertHrmsRecruitmentRequestSchema = createInsertSchema(
     position: z.string().min(1, "Position is required"),
     workLocation: z.string().trim().transform((value) => value || null).nullish(),
     status: z.enum(RECRUITMENT_STATUSES),
+    employmentType: z.enum(RECRUITMENT_EMPLOYMENT_TYPES).nullish(),
     headcount: z.number().int().min(1).max(999),
   },
 )

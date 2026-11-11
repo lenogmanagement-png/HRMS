@@ -1,3 +1,4 @@
+import RecruitmentAdminModeButton from "./recruitment-admin-mode-button";
 import { ReactNode, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -120,6 +121,11 @@ const NAV_COLLAPSE_ANIM =
 
 const HRMS_ITEMS: NavItem[] = [
   {
+    href: "/hrms/organisation-chart",
+    label: "Company Organisation Chart",
+    icon: Network,
+  },
+  {
     href: "/hrms/dashboard",
     label: "HRMS Dashboard",
     icon: LayoutDashboard,
@@ -160,6 +166,11 @@ const HRMS_ITEMS: NavItem[] = [
   {
     href: "/hrms/recruitment",
     label: "Recruitment Requests",
+    icon: Briefcase,
+  },
+  {
+    href: "/hrms/recruitment/checklists",
+    label: "Onboarding Checklists",
     icon: Briefcase,
   },
   {
@@ -549,8 +560,11 @@ export function AppLayout({ children }: { children: ReactNode }) {
     queryFn: fetchSsoConfig,
     staleTime: Infinity,
   });
-  const isActive = (href: string) =>
-    href === "/" ? location === "/" : location.startsWith(href);
+  const isActive = (href: string) => {
+    if (href === "/hrms/recruitment") return location === href;
+    if (href === "/hrms/recruitment/dashboard") return location.startsWith("/hrms/recruitment/");
+    return href === "/" ? location === "/" : location.startsWith(href);
+  };
 
   // Mirrors the backend's hasModuleAccess.
   const canSeeHrms =
@@ -715,6 +729,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
                   className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
                 />
               </button>
+              <RecruitmentAdminModeButton />
               {user && (
                 <div className="pl-2 ml-1 border-l border-border">
                   <DropdownMenu>
