@@ -11,20 +11,30 @@ export function pdfTiles(layout: OrgLayout) {
     (a, b) => a - b,
   );
   const bands: { top: number; height: number }[] = [];
-  let top = 0,
-    bottom = 0;
-  for (const y of levels) {
-    const rowBottom = Math.max(
-      ...layout.nodes.filter((n) => n.y === y).map((n) => n.y + n.height),
-    );
-    if (rowBottom - top > 1000 && bottom > top) {
-      const boundary = y - 32;
-      bands.push({ top, height: boundary - top });
-      top = boundary;
+  if (layout.density === "compact") {
+    // Leaf stacks have interleaved row heights. Overlap vertical tiles by the
+    // tallest card so every card is whole on at least one readable PDF page.
+    const tallest = Math.max(...layout.nodes.map((n) => n.height), 0);
+    const tileHeight = Math.max(1000, tallest + 80),
+      strideY = tileHeight - tallest - 32;
+    for (let top = 0; top < layout.height; top += strideY)
+      bands.push({ top, height: Math.min(tileHeight, layout.height - top) });
+  } else {
+    let top = 0,
+      bottom = 0;
+    for (const y of levels) {
+      const rowBottom = Math.max(
+        ...layout.nodes.filter((n) => n.y === y).map((n) => n.y + n.height),
+      );
+      if (rowBottom - top > 1000 && bottom > top) {
+        const boundary = y - 32;
+        bands.push({ top, height: boundary - top });
+        top = boundary;
+      }
+      bottom = rowBottom;
     }
-    bottom = rowBottom;
+    bands.push({ top, height: layout.height - top });
   }
-  bands.push({ top, height: layout.height - top });
   const columns = Math.max(1, Math.ceil((layout.width - 320) / stride));
   return bands.flatMap((band, row) =>
     Array.from({ length: columns }, (_, col) => {
@@ -34,7 +44,7 @@ export function pdfTiles(layout: OrgLayout) {
       const nodes = layout.nodes.filter(
         (n) =>
           n.x >= left &&
-          n.x + CARD_WIDTH <= left + tileWidth &&
+          n.x + (layout.cardWidth ?? CARD_WIDTH) <= left + tileWidth &&
           n.y >= band.top &&
           n.y + n.height <= band.top + band.height,
       );
@@ -86,8 +96,8 @@ export async function exportOrgChart(
   label: string,
 ) {
   if (!layout.nodes.length) throw new Error("There are no positions to export");
-  const reference = layout.nodes.some(({ node }) =>
-    node.id.startsWith("reference:"),
+  const reference = layout.nodes.some(
+    ({ node }) => node.id.startsWith("reference:") || !!node.matchingPreview,
   );
   // Reserve space for a long scope label without moving or clipping card text.
   const header = [
@@ -106,6 +116,7 @@ export async function exportOrgChart(
       height: layout.height + extraTop,
       nodes: shifted,
       edges: layout.edges.map((e) => ({
+        ...e,
         parent: byId.get(e.parent.node.id)!,
         child: byId.get(e.child.node.id)!,
       })),

@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Link } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import {
   Network,
@@ -24,6 +25,10 @@ import { DashboardShell, DashboardHeader } from "@/components/report-ui";
 import {
   fetchOrgChart,
   fetchOrgReferencePreview,
+  fetchOrgMatchingPreview,
+  type OrgMatchOptions,
+  type OrgMatchReport,
+  type OrgChart,
   type OrgNode,
 } from "@/lib/org-chart-api";
 import {
@@ -37,6 +42,7 @@ import { exportOrgChart } from "@/lib/org-chart-export";
 import { OrgChartCanvas } from "@/components/org-chart-canvas";
 import { OrgChartOverview } from "@/components/org-chart-overview";
 import { OrgChartAdmin } from "@/components/org-chart-admin";
+import { OrgChartMatching } from "@/components/org-chart-matching";
 import { OrgAssignmentManager } from "@/components/org-chart-assignment";
 
 type View = "overview" | "department" | "branch" | "full";
@@ -53,14 +59,39 @@ export default function HrmsOrganisationChart() {
   });
   const isReference =
     import.meta.env.DEV && !!chart.data && !chart.data.positions.length;
+  const [matchingOptions, setMatchingOptions] = useState<OrgMatchOptions>({});
+  const [reviewMatching, setReviewMatching] = useState(false);
+  const showMatching =
+    !!chart.data?.canAdmin && (isReference || reviewMatching);
+  const matching = useQuery({
+    queryKey: ["hrms-organisation-chart", "matching-preview", matchingOptions],
+    queryFn: () => fetchOrgMatchingPreview(matchingOptions),
+    enabled: showMatching && !!chart.data?.ready,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    retry: false,
+  });
   const reference = useQuery({
     queryKey: ["hrms-organisation-chart", "reference-preview"],
     queryFn: fetchOrgReferencePreview,
-    enabled: isReference,
+    enabled: isReference && !showMatching,
     retry: false,
   });
-  const displayed = isReference ? reference.data : chart.data;
+  const displayed = showMatching
+    ? matching.data?.chart
+    : isReference
+      ? reference.data
+      : chart.data;
   const all = displayed?.positions;
+  const [requestedEmployee, setRequestedEmployee] = useState(() => {
+    const id = Number(
+      new URLSearchParams(window.location.search).get("employeeId"),
+    );
+    return Number.isInteger(id) && id > 0 ? id : undefined;
+  });
+  const [viewRevision, setViewRevision] = useState(0);
+  const [density, setDensity] = useState<"compact" | "detailed">("compact");
+  const [placementNotice, setPlacementNotice] = useState("");
   const [view, setView] = useState<View>(() =>
     window.matchMedia("(max-width: 640px)").matches ? "department" : "overview",
   );
@@ -155,6 +186,8 @@ export default function HrmsOrganisationChart() {
   const directReports = all?.filter((n) => n.parentId === selected?.id) ?? [];
   function navigate(next: View, id = "") {
     setView(next);
+    setViewRevision((v) => v + 1);
+    if (next === "full") setDensity("compact");
     setSearch("");
     setFocusId(undefined);
     setExportError("");
@@ -181,16 +214,63 @@ export default function HrmsOrganisationChart() {
     }
     setFocusId(n.id);
   }
+  useEffect(() => {
+    if (
+      !requestedEmployee ||
+      !all ||
+      chart.isFetching ||
+      chart.error ||
+      (showMatching && (matching.isFetching || matching.error)) ||
+      (isReference &&
+        !showMatching &&
+        (reference.isFetching || reference.error))
+    )
+      return;
+    const assigned = all.find((n) =>
+      n.occupants.some((e) => e.id === requestedEmployee),
+    );
+    if (assigned) {
+      reveal(assigned);
+      if (
+        assigned.occupants.some(
+          (e) =>
+            e.id === requestedEmployee &&
+            e.assignmentId.startsWith("proposed:"),
+        )
+      )
+        setPlacementNotice(
+          "This is a proposed Directory match, not an approved placement. HR confirmation is required.",
+        );
+    } else
+      setPlacementNotice(
+        "This employee has no current approved chart placement. HR can review the assignment queue.",
+      );
+    setRequestedEmployee(undefined);
+  }, [
+    requestedEmployee,
+    all,
+    chart.isFetching,
+    chart.error,
+    isReference,
+    reference.isFetching,
+    reference.error,
+    showMatching,
+    matching.isFetching,
+    matching.error,
+  ]);
   async function exportChart(kind: "pdf" | "png") {
     setExporting(true);
     setExportError("");
     try {
-      const latest = await (isReference
-        ? reference.refetch()
-        : chart.refetch());
-      if (latest.error || !latest.data?.ready)
+      const latest = showMatching
+        ? await matching.refetch()
+        : await (isReference ? reference.refetch() : chart.refetch());
+      const latestChart = showMatching
+        ? (latest.data as OrgMatchReport | undefined)?.chart
+        : (latest.data as OrgChart | undefined);
+      if (latest.error || !latestChart?.ready)
         throw Error("Refresh failed. Export was cancelled.");
-      const source = latest.data.positions;
+      const source = latestChart.positions;
       const selected =
         exportScope === "full"
           ? source
@@ -209,7 +289,15 @@ export default function HrmsOrganisationChart() {
           : search.trim()
             ? `Search: ${search.trim()}`
             : label;
-      await exportOrgChart(layoutChart(selected), kind, scope);
+      await exportOrgChart(
+        layoutChart(
+          selected,
+          new Set(),
+          view === "full" ? density : "detailed",
+        ),
+        kind,
+        (showMatching ? "PROPOSED - HR confirmation required · " : "") + scope,
+      );
     } catch (e) {
       setExportError((e as Error).message);
     } finally {
@@ -237,23 +325,31 @@ export default function HrmsOrganisationChart() {
               <strong>
                 {all?.reduce((sum, n) => sum + n.occupants.length, 0) ?? 0}
               </strong>{" "}
-              assigned employees
+              {showMatching
+                ? "employees shown (preview)"
+                : "assigned employees"}
             </span>
             <span className="rounded-full border bg-card px-3 py-1.5">
               <strong>{all?.filter((n) => n.vacant).length ?? 0}</strong>{" "}
-              {isReference
-                ? "unassigned reference positions"
-                : "vacant positions"}
+              {showMatching
+                ? "unmatched preview positions"
+                : isReference
+                  ? "unassigned reference positions"
+                  : "vacant positions"}
             </span>
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button asChild variant="outline" size="sm">
+            <Link href="/hrms/employees">Employee Directory</Link>
+          </Button>
           <Button
             variant="outline"
             size="sm"
             onClick={() => {
               void chart.refetch();
-              if (isReference) void reference.refetch();
+              if (showMatching) void matching.refetch();
+              else if (isReference) void reference.refetch();
             }}
             disabled={chart.isFetching}
           >
@@ -272,6 +368,11 @@ export default function HrmsOrganisationChart() {
         </div>
       </div>
       {chart.isLoading && <p role="status">Loading organisation chart…</p>}
+      {placementNotice && (
+        <p role="status" className="rounded-lg border p-3 text-sm">
+          {placementNotice}
+        </p>
+      )}
       {chart.error && (
         <p
           role="alert"
@@ -291,16 +392,24 @@ export default function HrmsOrganisationChart() {
           className="mb-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
         >
           <p className="font-semibold">
-            Reference Structure — Not Yet Approved
+            {showMatching
+              ? "Employee Directory Matching Preview — Not Yet Approved"
+              : "Reference Structure — Not Yet Approved"}
           </p>
           <p className="mt-1 text-xs leading-relaxed">
-            Development preview of the 2026 hierarchy. Positions are unassigned;
-            employee names have not been imported. HR must approve reporting
-            links and placements.
+            {showMatching
+              ? "Real Directory names are shown only for unique title/context matches. These are proposed placements, not saved assignments. HR must confirm the bulk preview before any assignment or initial structure is written."
+              : "Development preview of the 2026 hierarchy. No employee names are imported from the PDF. HR must approve reporting links and placements."}
           </p>
         </div>
       )}
-      {isReference && reference.isLoading && (
+      {showMatching && matching.isLoading && (
+        <p role="status">Matching saved Employee Directory records…</p>
+      )}
+      {showMatching && matching.error && (
+        <p role="alert">{matching.error.message} Use Refresh to retry.</p>
+      )}
+      {isReference && !showMatching && reference.isLoading && (
         <p role="status">Loading reference structure…</p>
       )}
       {isReference && reference.error && (
@@ -311,6 +420,37 @@ export default function HrmsOrganisationChart() {
           <OrgChartAdmin chart={chart.data} />
         ) : (
           <>
+            {chart.data?.canAdmin && !isReference && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setReviewMatching(!reviewMatching);
+                  setMatchingOptions({});
+                }}
+              >
+                {reviewMatching
+                  ? "Return to approved chart"
+                  : "Review automatic Directory matching"}
+              </Button>
+            )}
+            {showMatching && matching.data && (
+              <OrgChartMatching
+                report={matching.data}
+                options={matchingOptions}
+                onChange={(v) => {
+                  setMatchingOptions(v);
+                  navigate("overview");
+                }}
+                initialOpen={reviewMatching}
+                onApplied={() => {
+                  setMatchingOptions({});
+                  setReviewMatching(false);
+                  void chart.refetch();
+                }}
+              />
+            )}
             {chart.data?.canAdmin && chart.data.ready && (
               <OrgAssignmentManager collapsible />
             )}
@@ -335,6 +475,35 @@ export default function HrmsOrganisationChart() {
                 >
                   View Full Organisation Chart
                 </Button>
+              </div>
+              <div>
+                <Label
+                  htmlFor="org-layout-mode"
+                  className="mb-1 block text-xs text-muted-foreground"
+                >
+                  Chart layout
+                </Label>
+                <select
+                  id="org-layout-mode"
+                  className={selectClass}
+                  value={
+                    view === "department" || view === "branch"
+                      ? "focus"
+                      : density
+                  }
+                  onChange={(e) => {
+                    if (e.target.value === "focus")
+                      navigate("department", activeDepartment);
+                    else {
+                      navigate("full");
+                      setDensity(e.target.value as "compact" | "detailed");
+                    }
+                  }}
+                >
+                  <option value="compact">Compact</option>
+                  <option value="detailed">Detailed</option>
+                  <option value="focus">Department Focus</option>
+                </select>
               </div>
               <div className="grid min-w-0 flex-1 basis-[360px] gap-3 sm:grid-cols-2">
                 <div>
@@ -563,8 +732,15 @@ export default function HrmsOrganisationChart() {
               </p>
             ) : showCanvas ? (
               <OrgChartCanvas
-                key={`${view}:${activeDepartment}:${activeBranch}:${search}`}
+                key={`${view}:${activeDepartment}:${activeBranch}:${search}:${viewRevision}`}
                 nodes={nodes}
+                density={
+                  view === "full" && !search.trim() ? density : "detailed"
+                }
+                onResetLayout={() => {
+                  setFocusId(undefined);
+                  setDensity("compact");
+                }}
                 focusId={focusId}
                 anchorId={anchor?.id}
                 label={label}
@@ -600,9 +776,11 @@ export default function HrmsOrganisationChart() {
                     </p>
                     <p>
                       {n.occupants.map((e) => e.fullName).join(", ") ||
-                        (isReference
-                          ? "Unassigned · reference only"
-                          : "Vacant")}
+                        (n.requiresReview
+                          ? "Placement review required"
+                          : isReference
+                            ? "Unassigned · reference only"
+                            : "Vacant")}
                     </p>
                   </li>
                 ))}
@@ -644,11 +822,18 @@ export default function HrmsOrganisationChart() {
             <div>
               <dt className="text-xs text-muted-foreground">Status</dt>
               <dd className="mt-1">
-                {selected?.vacant
-                  ? isReference
-                    ? "Unassigned reference position — HR approval pending"
-                    : "Vacant"
-                  : "Occupied"}
+                {selected?.matchingPreview &&
+                selected.occupants.some((e) =>
+                  e.assignmentId.startsWith("proposed:"),
+                )
+                  ? "Proposed Directory match — not approved"
+                  : selected?.requiresReview
+                    ? "Placement review required — HR must resolve conflicting assignments"
+                    : selected?.vacant
+                      ? isReference
+                        ? "Unassigned reference position — HR approval pending"
+                        : "Vacant"
+                      : "Occupied"}
                 {selected?.openPlaces
                   ? ` · ${selected.openPlaces} open place(s)`
                   : ""}
@@ -727,7 +912,9 @@ export default function HrmsOrganisationChart() {
             </div>
             <div>
               <dt className="text-muted-foreground">
-                Approved organisational position
+                {showMatching
+                  ? "Proposed / approved organisational position (see matching review)"
+                  : "Approved organisational position"}
               </dt>
               <dd>
                 {all?.find((n) =>

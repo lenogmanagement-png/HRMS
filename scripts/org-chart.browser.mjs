@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { mkdir, readFile, readdir, writeFile, rm } from "node:fs/promises";
@@ -189,12 +190,80 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
     );
     await click("Reset zoom");
     assert.ok(
-      (
-        await evaluate("document.querySelector('[data-org-zoom]').textContent")
-      ).startsWith("100%"),
+      (await evaluate(
+        "document.querySelector('[data-org-zoom]').textContent",
+      )) === initialZoom,
     );
     checks++;
     await click("Fit to view");
+    assert.equal(
+      await evaluate(
+        "document.querySelector('[data-org-chart]').dataset.chartDensity",
+      ),
+      "compact",
+    );
+    assert.deepEqual(
+      await evaluate(
+        `(()=>{const issues=[];for(const g of document.querySelectorAll('[data-position-id]')){const r=g.querySelector('rect').getBBox();for(const t of g.querySelectorAll('text')){const b=t.getBBox();if(b.x<r.x-1||b.x+b.width>r.x+r.width+1||b.y<r.y-1||b.y+b.height>r.y+r.height+1)issues.push(t.textContent);}}return issues})()`,
+      ),
+      [],
+      "Compact card text including long names is never clipped",
+    );
+    checks++;
+    const compactWidth = await evaluate(
+      "document.querySelector('[data-org-transform] svg').width.baseVal.value",
+    );
+    await input("org-layout-mode", "detailed");
+    await wait(
+      "document.querySelector('[data-org-chart]').dataset.chartDensity==='detailed'",
+      "Detailed layout",
+    );
+    assert.ok(
+      (await evaluate(
+        "document.querySelector('[data-org-transform] svg').width.baseVal.value",
+      )) >= compactWidth,
+    );
+    await click("Reset zoom");
+    await wait(
+      "document.querySelector('[data-org-chart]').dataset.chartDensity==='compact'",
+      "Reset restores Compact layout",
+    );
+    await input("org-layout-mode", "focus");
+    await wait(
+      "document.querySelector('[data-org-chart]').dataset.chartDensity==='detailed' && document.getElementById('org-layout-mode').value==='focus'",
+      "Department Focus uses readable detailed cards",
+    );
+    await click("View Full Organisation Chart");
+    await wait(
+      "document.querySelector('[data-org-chart]').dataset.chartDensity==='compact'",
+      "Full chart defaults to Compact",
+    );
+    await evaluate(
+      "document.querySelector('[data-org-chart]').scrollIntoView({block:'start'})",
+    );
+    const wheelPoint = await evaluate(
+      "(()=>{const r=document.querySelector('[aria-label=\"Organisation chart viewport\"]').getBoundingClientRect();return {x:r.left+100,y:r.top+100}})()",
+    );
+    const wheelZoom = await evaluate(
+      "document.querySelector('[data-org-zoom]').textContent",
+    );
+    await cdp("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      ...wheelPoint,
+      deltaX: 0,
+      deltaY: -100,
+      modifiers: 2,
+    });
+    await wait(
+      `document.querySelector('[data-org-zoom]').textContent!==${JSON.stringify(wheelZoom)}`,
+      "Ctrl-wheel zoom changes chart scale",
+    );
+    await click("Reset zoom");
+    for (let i = 0; i < 5; i++)
+      await evaluate(
+        "document.querySelector('button[aria-label=\"Zoom in\"]').click()",
+      );
+    checks += 2;
     const beforePan = await evaluate(
       "document.querySelector('[aria-label=\"Organisation chart viewport\"]').scrollTop",
     );
@@ -427,6 +496,14 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
       "viewer has no editing controls",
     );
     checks++;
+    assert.equal(
+      await evaluate(
+        "!!document.querySelector('[data-org-assignment-manager]')",
+      ),
+      false,
+      "viewer cannot see employee assignment queues or controls",
+    );
+    checks++;
     await signIn(1);
     await open("/hrms/organisation-chart", "Company Organisation Chart");
     await wait("document.querySelector('[data-org-chart]')", "admin returns");
@@ -444,6 +521,208 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
     // Verify shared wrapper invalidation directly through the bundled production UI's
     // Employee Directory, then reopen the chart; no synthetic employee overwrites outside this cluster.
     await open("/hrms/employees", "Employee Directory");
+    const directoryBefore = await request(
+      "/api/hrms/employees/4",
+      undefined,
+      1,
+    );
+    const reviewedPosition = (await request()).positions.find(
+      (p) => p.title === "Browser reviewed position",
+    );
+    assert.ok(reviewedPosition, "reuse an existing approved vacant position");
+    await wait(
+      "[...document.querySelectorAll('tbody tr')].some(r=>r.textContent.includes('QA-4'))",
+      "existing Directory employee row",
+    );
+    await evaluate(
+      "[...document.querySelectorAll('tbody tr')].find(r=>[...r.querySelectorAll('td')].some(c=>c.textContent==='QA-4')).querySelector('button[title=Edit]').click()",
+    );
+    await wait(
+      "document.querySelector('[role=dialog] [data-org-assignment-manager] select')",
+      "Directory assignment section",
+    );
+    assert.equal(
+      await evaluate(
+        "document.getElementById('org-assignment-employee').value",
+      ),
+      "4",
+    );
+    checks++;
+    await input("org-assignment-position", reviewedPosition.id);
+    await evaluate(
+      "(()=>{const e=document.querySelector('input[name=fullName]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'Unsaved name must never become chart data');e.dispatchEvent(new Event('input',{bubbles:true}))})()",
+    );
+    await wait(
+      "[...document.querySelectorAll('button')].find(b=>b.textContent==='Save assignment draft')?.disabled && document.body.textContent.includes('Unsaved employee changes')",
+      "unsaved Directory edits block independent placement",
+    );
+    await evaluate(
+      `(()=>{const e=document.querySelector('input[name=fullName]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(directoryBefore.fullName)});e.dispatchEvent(new Event('input',{bubbles:true}))})()`,
+    );
+    await wait(
+      "![...document.querySelectorAll('button')].find(b=>b.textContent==='Save assignment draft')?.disabled",
+      "saved Directory data enables reviewed placement",
+    );
+    await click("Save assignment draft");
+    await wait(
+      "document.querySelector('[data-org-assignment-draft]')",
+      "assignment draft persisted from Directory",
+    );
+    assert.ok(
+      !(await request()).positions.some((p) =>
+        p.occupants.some((e) => e.id === 4),
+      ),
+      "draft never becomes a live assignment before approval",
+    );
+    checks++;
+    await evaluate(
+      "document.querySelector('[data-org-assignment-draft] input[type=checkbox]').click()",
+    );
+    await click("Approve assignment");
+    await wait(
+      "document.body.textContent.includes('Assignment approved. The Organisation Chart now uses')",
+      "Directory assignment approved",
+    );
+    const assigned = (await request()).positions.find(
+      (p) => p.id === reviewedPosition.id,
+    ).occupants[0];
+    assert.equal(assigned.id, 4);
+    assert.equal(assigned.empCode, directoryBefore.empCode);
+    assert.equal(assigned.fullName, directoryBefore.fullName);
+    checks += 3;
+    assert.deepEqual(
+      await request("/api/hrms/employees/4", undefined, 1),
+      directoryBefore,
+      "assignment never rewrites employee or employment fields",
+    );
+    checks++;
+    await evaluate(
+      "document.querySelector('[role=dialog] [data-org-assignment-manager] a').click()",
+    );
+    await wait(
+      `location.pathname === '/hrms/organisation-chart' && document.querySelector('[data-position-id="${reviewedPosition.id}"][data-highlighted="true"]')`,
+      "Directory link opens the assigned employee's visible chart card",
+    );
+    assert.ok(
+      await evaluate(
+        `document.querySelector('[data-position-id="${reviewedPosition.id}"]').textContent.includes('QA Finance')`,
+      ),
+    );
+    checks++;
+    // Update the same employee's approved position and named manager from the
+    // Directory editor. All fixtures and writes belong to this disposable DB.
+    const reportingRole = {
+      id: crypto.randomUUID(),
+      title: "Directory reporting role",
+      parentId: ids.ceo,
+      departmentId: directoryBefore.departmentId,
+      subDepartmentId: null,
+      displayOrder: 99,
+      capacity: 1,
+      status: "active",
+    };
+    const roleDraft = await request(
+      "/admin/changes",
+      {
+        title: "Synthetic approved role for Directory manager update",
+        baseVersion: (await request()).version,
+        operations: [{ type: "position", position: reportingRole }],
+      },
+      1,
+      201,
+    );
+    await request(`/admin/changes/${roleDraft.id}/approve`, {});
+    await open("/hrms/employees", "Employee Directory");
+    await wait(
+      "[...document.querySelectorAll('tbody tr')].some(r=>r.textContent.includes('QA-4'))",
+      "Directory employee available for reassignment",
+    );
+    await evaluate(
+      "[...document.querySelectorAll('tbody tr')].find(r=>[...r.querySelectorAll('td')].some(c=>c.textContent==='QA-4')).querySelector('button[title=Edit]').click()",
+    );
+    await wait(
+      `document.getElementById('org-assignment-position')?.value === '${reviewedPosition.id}'`,
+      "existing assignment is prefilled in Directory editor",
+    );
+    await input("org-assignment-position", reportingRole.id);
+    await input("org-assignment-manager", "1");
+    await click("Save assignment draft");
+    await wait(
+      "document.querySelector('[data-org-assignment-draft]')",
+      "updated position and manager draft saved from Directory",
+    );
+    assert.equal(
+      (await request()).positions.find((p) => p.id === reviewedPosition.id)
+        .occupants[0].id,
+      4,
+      "old approved assignment remains active until update approval",
+    );
+    checks++;
+    await evaluate(
+      "document.querySelector('[data-org-assignment-draft] input[type=checkbox]').click()",
+    );
+    await click("Approve assignment");
+    await wait(
+      "document.body.textContent.includes('Assignment approved. The Organisation Chart now uses')",
+      "Directory position and manager update approved",
+    );
+    const updatedChart = await request();
+    const updatedOccupant = updatedChart.positions.find(
+      (p) => p.id === reportingRole.id,
+    ).occupants[0];
+    assert.equal(updatedOccupant.id, 4);
+    assert.equal(updatedOccupant.managerEmployeeId, 1);
+    assert.equal(
+      updatedChart.positions.find((p) => p.id === reportingRole.id).parentId,
+      ids.ceo,
+    );
+    assert.equal(
+      updatedChart.positions.find((p) => p.id === reviewedPosition.id).vacant,
+      true,
+    );
+    checks += 4;
+    assert.deepEqual(
+      await request("/api/hrms/employees/4", undefined, 1),
+      directoryBefore,
+      "changing organisation position/manager never rewrites the employee master",
+    );
+    checks++;
+    assert.equal(
+      (await request("/admin")).assignments.filter((a) => a.employeeId === 4)
+        .length,
+      1,
+      "reassignment leaves exactly one current assignment for the employee",
+    );
+    checks++;
+    await evaluate(
+      "document.querySelector('[role=dialog] [data-org-assignment-manager] a').click()",
+    );
+    await wait(
+      `document.querySelector('[data-position-id="${reportingRole.id}"][data-highlighted="true"]')`,
+      "updated assignment opens immediately in the chart with reporting context",
+    );
+    await wait(
+      "document.querySelector('[data-org-assignment-summary]')",
+      "database-backed administrative assignment summary",
+    );
+    const summary = (await request("/admin")).summary;
+    assert.equal(
+      await evaluate(
+        "Number([...document.querySelectorAll('[data-org-assignment-summary] dt')].find(e=>e.textContent==='Assigned positions').nextElementSibling.textContent)",
+      ),
+      summary.assignedPositions,
+    );
+    checks++;
+    await click("Manage employee assignments");
+    await input("org-assignment-search", "QA-4");
+    assert.ok(
+      (
+        await evaluate(
+          "document.getElementById('org-assignment-employee').textContent",
+        )
+      ).includes("QA-4"),
+    );
+    checks++;
     await open("/hrms/dashboard", "HRMS");
     await open("/hrms/recruitment/offers", "Offer Letter Management");
     await open("/hr-administration/external/manpower", "Manpower");
@@ -578,6 +857,115 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
         "base64",
       ),
     );
+    // Complete selected matching approval through the real UI in this disposable cluster.
+    const matchEmployees = [],
+      matchPositions = [];
+    for (const suffix of ["A", "B"]) {
+      const employee = await request(
+        "/api/hrms/employees",
+        {
+          empCode: "QA-SELECT-" + suffix,
+          fullName: "QA Selected Match " + suffix,
+          employmentType: "FTE",
+          departmentId: 1,
+          position: "Unique Review Role " + suffix,
+          joinDate: "2026-11-01",
+        },
+        2,
+        201,
+      );
+      matchEmployees.push(employee);
+      matchPositions.push({
+        id: randomUUID(),
+        title: employee.position,
+        parentId: ids.ceo,
+        departmentId: 1,
+        subDepartmentId: null,
+        capacity: 1,
+        displayOrder: 0,
+        status: "active",
+      });
+    }
+    const setup = await request(
+      "/admin/changes",
+      {
+        title: "Synthetic selected-match roles",
+        baseVersion: (await request()).version,
+        operations: matchPositions.map((position) => ({
+          type: "position",
+          position,
+        })),
+      },
+      1,
+      201,
+    );
+    await request(`/admin/changes/${setup.id}/approve`, {});
+    await open("/hrms/employees", "Employee Directory");
+    await evaluate(
+      `document.querySelector('a[href="/hrms/organisation-chart"]').click()`,
+    );
+    await wait(
+      "!!document.getElementById('org-search')",
+      "Directory chart shortcut",
+    );
+    await click("Review automatic Directory matching");
+    await wait(
+      "document.querySelector('[data-org-proposed-matches]')",
+      "populated selected-match review table",
+    );
+    for (const employee of matchEmployees) {
+      assert.ok(
+        await evaluate(
+          `document.querySelector('[data-match-employee-id="${employee.id}"]')?.textContent.includes(${JSON.stringify(employee.fullName)})`,
+        ),
+      );
+      checks++;
+    }
+    await evaluate(
+      `document.querySelector('[data-match-employee-id="${matchEmployees[0].id}"] input').click()`,
+    );
+    await evaluate(
+      `[...document.querySelectorAll('[data-org-matching-review] input[type=checkbox]')].at(-1).click()`,
+    );
+    await click("Approve Selected Matches");
+    await wait(
+      "!document.querySelector('[data-org-matching-review]')",
+      "selected approval returns to official chart immediately",
+    );
+    const approvedChart = await request();
+    assert.equal(
+      approvedChart.positions.find((p) => p.id === matchPositions[0].id)
+        .occupants[0].id,
+      matchEmployees[0].id,
+    );
+    assert.equal(
+      approvedChart.positions.find((p) => p.id === matchPositions[1].id).vacant,
+      true,
+    );
+    checks += 2;
+    await input("org-search", matchEmployees[0].fullName);
+    await wait(
+      `document.querySelector('[data-org-chart]')?.textContent.includes(${JSON.stringify(matchEmployees[0].fullName)})`,
+      "selected approved Directory name renders immediately",
+    );
+    await request(
+      `/api/hrms/employees/${matchEmployees[0].id}`,
+      { fullName: "QA Selected Match Updated" },
+      2,
+      200,
+      "PATCH",
+    );
+    await input("org-search", "Unique Review Role A");
+    await click("Refresh");
+    await wait(
+      "document.querySelector('[data-org-chart]')?.textContent.includes('QA Selected Match Updated')",
+      "approved selected match reads updated Directory name",
+    );
+    assert.equal(
+      (await request("/api/hrms/employees/" + matchEmployees[1].id)).fullName,
+      matchEmployees[1].fullName,
+    );
+    checks++;
     assert.deepEqual(exceptions, [], "No unhandled browser exceptions");
     console.log(
       `PASS: ${checks} Chromium assertions, real downloads, responsive chart and existing-module navigation`,

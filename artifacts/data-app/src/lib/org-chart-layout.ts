@@ -75,11 +75,20 @@ export type PlacedNode = {
   height: number;
   children: number;
 };
+export type ChartDensity = "compact" | "detailed";
 export type OrgLayout = {
+  density?: ChartDensity;
+  cardWidth?: number;
+  gapY?: number;
   nodes: PlacedNode[];
   width: number;
   height: number;
-  edges: { parent: PlacedNode; child: PlacedNode }[];
+  edges: {
+    parent: PlacedNode;
+    child: PlacedNode;
+    stacked?: boolean;
+    routeX?: number;
+  }[];
 };
 export function positionTier(n: OrgNode) {
   if (!n.parentId) return "Company leadership";
@@ -138,7 +147,23 @@ export function overviewNodes(nodes: OrgNode[]) {
     ...departmentHeads(nodes).map((n) => n.id),
   ]);
 }
-export function cardHeight(n: OrgNode) {
+export function cardHeight(n: OrgNode, density: ChartDensity = "detailed") {
+  if (density === "compact")
+    return (
+      50 +
+      lines(n.title, 24).length * 17 +
+      (n.occupants.length
+        ? n.occupants.reduce(
+            (sum, e) =>
+              sum +
+              lines(e.fullName, 24).length * 17 +
+              (n.matchingPreview ? 17 : 6),
+            0,
+          )
+        : 32) +
+      (n.openPlaces > 0 && n.occupants.length ? 18 : 0)
+    );
+
   return (
     106 +
     lines(n.title, 27).length * 22 +
@@ -156,10 +181,189 @@ export function cardHeight(n: OrgNode) {
     (n.openPlaces > 0 && n.occupants.length ? 24 : 0)
   );
 }
+/** Allocate a width budget across executive branches, then evaluate sibling
+ * rows by their measured subtree bounds. No parent IDs or source records change. */
+function balancedCompactLayout(
+  nodes: OrgNode[],
+  collapsed: Set<string>,
+): OrgLayout {
+  const cardWidth = 224,
+    gapX = 16,
+    gapY = 28,
+    gutter = 12;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const children = new Map<string | null, OrgNode[]>();
+  for (const n of nodes) {
+    const parent = n.parentId && byId.has(n.parentId) ? n.parentId : null;
+    children.set(parent, [...(children.get(parent) ?? []), n]);
+  }
+  for (const list of children.values())
+    list.sort(
+      (a, b) =>
+        a.displayOrder - b.displayOrder ||
+        a.title.localeCompare(b.title) ||
+        a.id.localeCompare(b.id),
+    );
+  type Plan = {
+    node: OrgNode;
+    width: number;
+    height: number;
+    kids: { plan: Plan; left: number; top: number; row: number }[];
+  };
+  const memo = new Map<string, Plan>();
+  function build(n: OrgNode, budget: number): Plan {
+    budget = Math.max(cardWidth, Math.floor(budget));
+    const key = n.id + ":" + budget;
+    const saved = memo.get(key);
+    if (saved) return saved;
+    const kids = collapsed.has(n.id) ? [] : (children.get(n.id) ?? []);
+    const ownHeight = cardHeight(n, "compact");
+    let best: Plan | undefined;
+    const maxColumns = Math.min(
+      kids.length,
+      Math.max(1, Math.floor((budget + gapX) / (cardWidth + gutter + gapX))),
+    );
+    for (let cols = 1; cols <= Math.max(1, maxColumns); cols++) {
+      const childBudget = Math.max(
+        cardWidth,
+        (budget - (cols - 1) * gapX) / cols - gutter,
+      );
+      const plans = kids.map((c) => build(c, childBudget));
+      const widths = Array.from({ length: cols }, (_, col) =>
+        Math.max(
+          cardWidth + gutter,
+          ...plans
+            .filter((_, i) => i % cols === col)
+            .map((p) => p.width + gutter),
+        ),
+      );
+      const placed: Plan["kids"] = [];
+      let top = ownHeight + gapY;
+      for (let row = 0; row * cols < plans.length; row++) {
+        let left = 0,
+          rowHeight = 0;
+        for (const [col, plan] of plans
+          .slice(row * cols, (row + 1) * cols)
+          .entries()) {
+          placed.push({ plan, left: left + gutter, top, row });
+          rowHeight = Math.max(rowHeight, plan.height);
+          left += widths[col] + gapX;
+        }
+        top += rowHeight + gapY;
+      }
+      const width = plans.length
+        ? Math.max(
+            cardWidth,
+            widths.reduce((sum, w) => sum + w, 0) + (cols - 1) * gapX,
+          )
+        : cardWidth;
+      const height = plans.length ? top - gapY : ownHeight;
+      const plan = { node: n, width, height, kids: placed };
+      if (
+        !best ||
+        height < best.height ||
+        (height === best.height && width < best.width)
+      )
+        best = plan;
+    }
+    memo.set(key, best!);
+    return best!;
+  }
+  const roots = children.get(null) ?? [];
+  const totalArea = nodes.reduce(
+    (sum, n) => sum + cardWidth * cardHeight(n, "compact"),
+    0,
+  );
+  const executiveBudget = Math.sqrt(totalArea * 1.6) * 1.6;
+  function rootPlan(n: OrgNode): Plan {
+    const kids = collapsed.has(n.id) ? [] : (children.get(n.id) ?? []);
+    if (!kids.length) return build(n, cardWidth);
+    // Give tall branches more of the measured width budget so a narrow
+    // department chain does not dictate the height of the whole company.
+    const weights = kids.map((c) => build(c, cardWidth).height ** 2),
+      sum = weights.reduce((a, b) => a + b, 0);
+    const minimum =
+      kids.length * (cardWidth + gutter) + (kids.length - 1) * gapX;
+    const extra = Math.max(0, executiveBudget - minimum);
+    const plans = kids.map((c, i) =>
+      build(c, cardWidth + (extra * weights[i]) / sum),
+    );
+    let left = 0;
+    const placed = plans.map((plan) => {
+      const entry = {
+        plan,
+        left: left + gutter,
+        top: cardHeight(n, "compact") + gapY,
+        row: 0,
+      };
+      left += plan.width + gutter + gapX;
+      return entry;
+    });
+    return {
+      node: n,
+      width: Math.max(cardWidth, left - gapX),
+      height:
+        cardHeight(n, "compact") +
+        gapY +
+        Math.max(...plans.map((p) => p.height)),
+      kids: placed,
+    };
+  }
+  const placed: PlacedNode[] = [],
+    routes = new Map<string, number>(),
+    side = new Set<string>();
+  function place(p: Plan, left: number, top: number) {
+    placed.push({
+      node: p.node,
+      x: left + (p.width - cardWidth) / 2,
+      y: top,
+      height: cardHeight(p.node, "compact"),
+      children: children.get(p.node.id)?.length ?? 0,
+    });
+    for (const c of p.kids) {
+      place(c.plan, left + c.left, top + c.top);
+      if (!c.plan.kids.length) side.add(c.plan.node.id);
+      else if (c.row > 0)
+        routes.set(c.plan.node.id, left + c.left - gutter / 2);
+    }
+  }
+  let left = 24;
+  for (const n of roots) {
+    const plan = rootPlan(n);
+    place(plan, left, 48);
+    left += plan.width + gapX;
+  }
+  const map = new Map(placed.map((p) => [p.node.id, p]));
+  return {
+    density: "compact",
+    cardWidth,
+    gapY,
+    nodes: placed,
+    width: Math.max(272, left + 8),
+    height: Math.max(180, ...placed.map((p) => p.y + p.height + 24)),
+    edges: placed.flatMap((child) => {
+      const parent = child.node.parentId
+        ? map.get(child.node.parentId)
+        : undefined;
+      return parent
+        ? [
+            {
+              parent,
+              child,
+              stacked: side.has(child.node.id),
+              routeX: routes.get(child.node.id),
+            },
+          ]
+        : [];
+    }),
+  };
+}
 export function layoutChart(
   nodes: OrgNode[],
   collapsed: Set<string> = new Set(),
+  density: ChartDensity = "detailed",
 ): OrgLayout {
+  if (density === "compact") return balancedCompactLayout(nodes, collapsed);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const children = new Map<string | null, OrgNode[]>();
   for (const n of nodes) {
@@ -261,16 +465,23 @@ export function chartSvg(
   interactive = false,
   options: { highlightId?: string; label?: string } = {},
 ) {
-  const reference = layout.nodes.some(({ node }) =>
-    node.id.startsWith("reference:"),
+  const compact = layout.density === "compact",
+    cardWidth = layout.cardWidth ?? CARD_WIDTH,
+    gapY = layout.gapY ?? GAP_Y;
+  const reference = layout.nodes.some(
+    ({ node }) => node.id.startsWith("reference:") || !!node.matchingPreview,
   );
   const edges = layout.edges
-    .map(({ parent: p, child: c }) => {
-      const x1 = p.x + CARD_WIDTH / 2,
+    .map(({ parent: p, child: c, stacked, routeX }) => {
+      const x1 = p.x + cardWidth / 2,
         y1 = p.y + p.height,
-        x2 = c.x + CARD_WIDTH / 2,
+        x2 = c.x + cardWidth / 2,
         y2 = c.y;
-      return `<path d="M${x1} ${y1} V${y2 - GAP_Y / 2} H${x2} V${y2}" fill="none" stroke="#7ca79c" stroke-width="2"/>`;
+      if (compact && routeX !== undefined)
+        return `<path data-parent-id="${esc(p.node.id)}" data-child-id="${esc(c.node.id)}" d="M${x1} ${y1} V${y1 + gapY / 2} H${routeX} V${y2 - gapY / 2} H${x2} V${y2}" fill="none" stroke="#659486" stroke-width="1.5"/>`;
+      if (compact && stacked)
+        return `<path data-parent-id="${esc(p.node.id)}" data-child-id="${esc(c.node.id)}" d="M${x1} ${y1} V${y1 + gapY / 2} H${c.x - 12} V${c.y + c.height / 2} H${c.x}" fill="none" stroke="#659486" stroke-width="1.5"/>`;
+      return `<path data-parent-id="${esc(p.node.id)}" data-child-id="${esc(c.node.id)}" d="M${x1} ${y1} V${y2 - gapY / 2} H${x2} V${y2}" fill="none" stroke="#7ca79c" stroke-width="2"/>`;
     })
     .join("");
   const cards = layout.nodes
@@ -282,7 +493,74 @@ export function chartSvg(
       const ink = root ? "#ffffff" : "#123d32",
         muted = root ? "#c4e3da" : "#526d64",
         fill = root ? "#075e4c" : senior ? "#eaf5ef" : "#ffffff";
-      let result = `<g data-position-id="${esc(n.id)}" ${highlighted ? 'data-highlighted="true"' : ""}><title>${esc(n.title + " — " + (n.occupants.map((e) => e.fullName).join(", ") || (reference ? "Unassigned reference position" : "Vacant position")))}</title>`;
+      if (compact) {
+        const title =
+          n.title +
+          " — " +
+          (n.departmentName ?? "Company-wide") +
+          " — " +
+          (n.occupants
+            .map((e) => e.fullName + " / " + (e.position ?? "No saved title"))
+            .join(", ") || "No assigned employee");
+        let result = `<g data-position-id="${esc(n.id)}" ${highlighted ? 'data-highlighted="true"' : ""}><title>${esc(title)}</title><rect x="${x}" y="${y}" width="${cardWidth}" height="${height}" rx="10" fill="${fill}" stroke="${highlighted ? "#d68b08" : "#86afa1"}" stroke-width="${highlighted ? 3 : 1.5}"/>`;
+        let yy = y + 24;
+        result += textBlock(n.title, x + 12, yy, 14, ink, 700, 24);
+        yy += lines(n.title, 24).length * 17 + 7;
+        for (const e of n.occupants) {
+          result +=
+            `<g ${interactive ? `role="button" tabindex="0" aria-label="View ${esc(e.fullName)}" data-employee-id="${e.id}" style="cursor:pointer"` : ""}>` +
+            textBlock(e.fullName, x + 12, yy, 14, ink, 500, 24) +
+            "</g>";
+          yy += lines(e.fullName, 24).length * 17;
+          if (n.matchingPreview) {
+            result += textBlock(
+              e.assignmentId.startsWith("proposed:")
+                ? "Proposed · HR review"
+                : "Approved assignment",
+              x + 12,
+              yy,
+              11,
+              muted,
+              400,
+              33,
+            );
+            yy += 17;
+          } else yy += 6;
+        }
+        if (!n.occupants.length)
+          result += textBlock(
+            n.requiresReview
+              ? "Placement review required"
+              : n.matchingPreview
+                ? "No unique match · HR review"
+                : reference
+                  ? "Unassigned · reference only"
+                  : "Vacant · open position",
+            x + 12,
+            yy,
+            12,
+            root ? "#fbe4a2" : "#85621d",
+            500,
+            30,
+          );
+        else if (n.openPlaces)
+          result += textBlock(
+            `${n.openPlaces} open place(s)`,
+            x + 12,
+            yy,
+            11,
+            muted,
+            400,
+            30,
+          );
+        if (interactive) {
+          result += `<g role="button" tabindex="0" aria-label="Position details: ${esc(n.title)}" data-details="${esc(n.id)}" style="cursor:pointer"><rect x="${x + 8}" y="${y + height - 28}" width="100" height="22" rx="4" fill="${root ? "#197b66" : "#edf5f1"}"/><text x="${x + 14}" y="${y + height - 13}" fill="${ink}" font-family="Arial" font-size="11">View details ↗</text></g>`;
+          if (children)
+            result += `<g role="button" tabindex="0" data-collapse="${esc(n.id)}" aria-label="${collapsed.has(n.id) ? "Expand" : "Collapse"} ${esc(n.title)}" style="cursor:pointer"><rect x="${x + cardWidth - 38}" y="${y + height - 28}" width="28" height="22" rx="5" fill="#08745e"/><text x="${x + cardWidth - 24}" y="${y + height - 12}" fill="white" text-anchor="middle" font-size="16">${collapsed.has(n.id) ? "+" : "−"}</text></g>`;
+        }
+        return result + "</g>";
+      }
+      let result = `<g data-position-id="${esc(n.id)}" ${highlighted ? 'data-highlighted="true"' : ""}><title>${esc(n.title + " — " + (n.occupants.map((e) => e.fullName).join(", ") || (n.requiresReview ? "Placement review required" : reference ? "Unassigned reference position" : "Vacant position")))}</title>`;
       result += `<rect x="${x}" y="${y}" width="${CARD_WIDTH}" height="${height}" rx="16" fill="${fill}" stroke="${highlighted ? "#d68b08" : root ? "#075e4c" : "#b5cec5"}" stroke-width="${highlighted ? 4 : 1.5}" ${n.vacant && !root ? 'stroke-dasharray="6 3"' : ""}/>`;
       result += textBlock(
         tier.toUpperCase(),
@@ -308,7 +586,13 @@ export function chartSvg(
       yy += lines(n.departmentName ?? "Company-wide", 35).length * 18 + 22;
       if (!n.occupants.length) {
         result += textBlock(
-          reference ? "Unassigned · reference only" : "Vacant · open position",
+          n.requiresReview
+            ? "Placement review required"
+            : n.matchingPreview
+              ? "No unique match · HR review"
+              : reference
+                ? "Unassigned · reference only"
+                : "Vacant · open position",
           x + 20,
           yy,
           15,
@@ -341,6 +625,18 @@ export function chartSvg(
           400,
           33,
         );
+        if (n.matchingPreview)
+          result += textBlock(
+            e.assignmentId.startsWith("proposed:")
+              ? "Proposed · HR confirmation required"
+              : "Existing approved assignment",
+            x + 20,
+            yy + h - 16,
+            11,
+            muted,
+            500,
+            40,
+          );
         result += "</g>";
         yy += h;
       }
@@ -363,7 +659,11 @@ export function chartSvg(
     })
     .join("");
   const label = [
-    reference ? "Reference Structure — Not Yet Approved" : "",
+    layout.nodes.some(({ node }) => node.matchingPreview)
+      ? "Directory matching preview — HR confirmation required"
+      : reference
+        ? "Reference Structure — Not Yet Approved"
+        : "",
     options.label ?? "",
   ]
     .filter(Boolean)

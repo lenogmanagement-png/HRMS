@@ -367,6 +367,18 @@ try {
   await group(
     "Draft isolation, approval, multi-occupancy and vacant positions",
     async () => {
+      const pending = await request("/admin");
+      check(
+        pending.summary.totalPositions === 0 &&
+          pending.summary.unassignedEligibleEmployees === 5,
+        "unassigned Directory records are visible before any approved structure",
+      );
+      check(
+        pending.unassignedEmployees.some(
+          (e) => e.id === 4 && e.empCode === "QA-4",
+        ) && !pending.unassignedEmployees.some((e) => e.id === 5),
+        "eligible list uses stable employee IDs/codes and excludes inactive records",
+      );
       const d = await draft(
         [engineers, manager, ceo, finance, vacant].map((position) => ({
           type: "position",
@@ -383,6 +395,26 @@ try {
       ]);
       const chart = await request();
       check(chart.positions.length === 5, "all approved positions");
+      const adminData = await request("/admin");
+      assert.deepEqual(adminData.summary, {
+        totalPositions: 5,
+        assignedPositions: 3,
+        vacantPositions: 2,
+        unassignedEligibleEmployees: 1,
+        assignmentsRequiringReview: 0,
+      });
+      check(
+        adminData.version === chart.version &&
+          adminData.unassignedEmployees[0].id === 4,
+        "summary and assignment version come from the same authoritative snapshot",
+      );
+      const chief = chart.positions.find((p) => p.id === ceo.id).occupants[0];
+      check(
+        chief.empCode === "QA-1" &&
+          chief.employmentType === "FTE" &&
+          chief.employmentStatus === "active",
+        "safe Directory code, type and active status are projected without copying records",
+      );
       check(
         chart.positions.find((p) => p.id === vacant.id).vacant,
         "CTO vacancy retained",
@@ -416,6 +448,7 @@ try {
         origin: "https://untrusted.invalid",
       });
       const text = JSON.stringify(await request("", undefined, 4));
+      const adminText = JSON.stringify(await request("/admin"));
       for (const forbidden of [
         "nric",
         "birth",
@@ -426,11 +459,16 @@ try {
         "CONFIDENTIAL",
         "PRIVATE",
         "exitReason",
-      ])
+      ]) {
         check(
           !text.toLowerCase().includes(forbidden.toLowerCase()),
           "No confidential field: " + forbidden,
         );
+        check(
+          !adminText.toLowerCase().includes(forbidden.toLowerCase()),
+          "No confidential employee field in assignment queue: " + forbidden,
+        );
+      }
       check(
         (await request("/api/auth/me", undefined, 4)).user.id === 4,
         "real cookie authentication works",
@@ -605,11 +643,226 @@ try {
         ),
         "transfer reconciliation",
       );
+      const transferReview = await request("/admin");
+      check(
+        transferReview.unassignedEmployees.some((e) => e.id === 3) &&
+          transferReview.summary.assignmentsRequiringReview === 1,
+        "department transfer enters an administrator-only review queue until approved",
+      );
       await apply([assignment(3, finance.id, 1)]);
       check(
         (await request()).positions.find((p) => p.id === finance.id)
           .occupants[0].departmentName === "Finance",
         "approved transfer placement",
+      );
+    },
+  );
+  await group(
+    "Automatic matching previews Directory identities and requires explicit, current HR confirmation",
+    async () => {
+      const p = pos("Original title", ceo.id, 2);
+      await apply([{ type: "position", position: p }]);
+      for (const role of [3, 4])
+        await request("/admin/matching/preview", { options: {} }, role, 403);
+      await request("/admin/matching/preview", { options: {} }, 0, 401);
+      const before = await snapshot("employees"),
+        oldAssignments = (
+          await pool.query("SELECT count(*)::int n FROM hrms_org_assignments")
+        ).rows[0].n;
+      let report = await request("/admin/matching/preview", { options: {} });
+      check(
+        report.matches.length === 1 && report.matches[0].employee.id === 4,
+        "unique department/team/title uses the actual unassigned employee ID, not PDF names",
+      );
+      check(
+        report.summary.existingApprovedEmployees === 4,
+        "approved assignments win even where the current job-title label differs",
+      );
+      check(
+        (await request()).positions.find((n) => n.id === p.id).vacant,
+        "read-only proposals do not appear as approved occupancy",
+      );
+      assert.equal(await snapshot("employees"), before);
+      check(
+        (await pool.query("SELECT count(*)::int n FROM hrms_org_assignments"))
+          .rows[0].n === oldAssignments,
+        "matching preview performs no assignment writes",
+      );
+      await request(
+        "/admin/matching/draft",
+        { options: {}, fingerprint: report.fingerprint },
+        1,
+        400,
+      );
+      await request(
+        "/admin/matching/draft",
+        { options: {}, fingerprint: report.fingerprint, confirmed: true },
+        3,
+        403,
+      );
+      await request(
+        "/api/hrms/employees/4",
+        { fullName: "QA Finance Updated Matching Name" },
+        2,
+        200,
+        "PATCH",
+      );
+      await request(
+        "/admin/matching/draft",
+        { options: {}, fingerprint: report.fingerprint, confirmed: true },
+        1,
+        409,
+      );
+      report = await request("/admin/matching/preview", { options: {} });
+      check(
+        report.matches[0].employee.fullName ===
+          "QA Finance Updated Matching Name",
+        "saved Directory name changes refresh proposed chart names on read",
+      );
+      await request(
+        "/api/hrms/employees/4",
+        { fullName: "QA Finance" },
+        2,
+        200,
+        "PATCH",
+      );
+      report = await request("/admin/matching/preview", { options: {} });
+      let d = await request(
+        "/admin/matching/draft",
+        { options: {}, fingerprint: report.fingerprint, confirmed: true },
+        1,
+        201,
+      );
+      await request(
+        "/api/hrms/employees/4",
+        {
+          position: "Changed after matching preview",
+          effectiveDate: "2026-11-05",
+        },
+        2,
+        200,
+        "PATCH",
+      );
+      await request(`/admin/changes/${d.id}/approve`, {}, 1, 400);
+      await request(`/admin/changes/${d.id}/reject`, {});
+      await request(
+        "/api/hrms/employees/4",
+        { position: "Original title", effectiveDate: "2026-11-06" },
+        2,
+        200,
+        "PATCH",
+      );
+      report = await request("/admin/matching/preview", { options: {} });
+      for (const employeeIds of [[], [4, 4], [1]])
+        await request(
+          "/admin/matching/draft",
+          {
+            options: {},
+            fingerprint: report.fingerprint,
+            confirmed: true,
+            employeeIds,
+          },
+          1,
+          400,
+        );
+      const saved = await snapshot("employees");
+      d = await request(
+        "/admin/matching/draft",
+        {
+          options: {},
+          fingerprint: report.fingerprint,
+          confirmed: true,
+          employeeIds: [4],
+        },
+        1,
+        201,
+      );
+      check(
+        (await request()).positions.find((n) => n.id === p.id).vacant,
+        "confirmed draft is still not a live assignment until HR approval",
+      );
+      await request(`/admin/changes/${d.id}/approve`, {});
+      check(
+        (await request()).positions.find((n) => n.id === p.id).occupants[0]
+          .id === 4,
+        "HR-approved automatic batch displays the real Directory record",
+      );
+      assert.equal(await snapshot("employees"), saved);
+      await apply([{ type: "unassign", employeeId: 4 }]);
+    },
+  );
+  await group(
+    "Directory subdepartment/code changes synchronize and invalid team placements require approval",
+    async () => {
+      const idsBefore = (
+        await pool.query("SELECT id FROM employees ORDER BY id")
+      ).rows;
+      const team = {
+        ...pos("Technical team position", manager.id, 1),
+        subDepartmentId: 1,
+      };
+      await apply([{ type: "position", position: team }]);
+      await draft(
+        [assignment(6, team.id, 2)],
+        "Reject missing Directory team",
+        400,
+      );
+      await request(
+        "/api/hrms/employees/6",
+        {
+          subDepartmentId: 1,
+          empCode: "QA-6-UPDATED",
+          effectiveDate: "2026-11-01",
+        },
+        2,
+        200,
+        "PATCH",
+      );
+      await apply([assignment(6, team.id, 2)]);
+      let occupant = (await request()).positions.find((p) => p.id === team.id)
+        .occupants[0];
+      check(
+        occupant.id === 6 &&
+          occupant.empCode === "QA-6-UPDATED" &&
+          occupant.subDepartmentName === "Technical",
+        "code and saved subdepartment read through to the existing stable employee",
+      );
+      await request(
+        "/api/hrms/employees/6",
+        { subDepartmentId: null, effectiveDate: "2026-11-02" },
+        2,
+        200,
+        "PATCH",
+      );
+      check(
+        (await request()).positions.find((p) => p.id === team.id).vacant,
+        "team transfer suppresses incompatible occupancy without deleting the assignment history",
+      );
+      check(
+        (await request("/admin")).issues.some(
+          (i) => i.employeeId === 6 && i.kind === "ineligible",
+        ),
+        "team mismatch explicitly requires HR review",
+      );
+      await request(
+        "/api/hrms/employees/6",
+        { subDepartmentId: 1, effectiveDate: "2026-11-03" },
+        2,
+        200,
+        "PATCH",
+      );
+      await apply([assignment(6, engineers.id, 2)]);
+      assert.deepEqual(
+        (await pool.query("SELECT id FROM employees ORDER BY id")).rows,
+        idsBefore,
+      );
+      check(
+        (
+          await pool.query(
+            "SELECT count(*)::int n FROM (SELECT employee_id FROM hrms_org_assignments WHERE ended_at IS NULL GROUP BY employee_id HAVING count(*) > 1) t",
+          )
+        ).rows[0].n === 0,
+        "no duplicate employee identity or conflicting current assignment created",
       );
     },
   );
@@ -632,6 +885,15 @@ try {
         2,
         201,
       );
+      check(
+        (await request("/admin")).unassignedEmployees.some(
+          (e) => e.id === registered.id,
+        ),
+        "new Directory registration is immediately available without assigning a PDF name",
+      );
+      const registeredIds = (
+        await pool.query("SELECT id FROM employees ORDER BY id")
+      ).rows;
       await apply([assignment(registered.id, engineers.id, 2)]);
       check(
         (await request()).positions.find((p) => p.id === engineers.id)
@@ -649,6 +911,19 @@ try {
         (await request()).positions.find((p) => p.id === engineers.id)
           .parentId === alternate.id,
         "reporting change read",
+      );
+      await apply([
+        assignment(2, alternate.id, 1),
+        assignment(registered.id, engineers.id, 2),
+      ]);
+      check(
+        (await request()).positions.find((p) => p.id === engineers.id)
+          .occupants[0].managerEmployeeId === 2,
+        "approved specific reporting-manager change is reflected from stable Directory identities",
+      );
+      assert.deepEqual(
+        (await pool.query("SELECT id FROM employees ORDER BY id")).rows,
+        registeredIds,
       );
       await request(
         `/api/hrms/employees/${registered.id}`,
@@ -672,7 +947,7 @@ try {
             "SELECT count(*)::int n FROM hrms_org_assignments WHERE employee_id=$1",
             [registered.id],
           )
-        ).rows[0].n === 2,
+        ).rows[0].n === 3,
         "old assignment periods retained",
       );
       for (const table of [
@@ -689,6 +964,101 @@ try {
           )
         ).rows[0].position === "Historical title",
         "pre-existing history untouched",
+      );
+    },
+  );
+  await group(
+    "Returning employees cannot silently overfill a position that was filled during their absence",
+    async () => {
+      const returning = await request(
+        "/api/hrms/employees",
+        {
+          empCode: "QA-RETURN",
+          fullName: "QA Returning Employee",
+          employmentType: "FTE",
+          departmentId: 1,
+          joinDate: "2026-01-01",
+        },
+        2,
+        201,
+      );
+      const cover = await request(
+        "/api/hrms/employees",
+        {
+          empCode: "QA-COVER",
+          fullName: "QA Cover Employee",
+          employmentType: "FTE",
+          departmentId: 1,
+          joinDate: "2026-01-01",
+        },
+        2,
+        201,
+      );
+      const role = pos("Capacity review role", ceo.id, 1);
+      await apply([
+        { type: "position", position: role },
+        assignment(returning.id, role.id, 1),
+      ]);
+      await request(
+        `/api/hrms/employees/${returning.id}`,
+        { exitDate: "2026-11-04", exitType: "resignation" },
+        2,
+        200,
+        "DELETE",
+      );
+      await apply([assignment(cover.id, role.id, 1)]);
+      await request(
+        `/api/hrms/employees/${returning.id}/reinstate`,
+        {},
+        2,
+        200,
+      );
+      const conflict = (await request()).positions.find(
+        (p) => p.id === role.id,
+      );
+      check(
+        conflict.requiresReview &&
+          !conflict.vacant &&
+          conflict.occupants.length === 0,
+        "ambiguous occupancy is flagged for review, not fabricated as a vacancy or silently overfilled",
+      );
+      check(
+        m.layout
+          .chartSvg(m.layout.layoutChart([conflict]))
+          .includes("Placement review required"),
+        "conflicting placement is labelled honestly in cards and exports",
+      );
+      const review = await request("/admin");
+      check(
+        review.issues.filter((i) =>
+          [returning.id, cover.id].includes(i.employeeId),
+        ).length === 2 &&
+          review.issues
+            .filter((i) => [returning.id, cover.id].includes(i.employeeId))
+            .every((i) => i.kind === "ineligible" && /capacity/.test(i.reason)),
+        "both retained identities are available to HR for capacity review",
+      );
+      check(
+        review.unassignedEmployees.some((e) => e.id === returning.id) &&
+          review.unassignedEmployees.some((e) => e.id === cover.id),
+        "both employees remain available for explicit reviewed placement",
+      );
+      await apply([{ type: "unassign", employeeId: returning.id }]);
+      const resolved = (await request()).positions.find(
+        (p) => p.id === role.id,
+      );
+      check(
+        !resolved.requiresReview && resolved.occupants[0].id === cover.id,
+        "explicit reviewed removal resolves ambiguity without changing employee data",
+      );
+      check(
+        (
+          await pool.query(
+            "SELECT count(*)::int n FROM employees WHERE id=ANY($1)",
+            [[returning.id, cover.id]],
+          )
+        ).rows[0].n === 2,
+        "returning and cover employee records retained",
       );
     },
   );
@@ -768,6 +1138,52 @@ try {
         layout.nodes.length === 78 && layout.edges.length === 77,
         "every reference position connected",
       );
+      const compact = m.layout.layoutChart(nodes, new Set(), "compact");
+      check(
+        compact.width < layout.width * 0.6,
+        "Adaptive Compact rows substantially reduce full-company width",
+      );
+      check(
+        compact.width < 2920 && compact.height < 3125,
+        "Adaptive reference layout reduces both dimensions versus the previous 2920x3125 Compact view",
+      );
+      check(
+        compact.nodes.length === 78 && compact.edges.length === 77,
+        "Compact preserves every position and reporting edge",
+      );
+      assert.deepEqual(
+        compact.edges
+          .map((e) => [e.parent.node.id, e.child.node.id].join(":"))
+          .sort(),
+        layout.edges
+          .map((e) => [e.parent.node.id, e.child.node.id].join(":"))
+          .sort(),
+      );
+      for (const a of compact.nodes)
+        for (const b of compact.nodes)
+          if (a !== b)
+            check(
+              a.x + compact.cardWidth <= b.x ||
+                b.x + compact.cardWidth <= a.x ||
+                a.y + a.height <= b.y ||
+                b.y + b.height <= a.y,
+              "Compact cards never overlap",
+            );
+      const compactTiles = m.pdfTiles(compact);
+      check(
+        new Set(compactTiles.flatMap((t) => t.nodes.map((n) => n.node.id)))
+          .size === 78,
+        "All adaptive Compact cards appear whole on PDF pages",
+      );
+      for (const tile of compactTiles)
+        for (const n of tile.nodes)
+          check(
+            n.x >= tile.left &&
+              n.x + compact.cardWidth <= tile.left + tile.width &&
+              n.y >= tile.top &&
+              n.y + n.height <= tile.top + tile.height,
+            "Compact PDF cards are not clipped",
+          );
       const tiles = m.pdfTiles(layout),
         covered = new Set(tiles.flatMap((t) => t.nodes.map((n) => n.node.id)));
       check(
@@ -1053,6 +1469,78 @@ try {
       } finally {
         await recovery.end();
       }
+    },
+  );
+  await group(
+    "Initial reference matching bulk requires reviewed department mappings and preserves Directory data",
+    async () => {
+      const before = Object.fromEntries(
+        await Promise.all(
+          protectedTables.map(async (t) => [t, await snapshot(t)]),
+        ),
+      );
+      await pool.query(
+        "TRUNCATE hrms_org_audit_events,hrms_org_change_sets,hrms_org_assignments,hrms_org_positions",
+      );
+      const first = await request("/admin/matching/preview", { options: {} });
+      check(
+        first.initialStructure &&
+          first.chart.positions.length === 78 &&
+          first.blockers.length > 0,
+        "empty configured structure offers a labelled preview, not seeded assignments",
+      );
+      const departmentMapping = Object.fromEntries(
+        [...m.reference.orgReference.departments, "$leadership"].map((name) => [
+          name,
+          name === "Finance" ? 2 : 1,
+        ]),
+      );
+      let options = { departmentMapping };
+      const mapped = await request("/admin/matching/preview", { options });
+      const target = mapped.positions.find(
+        (p) => p.title === "Finance Head of Department",
+      );
+      options = {
+        ...options,
+        titleMappings: [
+          {
+            positionId: target.positionId,
+            targetTitle: target.title,
+            sourceTitle: "Original title",
+            departmentId: 2,
+            subDepartmentId: null,
+          },
+        ],
+      };
+      const reviewed = await request("/admin/matching/preview", { options });
+      check(
+        !reviewed.blockers.length &&
+          reviewed.matches.some((m) => m.employee.id === 4),
+        "explicit scope/title mapping produces a reviewable candidate, without name matching",
+      );
+      const d = await request(
+        "/admin/matching/draft",
+        { options, fingerprint: reviewed.fingerprint, confirmed: true },
+        1,
+        201,
+      );
+      check(
+        (await request()).positions.length === 0,
+        "initial bulk remains a draft pending HR approval",
+      );
+      await request(`/admin/changes/${d.id}/approve`, {});
+      const current = await request();
+      check(
+        current.positions.length === 78 &&
+          current.positions.some((p) => p.occupants.some((e) => e.id === 4)),
+        "confirmed bulk installs positions and unique employee links together using existing additive storage",
+      );
+      for (const t of protectedTables)
+        assert.equal(
+          await snapshot(t),
+          before[t],
+          t + " preserved by initial bulk",
+        );
     },
   );
   await group(

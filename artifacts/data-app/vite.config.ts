@@ -51,7 +51,11 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      "/api": "http://127.0.0.1:8080",
+      "/api": {
+        target: "http://127.0.0.1:8080",
+        // Keep the browser's host so the organisation API can validate Origin.
+        changeOrigin: false,
+      },
     },
     port,
     strictPort: true,

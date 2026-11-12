@@ -391,6 +391,16 @@ export function OrgChartAdmin({ chart }: { chart: OrgChart }) {
                         </strong>{" "}
                         to {positionName(op.assignment.positionId)}; reports to{" "}
                         {employeeName(op.assignment.managerEmployeeId)}
+                        {op.matchingRule && (
+                          <p className="mt-1 text-xs">
+                            Reviewed matching evidence:{" "}
+                            {op.matchingRule.sourceTitle} →{" "}
+                            {op.matchingRule.targetTitle}; department #
+                            {op.matchingRule.departmentId ?? "none"}, team #
+                            {op.matchingRule.subDepartmentId ?? "none"}.
+                            Employee source fields are revalidated at approval.
+                          </p>
+                        )}
                       </>
                     ) : op.type === "unassign" ? (
                       <>Unassign {employeeName(op.employeeId)}</>

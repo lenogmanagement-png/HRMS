@@ -9,7 +9,11 @@ import {
   Minimize2,
 } from "lucide-react";
 import type { OrgNode, OrgEmployee } from "@workspace/db/org-chart";
-import { CARD_WIDTH, chartSvg, layoutChart } from "@/lib/org-chart-layout";
+import {
+  chartSvg,
+  layoutChart,
+  type ChartDensity,
+} from "@/lib/org-chart-layout";
 
 export function OrgChartCanvas({
   nodes,
@@ -18,6 +22,8 @@ export function OrgChartCanvas({
   focusId,
   anchorId,
   label,
+  density = "detailed",
+  onResetLayout,
 }: {
   nodes: OrgNode[];
   onEmployee: (e: OrgEmployee) => void;
@@ -25,35 +31,26 @@ export function OrgChartCanvas({
   focusId?: string;
   anchorId?: string;
   label?: string;
+  density?: ChartDensity;
+  onResetLayout?: () => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [scale, setScale] = useState(1);
   const [size, setSize] = useState({ width: 800, height: 600 });
   const layout = useMemo(
-    () => layoutChart(nodes, collapsed),
-    [nodes, collapsed],
+    () => layoutChart(nodes, collapsed, density),
+    [nodes, collapsed, density],
   );
   const svg = useMemo(
     () => chartSvg(layout, collapsed, true, { highlightId: focusId }),
     [layout, collapsed, focusId],
   );
-  const targetId = focusId ?? anchorId;
-  const stageWidth = Math.max(
-      size.width,
-      layout.width * scale +
-        (focusId || (anchorId && layout.width * scale > size.width)
-          ? size.width
-          : 32),
-    ),
-    stageHeight = Math.max(
-      size.height,
-      layout.height * scale +
-        (focusId || (anchorId && layout.height * scale > size.height)
-          ? size.height / 2
-          : 32),
-    );
+  const autoFit = useRef(true);
+  const stageWidth = Math.max(size.width, layout.width * scale + 32);
+  const stageHeight = Math.max(size.height, layout.height * scale + 32);
   const offsetX = (stageWidth - layout.width * scale) / 2;
+  const offsetY = (stageHeight - layout.height * scale) / 2;
   const drag = useRef<{
     x: number;
     y: number;
@@ -62,65 +59,79 @@ export function OrgChartCanvas({
     moved: boolean;
   } | null>(null);
   const suppressClick = useRef(false);
-  const center = (id: string | undefined, nextScale: number) => {
+  function geometry(next: number) {
+    const el = viewport.current!;
+    return {
+      x:
+        (Math.max(el.clientWidth, layout.width * next + 32) -
+          layout.width * next) /
+        2,
+      y:
+        (Math.max(el.clientHeight, layout.height * next + 32) -
+          layout.height * next) /
+        2,
+    };
+  }
+  function center(id: string | undefined, next: number) {
     const el = viewport.current;
     if (!el) return;
-    const p = layout.nodes.find((n) => n.node.id === id) ?? layout.nodes[0];
-    if (!p) return;
-    const width = Math.max(
-      el.clientWidth,
-      layout.width * nextScale +
-        (focusId || (anchorId && layout.width * nextScale > el.clientWidth)
-          ? el.clientWidth
-          : 32),
-    );
-    const x =
-      (width - layout.width * nextScale) / 2 +
-      (p.x + CARD_WIDTH / 2) * nextScale;
+    const p = layout.nodes.find((n) => n.node.id === id);
+    const offset = geometry(next);
     el.scrollTo({
-      left: Math.max(0, x - el.clientWidth / 2),
-      top: id
-        ? Math.max(0, (p.y + p.height / 2) * nextScale - el.clientHeight / 2)
-        : 0,
+      left: Math.max(
+        0,
+        offset.x +
+          (p ? p.x + (layout.cardWidth ?? 320) / 2 : layout.width / 2) * next -
+          el.clientWidth / 2,
+      ),
+      top: p
+        ? Math.max(
+            0,
+            offset.y + (p.y + p.height / 2) * next - el.clientHeight / 2,
+          )
+        : Math.max(0, offset.y - 16),
     });
-  };
+  }
   function fit() {
     const el = viewport.current;
     if (!el) return;
-    // Preserve legible text; larger trees use the scrollable canvas rather than tiny cards.
-    const next = Math.max(
-      el.clientWidth < 640 ? 1 : 0.85,
-      Math.min(
-        1,
-        (el.clientWidth - 32) / layout.width,
-        (el.clientHeight - 32) / layout.height,
+    autoFit.current = true;
+    // Derive the floor from a 12px primary-text reading target, not a fixed zoom percentage.
+    const primaryFont = density === "compact" ? 14 : 16;
+    const next = Math.min(
+      1,
+      Math.max(
+        12 / primaryFont,
+        Math.min(
+          (el.clientWidth - 32) / layout.width,
+          (el.clientHeight - 32) / layout.height,
+        ),
       ),
     );
     setScale(next);
-    requestAnimationFrame(() =>
-      center(
-        focusId ||
-          (layout.height * next > el.clientHeight ? anchorId : undefined),
-        next,
-      ),
-    );
+    requestAnimationFrame(() => center(focusId ?? anchorId, next));
   }
   useEffect(() => {
     const el = viewport.current;
     if (!el) return;
-    const observer = new ResizeObserver(() => {
-      setSize({ width: el.clientWidth, height: el.clientHeight });
-    });
+    const observer = new ResizeObserver(() =>
+      setSize({ width: el.clientWidth, height: el.clientHeight }),
+    );
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    fit();
+    autoFit.current = true;
+  }, [density]);
+  useEffect(() => {
+    if (autoFit.current) fit();
   }, [layout, size.width, size.height]);
   useEffect(() => {
-    if (!focusId) return;
-    setCollapsed(new Set());
-    setScale(1);
+    if (focusId) {
+      setCollapsed(new Set());
+      setScale(1);
+      autoFit.current = false;
+    }
   }, [focusId]);
   useEffect(() => {
     if (focusId) {
@@ -128,30 +139,43 @@ export function OrgChartCanvas({
       requestAnimationFrame(() => center(focusId, 1));
     }
   }, [focusId, layout]);
-  function zoom(factor: number) {
+  function zoom(factor: number, point?: { x: number; y: number }) {
     const el = viewport.current;
     if (!el) return;
-    const next = Math.max(0.5, Math.min(2.5, scale * factor));
-    const cx = (el.scrollLeft + el.clientWidth / 2 - offsetX) / scale;
-    const cy = (el.scrollTop + el.clientHeight / 2) / scale;
+    autoFit.current = false;
+    const next = Math.max(0.35, Math.min(2.5, scale * factor));
+    const px = point?.x ?? el.clientWidth / 2,
+      py = point?.y ?? el.clientHeight / 2;
+    const cx = (el.scrollLeft + px - offsetX) / scale;
+    const cy = (el.scrollTop + py - offsetY) / scale;
+    const offset = geometry(next);
     setScale(next);
-    requestAnimationFrame(() => {
-      const width = Math.max(
-        el.clientWidth,
-        layout.width * next +
-          (focusId || (anchorId && layout.width * next > el.clientWidth)
-            ? el.clientWidth
-            : 32),
-      );
+    requestAnimationFrame(() =>
       el.scrollTo({
-        left: Math.max(
-          0,
-          (width - layout.width * next) / 2 + cx * next - el.clientWidth / 2,
-        ),
-        top: Math.max(0, cy * next - el.clientHeight / 2),
-      });
-    });
+        left: offset.x + cx * next - px,
+        top: offset.y + cy * next - py,
+      }),
+    );
   }
+  useEffect(() => {
+    const el = viewport.current;
+    if (!el) return;
+    const wheel = (e: WheelEvent) => {
+      // Native trackpad scrolling remains available; Ctrl/pinch or Alt+wheel zooms at the pointer.
+      if (!e.ctrlKey && !e.altKey) return;
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      const delta =
+        e.deltaY *
+        (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1);
+      zoom(Math.exp(-Math.max(-150, Math.min(150, delta)) * 0.004), {
+        x: e.clientX - r.left,
+        y: e.clientY - r.top,
+      });
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => el.removeEventListener("wheel", wheel);
+  }, [scale, layout, size]);
   function activate(target: Element) {
     if (suppressClick.current) {
       suppressClick.current = false;
@@ -186,6 +210,7 @@ export function OrgChartCanvas({
     <div
       className="overflow-hidden rounded-2xl border bg-card shadow-sm"
       data-org-chart
+      data-chart-density={density}
     >
       <div className="flex flex-wrap items-center gap-2 border-b p-3">
         <Button
@@ -208,8 +233,10 @@ export function OrgChartCanvas({
           size="sm"
           variant="outline"
           onClick={() => {
-            setScale(1);
-            requestAnimationFrame(() => center(targetId, 1));
+            setCollapsed(new Set());
+            autoFit.current = true;
+            onResetLayout?.();
+            fit();
           }}
         >
           <RotateCcw className="mr-1 h-4 w-4" />
@@ -240,13 +267,13 @@ export function OrgChartCanvas({
         </span>
       </div>
       <p className="border-b bg-muted/30 px-4 py-2 text-xs text-muted-foreground">
-        Scroll or drag to explore. Fit preserves readable cards; use a
-        department view for a smaller hierarchy. Select View details on any
-        position.
+        Scroll or drag to pan. Ctrl/Alt + mouse wheel or trackpad pinch zooms at
+        the pointer. Fit keeps primary text readable; use Department Focus for a
+        closer view. Select View details for complete information.
       </p>
       <div
         ref={viewport}
-        className="relative h-[72vh] min-h-[440px] overflow-auto overscroll-contain bg-[#f4f8f6] cursor-grab active:cursor-grabbing"
+        className="relative h-[min(72vh,800px)] min-h-[340px] overflow-auto overscroll-contain bg-[#f4f8f6] cursor-grab active:cursor-grabbing"
         aria-label="Organisation chart viewport"
         tabIndex={0}
         onPointerDown={(e) => {
@@ -304,7 +331,7 @@ export function OrgChartCanvas({
             style={{
               position: "absolute",
               left: offsetX,
-              top: 0,
+              top: offsetY,
               width: layout.width,
               height: layout.height,
               transformOrigin: "0 0",

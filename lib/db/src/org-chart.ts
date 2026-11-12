@@ -29,6 +29,8 @@ export type OrgEmployee = {
   photo: string | null;
 };
 export type OrgNode = OrgPosition & {
+  matchingPreview?: boolean;
+  matchingStatus?: string;
   departmentName: string | null;
   subDepartmentName: string | null;
   occupants: (OrgEmployee & {
@@ -36,9 +38,12 @@ export type OrgNode = OrgPosition & {
     managerEmployeeId: number | null;
   })[];
   vacant: boolean;
+  /** Conflicting eligible assignments are withheld until HR resolves capacity. */
+  requiresReview?: boolean;
   openPlaces: number;
 };
 export type OrgChart = {
+  matchingPreview?: boolean;
   ready: boolean;
   version: number;
   canAdmin: boolean;
@@ -48,7 +53,11 @@ export type OrgChart = {
 };
 export type OrgOperation =
   | { type: "position"; position: OrgPosition }
-  | { type: "assign"; assignment: OrgAssignment }
+  | {
+      type: "assign";
+      assignment: OrgAssignment;
+      matchingRule?: OrgTitleMapping;
+    }
   | { type: "unassign"; employeeId: number }
   | { type: "vacate"; positionId: string };
 export type OrgChangeSet = {
@@ -61,6 +70,61 @@ export type OrgChangeSet = {
   reviewedBy: number | null;
   createdAt: string;
   reviewedAt: string | null;
+};
+
+export type OrgTitleMapping = {
+  positionId: string;
+  targetTitle: string;
+  sourceTitle: string;
+  departmentId: number | null;
+  subDepartmentId: number | null;
+};
+export type OrgMatchOptions = {
+  departmentMapping?: Record<string, number | null>;
+  subDepartmentMapping?: Record<string, number | null>;
+  titleMappings?: OrgTitleMapping[];
+};
+export type OrgMatchReport = {
+  chart: OrgChart;
+  fingerprint: string;
+  initialStructure: boolean;
+  departmentMapping: Record<string, number | null>;
+  summary: {
+    employeesEvaluated: number;
+    activeEmployees: number;
+    existingApprovedEmployees: number;
+    proposedEmployees: number;
+    unmatchedActiveEmployees: number;
+    unmatchedPositions: number;
+    ambiguousEmployees: number;
+  };
+  matches: {
+    employee: OrgEmployee;
+    positionId: string;
+    positionTitle: string;
+    method: string;
+    matchingRule?: OrgTitleMapping;
+  }[];
+  employees: {
+    employee: OrgEmployee;
+    status: string;
+    reason: string;
+    positionIds: string[];
+  }[];
+  positions: {
+    positionId: string;
+    title: string;
+    departmentId: number | null;
+    subDepartmentId: number | null;
+    capacityLeft: number;
+    candidateEmployeeIds: number[];
+    reason: string;
+    status: string;
+  }[];
+  departments: { id: number; name: string }[];
+  subDepartments: { id: number; departmentId: number; name: string }[];
+  blockers: string[];
+  titleMappings: OrgTitleMapping[];
 };
 export type OrgAdminData = {
   version: number;

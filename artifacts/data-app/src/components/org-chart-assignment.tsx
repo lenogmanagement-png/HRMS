@@ -62,6 +62,23 @@ export function OrgAssignmentManager({
   const [confirmed, setConfirmed] = useState<Set<string>>(new Set());
   const data = query.data,
     official = chart.data;
+  const summary =
+    data?.summary ??
+    (data && official && Array.isArray(data.unassignedEmployees)
+      ? {
+          totalPositions: official.positions.length,
+          assignedPositions: official.positions.filter(
+            (position) => position.occupants.length > 0,
+          ).length,
+          vacantPositions: official.positions.filter(
+            (position) => position.vacant,
+          ).length,
+          unassignedEligibleEmployees: data.unassignedEmployees.length,
+          assignmentsRequiringReview: data.issues.filter(
+            (issue) => issue.kind !== "unassigned",
+          ).length,
+        }
+      : undefined);
   const current = data?.assignments.find(
     (a) => a.employeeId === Number(employeeId),
   );
@@ -85,7 +102,14 @@ export function OrgAssignmentManager({
         </p>
       </section>
     );
-  if (query.error || chart.error || !data || !official?.ready)
+  if (
+    query.error ||
+    chart.error ||
+    !data ||
+    !official?.ready ||
+    !summary ||
+    typeof data.version !== "number"
+  )
     return (
       <section className="rounded-xl border p-4">
         {section}
@@ -183,7 +207,7 @@ export function OrgAssignmentManager({
       {!fixedEmployeeId && (
         <>
           <p className="text-xs text-muted-foreground">
-            Approved structure and current Employee Directory records.
+            Approved active positions and current Employee Directory records.
             Reference-preview positions are excluded.
           </p>
           <dl
@@ -191,16 +215,16 @@ export function OrgAssignmentManager({
             data-org-assignment-summary
           >
             {[
-              ["Total organisational positions", data.summary.totalPositions],
-              ["Assigned positions", data.summary.assignedPositions],
-              ["Vacant positions", data.summary.vacantPositions],
+              ["Total organisational positions", summary.totalPositions],
+              ["Assigned positions", summary.assignedPositions],
+              ["Vacant positions", summary.vacantPositions],
               [
                 "Unassigned eligible employees",
-                data.summary.unassignedEligibleEmployees,
+                summary.unassignedEligibleEmployees,
               ],
               [
                 "Assignments requiring review",
-                data.summary.assignmentsRequiringReview,
+                summary.assignmentsRequiringReview,
               ],
             ].map(([label, value]) => (
               <div key={label} className="rounded-lg border bg-muted/20 p-2">
@@ -444,7 +468,7 @@ export function OrgAssignmentManager({
                 void run(
                   () =>
                     proposeOrgChange(
-                      `Assign ${employee!.empCode}: ${employee!.fullName}`,
+                      `Assign employee #${employee!.id}`,
                       data.version,
                       [
                         {
@@ -483,7 +507,11 @@ export function OrgAssignmentManager({
               Prepare removal
             </Button>
             <Link
-              href="/hrms/organisation-chart"
+              href={
+                employeeId
+                  ? `/hrms/organisation-chart?employeeId=${encodeURIComponent(employeeId)}`
+                  : "/hrms/organisation-chart"
+              }
               className="self-center text-sm text-primary underline"
             >
               Open Company Organisation Chart

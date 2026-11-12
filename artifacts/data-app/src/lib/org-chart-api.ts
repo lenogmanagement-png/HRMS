@@ -4,6 +4,8 @@ import type {
   OrgAdminData,
   OrgChangeSet,
   OrgOperation,
+  OrgMatchOptions,
+  OrgMatchReport,
 } from "@workspace/db/org-chart";
 export type {
   OrgChart,
@@ -12,9 +14,16 @@ export type {
   OrgEmployee,
   OrgOperation,
   OrgAdminData,
+  OrgMatchOptions,
+  OrgMatchReport,
+  OrgTitleMapping,
 } from "@workspace/db/org-chart";
 const base = "/api/hrms/organisation-chart";
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  invalidate = true,
+): Promise<T> {
   const res = await fetch(base + path, {
     credentials: "include",
     cache: "no-store",
@@ -23,7 +32,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const body = await res.json();
   if (!res.ok) throw new Error(body.error || "Organisation request failed");
-  if (init?.method && init.method !== "GET")
+  if (invalidate && init?.method && init.method !== "GET")
     await queryClient.invalidateQueries({
       queryKey: ["hrms-organisation-chart"],
     });
@@ -33,6 +42,26 @@ export const fetchOrgChart = () => request<OrgChart>("");
 export const fetchOrgReferencePreview = () =>
   request<OrgChart>("/reference-preview");
 export const fetchOrgAdmin = () => request<OrgAdminData>("/admin");
+export const fetchOrgMatchingPreview = (options: OrgMatchOptions = {}) =>
+  request<OrgMatchReport>(
+    "/admin/matching/preview",
+    { method: "POST", body: JSON.stringify({ options }) },
+    false,
+  );
+export const createOrgMatchingDraft = (
+  options: OrgMatchOptions,
+  fingerprint: string,
+  employeeIds?: number[],
+) =>
+  request<OrgChangeSet>("/admin/matching/draft", {
+    method: "POST",
+    body: JSON.stringify({
+      options,
+      fingerprint,
+      confirmed: true,
+      employeeIds,
+    }),
+  });
 export type OrgReference = {
   source: string;
   warning: string;

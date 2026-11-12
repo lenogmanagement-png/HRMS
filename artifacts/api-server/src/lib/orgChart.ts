@@ -5,8 +5,18 @@ import type {
   OrgPosition,
 } from "@workspace/db/org-chart";
 import { matchesOrgPosition } from "@workspace/db/org-chart";
+import { normalizedOrgTitle } from "./orgChartMatching";
 
 const positiveId = z.number().int().positive();
+export const matchingRuleSchema = z
+  .object({
+    positionId: z.uuid(),
+    targetTitle: z.string().min(1).max(160),
+    sourceTitle: z.string().min(1).max(400),
+    departmentId: positiveId.nullable(),
+    subDepartmentId: positiveId.nullable(),
+  })
+  .strict();
 const positionSchema = z
   .object({
     id: z.uuid(),
@@ -28,6 +38,7 @@ export const operationsSchema = z
       z
         .object({
           type: z.literal("assign"),
+          matchingRule: matchingRuleSchema.optional(),
           assignment: z
             .object({
               id: z.uuid(),
@@ -70,6 +81,7 @@ export type ValidationEmployee = {
   departmentId: number | null;
   subDepartmentId?: number | null;
   exitDate: string | null;
+  position?: string | null;
 };
 export function eligible(
   employee: ValidationEmployee | undefined,
@@ -192,6 +204,22 @@ export function validateStructure(
         eligible(employee, position),
         "Assign an active employee whose current department and subdepartment match this position. Reconcile the employee in Staff Directory first.",
       );
+    const operation = operations.find(
+      (op) => op.type === "assign" && op.assignment.id === assignment.id,
+    );
+    if (operation?.type === "assign" && operation.matchingRule) {
+      const rule = operation.matchingRule;
+      ensure(
+        rule.positionId === position.id &&
+          normalizedOrgTitle(rule.targetTitle) ===
+            normalizedOrgTitle(position.title) &&
+          normalizedOrgTitle(rule.sourceTitle) ===
+            normalizedOrgTitle(employee.position ?? "") &&
+          rule.departmentId === employee.departmentId &&
+          rule.subDepartmentId === (employee.subDepartmentId ?? null),
+        "Matching evidence changed. Refresh the preview and confirm the current employee title and context.",
+      );
+    }
     ensure(
       assignment.managerEmployeeId !== assignment.employeeId,
       "An employee cannot report to themselves",

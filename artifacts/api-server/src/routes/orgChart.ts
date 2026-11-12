@@ -28,6 +28,13 @@ import {
 } from "../lib/orgChart";
 import { orgReference, referencePreview } from "../lib/orgChartReference";
 import { z } from "zod/v4";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  matchDirectoryPositions,
+  normalizedOrgTitle,
+} from "../lib/orgChartMatching";
+import { matchingRuleSchema } from "../lib/orgChart";
+import type { OrgMatchOptions, OrgMatchReport } from "@workspace/db/org-chart";
 
 const router = Router(),
   base = "/hrms/organisation-chart";
@@ -181,39 +188,46 @@ function employeeView(s: State, e: State["employees"][number]) {
     photo: safePhoto(e.photo),
   };
 }
+function placementCandidates(s: State, p: OrgPosition) {
+  return s.assignments.filter(
+    (a) =>
+      a.positionId === p.id &&
+      eligible(
+        s.employees.find((e) => e.id === a.employeeId),
+        p,
+      ),
+  );
+}
 function chart(s: State) {
   return s.positions
     .filter((p) => p.status === "active")
     .map((p) => {
-      const occupants = s.assignments
-        .filter(
-          (a) =>
-            a.positionId === p.id &&
+      const candidates = placementCandidates(s, p);
+      const requiresReview = candidates.length > p.capacity;
+      const occupants = (requiresReview ? [] : candidates).map((a) => {
+        // Suppress stale manager identity after exit/transfer/reassignment.
+        const manager = s.assignments.find((m) => {
+          const parent = s.positions.find((p) => p.id === m.positionId);
+          return (
+            m.employeeId === a.managerEmployeeId &&
+            m.positionId === p.parentId &&
+            !!parent &&
+            placementCandidates(s, parent).length <= parent.capacity &&
             eligible(
-              s.employees.find((e) => e.id === a.employeeId),
-              p,
-            ),
-        )
-        .map((a) => {
-          // Suppress stale manager identity after exit/transfer/reassignment.
-          const manager = s.assignments.find(
-            (m) =>
-              m.employeeId === a.managerEmployeeId &&
-              m.positionId === p.parentId &&
-              eligible(
-                s.employees.find((e) => e.id === m.employeeId),
-                s.positions.find((p) => p.id === m.positionId),
-              ),
+              s.employees.find((e) => e.id === m.employeeId),
+              parent,
+            )
           );
-          return {
-            ...employeeView(
-              s,
-              s.employees.find((e) => e.id === a.employeeId)!,
-            ),
-            assignmentId: a.id,
-            managerEmployeeId: manager?.employeeId ?? null,
-          };
         });
+        return {
+          ...employeeView(
+            s,
+            s.employees.find((e) => e.id === a.employeeId)!,
+          ),
+          assignmentId: a.id,
+          managerEmployeeId: manager?.employeeId ?? null,
+        };
+      });
       return {
         ...p,
         departmentName:
@@ -222,8 +236,9 @@ function chart(s: State) {
           s.subDepartments.find((d) => d.id === p.subDepartmentId)?.name ??
           null,
         occupants,
-        vacant: occupants.length === 0,
-        openPlaces: Math.max(0, p.capacity - occupants.length),
+        vacant: candidates.length === 0,
+        requiresReview,
+        openPlaces: Math.max(0, p.capacity - candidates.length),
       };
     });
 }
@@ -280,6 +295,7 @@ router.get(
     const result = await db.transaction(
       async (tx) => {
         const s = await state(tx);
+        const visiblePositions = chart(s);
         const issues: {
           employeeId: number;
           employeeName: string;
@@ -289,6 +305,10 @@ router.get(
         for (const e of s.employees) {
           const a = s.assignments.find((a) => a.employeeId === e.id),
             p = s.positions.find((p) => p.id === a?.positionId);
+          const capacityConflict =
+            !!p &&
+            eligible(e, p) &&
+            placementCandidates(s, p).length > p.capacity;
           let reason =
             !e.exitDate && !a
               ? "No approved position assignment"
@@ -296,7 +316,9 @@ router.get(
                 ? e.exitDate
                   ? "Inactive employee retained in assignment history; position shown vacant"
                   : "Employee department/subdepartment or position status differs from approved placement; reassignment required"
-                : "";
+                : capacityConflict
+                  ? "Position capacity conflict after a Directory update; HR must review retained assignments"
+                  : "";
           if (!reason && a?.managerEmployeeId) {
             const m = s.assignments.find(
               (m) => m.employeeId === a.managerEmployeeId,
@@ -304,6 +326,8 @@ router.get(
             if (
               !m ||
               m.positionId !== p?.parentId ||
+              visiblePositions.find((p) => p.id === m.positionId)
+                ?.requiresReview ||
               !eligible(
                 s.employees.find((e) => e.id === m.employeeId),
                 s.positions.find((p) => p.id === m.positionId),
@@ -318,7 +342,7 @@ router.get(
               reason,
               kind: !a
                 ? "unassigned"
-                : !eligible(e, p)
+                : !eligible(e, p) || capacityConflict
                   ? "ineligible"
                   : "manager",
             });
@@ -332,17 +356,11 @@ router.get(
         const unassignedEmployees = activeEmployees
           .filter(
             (e) =>
-              !s.assignments.some(
-                (a) =>
-                  a.employeeId === e.id &&
-                  eligible(
-                    e,
-                    s.positions.find((p) => p.id === a.positionId),
-                  ),
+              !visiblePositions.some((p) =>
+                p.occupants.some((occupant) => occupant.id === e.id),
               ),
           )
           .map((e) => employeeView(s, e));
-        const visiblePositions = chart(s);
         const assignedPositions = visiblePositions.filter(
           (p) => p.occupants.length > 0,
         ).length;
@@ -351,7 +369,7 @@ router.get(
           summary: {
             totalPositions: visiblePositions.length,
             assignedPositions,
-            vacantPositions: visiblePositions.length - assignedPositions,
+            vacantPositions: visiblePositions.filter((p) => p.vacant).length,
             unassignedEligibleEmployees: unassignedEmployees.length,
             assignmentsRequiringReview: issues.filter(
               (i) => i.kind !== "unassigned",
@@ -369,6 +387,285 @@ router.get(
       { isolationLevel: "repeatable read", accessMode: "read only" },
     );
     res.json(result);
+  }),
+);
+const matchingOptionsSchema = z
+  .object({
+    departmentMapping: z
+      .record(z.string().max(80), z.number().int().positive().nullable())
+      .optional(),
+    subDepartmentMapping: z
+      .record(z.uuid(), z.number().int().positive().nullable())
+      .optional(),
+    titleMappings: z.array(matchingRuleSchema).max(100).optional(),
+  })
+  .strict();
+const previewBodySchema = z
+  .object({ options: matchingOptionsSchema.default({}) })
+  .strict();
+function referenceId(key: string) {
+  const h = createHash("sha256")
+    .update("lenog-org-structure-v1:" + key)
+    .digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+function matchingReport(s: State, options: OrgMatchOptions): OrgMatchReport {
+  const initialStructure = s.positions.length === 0;
+  ensure(
+    initialStructure ||
+      (!Object.keys(options.departmentMapping ?? {}).length &&
+        !Object.keys(options.subDepartmentMapping ?? {}).length),
+    "Approved position context cannot be changed by automatic matching. Use HR position review.",
+  );
+  const mapping: Record<string, number | null> = {},
+    invalid: Record<string, string> = {},
+    labels: Record<string, string | null> = {};
+  if (initialStructure)
+    for (const name of [...orgReference.departments, "$leadership"]) {
+      const title = name === "$leadership" ? "C-Level" : name;
+      const exact = s.departments.filter(
+        (d) => normalizedOrgTitle(d.name) === normalizedOrgTitle(title),
+      );
+      mapping[name] = Object.prototype.hasOwnProperty.call(
+        options.departmentMapping ?? {},
+        name,
+      )
+        ? options.departmentMapping![name]
+        : exact.length === 1
+          ? exact[0].id
+          : null;
+    }
+  const positions: OrgPosition[] = initialStructure
+    ? orgReference.nodes.map((n, displayOrder) => {
+        const id = referenceId(n.key),
+          departmentId = mapping[n.department ?? "$leadership"] ?? null;
+        const team = options.subDepartmentMapping?.[id] ?? null;
+        if (
+          departmentId === null ||
+          !s.departments.some((d) => d.id === departmentId)
+        )
+          invalid[id] =
+            `Department mapping missing: ${n.department ?? "company leadership (C-Level)"}`;
+        if (
+          team !== null &&
+          !s.subDepartments.some(
+            (d) => d.id === team && d.departmentId === departmentId,
+          )
+        )
+          invalid[id] =
+            "Subdepartment must belong to the reviewed position department";
+        labels[id] = n.department;
+        return {
+          id,
+          title: n.title,
+          parentId: n.parentKey ? referenceId(n.parentKey) : null,
+          departmentId,
+          subDepartmentId: team,
+          displayOrder,
+          capacity: 1,
+          status: "active",
+        };
+      })
+    : s.positions;
+  for (const rule of options.titleMappings ?? []) {
+    const p = positions.find((p) => p.id === rule.positionId);
+    ensure(
+      p && normalizedOrgTitle(p.title) === normalizedOrgTitle(rule.targetTitle),
+      "A title mapping refers to a different or outdated position",
+    );
+    ensure(
+      (p.departmentId === null || rule.departmentId === p.departmentId) &&
+        (p.subDepartmentId === null ||
+          rule.subDepartmentId === p.subDepartmentId),
+      "A title mapping cannot bypass approved department/team context",
+    );
+  }
+  const report = matchDirectoryPositions({
+    positions,
+    official: chart(s),
+    employees: s.employees.map((e) => employeeView(s, e)),
+    assignments: s.assignments,
+    departments: s.departments,
+    subDepartments: s.subDepartments,
+    invalidPositions: invalid,
+    options,
+    version: s.version,
+    initialStructure,
+    departmentMapping: mapping,
+    referenceLabels: labels,
+  });
+  // Unmapped reference departments retain a navigable virtual label in a preview only.
+  if (initialStructure)
+    for (const [i, name] of orgReference.departments.entries())
+      if (!mapping[name]) {
+        const virtualId = -(i + 1);
+        report.chart.departments = [
+          ...report.chart.departments,
+          { id: virtualId, name },
+        ];
+        for (const n of report.chart.positions)
+          if (labels[n.id] === name) n.departmentId = virtualId;
+      }
+  const fingerprint = createHash("sha256")
+    .update(
+      JSON.stringify({
+        positions: [...s.positions].sort((a, b) => a.id.localeCompare(b.id)),
+        assignments: [...s.assignments].sort((a, b) =>
+          a.id.localeCompare(b.id),
+        ),
+        employees: [...s.employees].sort((a, b) => a.id - b.id),
+        departments: [...s.departments].sort((a, b) => a.id - b.id),
+        subDepartments: [...s.subDepartments].sort((a, b) => a.id - b.id),
+        options,
+        version: s.version,
+      }),
+    )
+    .digest("hex");
+  return { ...report, fingerprint };
+}
+router.post(
+  base + "/admin/matching/preview",
+  handle(async (req, res) => {
+    if (!(await ready()))
+      throw new OrgError(503, "Organisation storage is not available");
+    const { options } = previewBodySchema.parse(req.body);
+    const report = await db.transaction(
+      async (tx) => matchingReport(await state(tx), options),
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    );
+    res.json(report);
+  }),
+);
+router.post(
+  base + "/admin/matching/draft",
+  handle(async (req, res) => {
+    if (!(await ready()))
+      throw new OrgError(503, "Organisation storage is not available");
+    const body = z
+      .object({
+        options: matchingOptionsSchema.default({}),
+        fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+        confirmed: z.literal(true),
+        employeeIds: z
+          .array(z.number().int().positive())
+          .min(1)
+          .max(100)
+          .optional(),
+      })
+      .strict()
+      .parse(req.body);
+    const result = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(1819240301)`);
+      await tx
+        .select({ id: employeesTable.id })
+        .from(employeesTable)
+        .orderBy(employeesTable.id)
+        .for("share");
+      const s = await state(tx),
+        report = matchingReport(s, body.options);
+      if (report.fingerprint !== body.fingerprint)
+        throw new OrgError(
+          409,
+          "Employee or organisational data changed. Refresh the matching preview before confirming.",
+        );
+      ensure(!report.blockers.length, report.blockers.join("; "));
+      ensure(
+        report.matches.length > 0,
+        "There are no unambiguous new employee matches to apply",
+      );
+      const selectedIds =
+        body.employeeIds ?? report.matches.map((m) => m.employee.id);
+      ensure(
+        new Set(selectedIds).size === selectedIds.length,
+        "Duplicate employee selection",
+      );
+      ensure(
+        selectedIds.every((id) =>
+          report.matches.some((m) => m.employee.id === id),
+        ),
+        "Only current unambiguous proposed matches can be approved. Refresh and review conflicting employees individually.",
+      );
+      const selectedMatches = report.matches.filter((m) =>
+        selectedIds.includes(m.employee.id),
+      );
+      const operations: OrgOperation[] = [];
+      if (report.initialStructure)
+        for (const p of report.chart.positions) {
+          const {
+            id,
+            title,
+            departmentId,
+            subDepartmentId,
+            parentId,
+            displayOrder,
+            capacity,
+            status,
+          } = p;
+          operations.push({
+            type: "position",
+            position: {
+              id,
+              title,
+              departmentId,
+              subDepartmentId,
+              parentId,
+              displayOrder,
+              capacity,
+              status,
+            },
+          });
+        }
+      for (const match of selectedMatches)
+        operations.push({
+          type: "assign",
+          assignment: {
+            id: randomUUID(),
+            employeeId: match.employee.id,
+            positionId: match.positionId,
+            managerEmployeeId: null,
+          },
+          matchingRule: match.matchingRule ?? {
+            positionId: match.positionId,
+            targetTitle: match.positionTitle,
+            sourceTitle: match.employee.position!,
+            departmentId: match.employee.departmentId,
+            subDepartmentId: match.employee.subDepartmentId,
+          },
+        });
+      const checked = operationsSchema.parse(operations) as OrgOperation[];
+      const next = proposedState(s.positions, s.assignments, checked);
+      validateStructure(
+        next.positions,
+        next.assignments,
+        s.employees,
+        s.departments,
+        s.subDepartments,
+        checked,
+      );
+      const [change] = await tx
+        .insert(C)
+        .values({
+          title: "Employee Directory bulk matching — HR confirmation recorded",
+          baseVersion: s.version,
+          operations: checked,
+          createdBy: req.user!.id,
+        })
+        .returning();
+      await tx.insert(H).values({
+        changeSetId: change.id,
+        actorId: req.user!.id,
+        action: "draft",
+        before: {},
+        after: {
+          fingerprint: report.fingerprint,
+          summary: report.summary,
+          options: body.options,
+          employeeIds: selectedIds,
+        },
+      });
+      return change;
+    });
+    res.status(201).json(result);
   }),
 );
 router.get(

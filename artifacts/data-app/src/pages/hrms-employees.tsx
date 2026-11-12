@@ -5,6 +5,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  Network,
   Plus,
   Pencil,
   UserMinus,
@@ -549,7 +550,12 @@ export default function HrmsEmployeesPage() {
             HRMS
           </Badge>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Button asChild size="sm" variant="outline" className="gap-1.5">
+            <Link href="/hrms/organisation-chart">
+              <Network className="w-4 h-4" /> Company Organisation Chart
+            </Link>
+          </Button>
           {mayImport && (
             <Button
               onClick={() => setImportOpen("employees")}

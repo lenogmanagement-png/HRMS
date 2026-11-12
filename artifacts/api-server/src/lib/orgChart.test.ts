@@ -69,6 +69,27 @@ test("employee status and department determine eligibility without deleting hist
     true,
   );
 });
+test("team-specific positions require the saved Directory subdepartment; general positions remain eligible", () => {
+  const team = position({ departmentId: 1, subDepartmentId: 10 });
+  const employee = {
+    id: 1,
+    departmentId: 1,
+    subDepartmentId: 10,
+    exitDate: null,
+  };
+  assert.equal(eligible(employee, team), true);
+  assert.equal(eligible({ ...employee, subDepartmentId: 11 }, team), false);
+  assert.equal(eligible({ ...employee, subDepartmentId: null }, team), false);
+  assert.equal(eligible({ ...employee, departmentId: 2 }, team), false);
+  assert.equal(eligible({ ...employee, exitDate: "2026-11-11" }, team), false);
+  assert.equal(
+    eligible(
+      { ...employee, subDepartmentId: null },
+      { ...team, subDepartmentId: null },
+    ),
+    true,
+  );
+});
 test("reject unknown employee fields and unsafe photographs", () => {
   assert.equal(
     operationsSchema.safeParse([

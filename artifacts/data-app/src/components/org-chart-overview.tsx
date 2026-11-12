@@ -38,14 +38,27 @@ export function OrgChartOverview({
               ) : (
                 <UserRound className="mt-0.5 h-4 w-4 shrink-0 opacity-60" />
               )}
-              <span className="break-words">{e.fullName}</span>
+              <span className="break-words">
+                {e.fullName}
+                {n.matchingPreview && (
+                  <span className="mt-1 block text-[11px] font-normal">
+                    {e.assignmentId.startsWith("proposed:")
+                      ? "Proposed · HR review"
+                      : "Approved assignment"}
+                  </span>
+                )}
+              </span>
             </div>
           ))
         ) : (
           <p className="text-xs font-medium opacity-80">
-            {n.id.startsWith("reference:")
-              ? "Unassigned · reference only"
-              : "Vacant · open position"}
+            {n.requiresReview
+              ? "Placement review required"
+              : n.matchingPreview
+                ? "No unique match · HR review"
+                : n.id.startsWith("reference:")
+                  ? "Unassigned · reference only"
+                  : "Vacant · open position"}
           </p>
         )}
         {n.occupants.length > 2 && (
@@ -70,7 +83,7 @@ export function OrgChartOverview({
           </p>
         </div>
         <span className="rounded-full border bg-card px-3 py-1 text-xs font-medium">
-          Management overview
+          {nodes.some(n=>n.matchingPreview) ? "Matching preview · not approved" : "Management overview"}
         </span>
       </div>
       {roots.map((root) => {
