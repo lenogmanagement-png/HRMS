@@ -86,7 +86,7 @@ test(
           const t = getTableConfig(mod.exports[key]);
           const columns = t.columns.map(
             (v) =>
-              `"${v.name}" ${v.getSQLType()}${v.primary ? " PRIMARY KEY" : ""}${v.notNull ? " NOT NULL" : ""}${v.isUnique ? " UNIQUE" : ""}${v.default !== undefined ? " DEFAULT " + (typeof v.default === "object" ? (typeof v.default.toQuery === "function" ? dialect.sqlToQuery(v.default).sql : Array.isArray(v.default) ? "'{}'" : "'" + JSON.stringify(v.default) + "'") : typeof v.default === "string" ? "'" + v.default + "'" : v.default) : ""}`,
+              `"${v.name}" ${v.getSQLType()}${v.generated ? " GENERATED ALWAYS AS (" + dialect.sqlToQuery(typeof v.generated.as === "function" ? v.generated.as() : v.generated.as).sql + ") STORED" : ""}${v.primary ? " PRIMARY KEY" : ""}${v.notNull ? " NOT NULL" : ""}${v.isUnique ? " UNIQUE" : ""}${v.default !== undefined ? " DEFAULT " + (typeof v.default === "object" ? (typeof v.default.toQuery === "function" ? dialect.sqlToQuery(v.default).sql : Array.isArray(v.default) ? "'{}'" : "'" + JSON.stringify(v.default) + "'") : typeof v.default === "string" ? "'" + v.default + "'" : v.default) : ""}`,
           );
           await c.query(`CREATE TABLE "${t.name}" (${columns.join(",")})`);
         }

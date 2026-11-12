@@ -45,6 +45,7 @@ const files = [
   "20261104_recruitment_workflow.sql",
   "20261104_recruitment_qa_hardening.sql",
   "20261104_rrf_seven_stage_workflow.sql",
+  "20261112_employee_nric_generated_index.sql",
 ];
 const migrations = await Promise.all(
   files.map((name) =>

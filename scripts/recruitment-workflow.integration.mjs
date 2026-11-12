@@ -138,7 +138,7 @@ try {
       continue;
     const columns = config.columns.map(
       (c) =>
-        `"${c.name}" ${c.getSQLType()}${c.primary ? " PRIMARY KEY" : ""}${c.notNull ? " NOT NULL" : ""}${c.isUnique ? " UNIQUE" : ""}${c.default !== undefined ? " DEFAULT " + (typeof c.default === "object" ? (typeof c.default.toQuery === "function" ? dialect.sqlToQuery(c.default).sql : Array.isArray(c.default) ? "'{}'" : "'" + JSON.stringify(c.default) + "'") : typeof c.default === "string" ? "'" + c.default + "'" : c.default) : ""}`,
+        `"${c.name}" ${c.getSQLType()}${c.generated ? " GENERATED ALWAYS AS (" + dialect.sqlToQuery(typeof c.generated.as === "function" ? c.generated.as() : c.generated.as).sql + ") STORED" : ""}${c.primary ? " PRIMARY KEY" : ""}${c.notNull ? " NOT NULL" : ""}${c.isUnique ? " UNIQUE" : ""}${c.default !== undefined ? " DEFAULT " + (typeof c.default === "object" ? (typeof c.default.toQuery === "function" ? dialect.sqlToQuery(c.default).sql : Array.isArray(c.default) ? "'{}'" : "'" + JSON.stringify(c.default) + "'") : typeof c.default === "string" ? "'" + c.default + "'" : c.default) : ""}`,
     );
     await pool.query(`CREATE TABLE "${config.name}" (${columns.join(",")})`);
   }
@@ -155,6 +155,9 @@ try {
     ),
   );
   await pool.query(await readFile(root + "/lib/db/migrations/20261104_rrf_seven_stage_workflow.sql", "utf8"));
+  // The migration is independently tested verbatim in an owned public schema.
+  // This suite uses a private schema, so map only its explicit namespace.
+  await pool.query((await readFile(root + "/lib/db/migrations/20261112_employee_nric_generated_index.sql", "utf8")).replaceAll("public.", '"' + schema + '".'));
   const roles = {
     admin: 1,
     hr: 2,

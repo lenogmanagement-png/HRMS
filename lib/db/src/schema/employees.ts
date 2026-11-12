@@ -44,6 +44,11 @@ export const employeesTable = pgTable("employees", {
   // hse_manpower.nric during backfill. Nullable because interns and new
   // joiners are sometimes registered before their IC is on file.
   nric: text("nric").unique(),
+  // Derived, database-owned identity key. NULLIF preserves the old partial
+  // expression index's exemption for normalized blanks; raw uniqueness stays.
+  nricNormalized: text("nric_normalized").generatedAlwaysAs(
+    sql`nullif(upper(regexp_replace("nric", '[[:space:]-]', '', 'g')), '')`,
+  ),
 
   // Stored, never derived — `age` in the prototype was a static number and
   // silently goes stale every birthday. Age is computed on read from this.
@@ -144,8 +149,7 @@ export const employeesTable = pgTable("employees", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (t) => [
   uniqueIndex("employees_nric_normalized_unique")
-    .on(sql`upper(regexp_replace(${t.nric}, '[[:space:]-]', '', 'g'))`)
-    .where(sql`${t.nric} IS NOT NULL AND upper(regexp_replace(${t.nric}, '[[:space:]-]', '', 'g')) <> ''`),
+    .on(t.nricNormalized),
 ]);
 
 export const EMPLOYMENT_TYPES = ["FTE", "ICS", "Intern"] as const;

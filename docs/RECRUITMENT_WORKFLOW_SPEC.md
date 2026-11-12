@@ -116,3 +116,46 @@ Accepted-offer withdrawal after acceptance/onboarding is not a supported reversa
 ## Independent QA hardening migration
 
 After the base workflow migration, apply `lib/db/migrations/20261104_recruitment_qa_hardening.sql` through approved release controls. It adds a nullable signed-document offer-version FK and immutable association protection, preserving existing documents without guessing their offer version. Unaccepted legacy offers need a fresh verified signed-letter upload when their existing file has no version association. It also installs `employees_nric_normalized_unique`, covering case/space/hyphen variations across all employee writers. The read-only preflight in the migration reports conflicting identity-group counts without exposing identity values. Installation refuses existing conflicts without changing any records; do not delete, truncate or replace records to force it. Index creation can block writes and needs a maintenance window. Neither migration was applied to configured development/live data during QA.
+
+## NRIC publishing workaround — 12 November 2026
+
+**Development workaround completed; NOT READY TO PUBLISH.** This update supersedes the historical development-installation statement above. No production DDL or publication occurred.
+
+The existing expression index was valid PostgreSQL and both inspected databases had zero conflicting normalized identities. The reported Publish failure concerns generated/serialized SQL for that expression index, not invalid employee NRIC data. The exact Replit failing statement and control-plane Publish diff are unavailable in this environment, so the platform-specific serializer failure is not independently confirmed.
+
+The running development API target was verified against its actual process environment and database cluster identity, independently of a distinct read-only live candidate. Development is PostgreSQL 16.10; the live candidate reports PostgreSQL 16.15. Both use C.UTF-8 database locale. The actual production deployment binding remains unverified; a live candidate is not proof of that binding.
+
+`lib/db/src/schema/employees.ts` now declares database-owned `nric_normalized text GENERATED ALWAYS AS (NULLIF(upper(regexp_replace(nric,'[[:space:]-]','','g')),'')) STORED` and ordinary unique index `employees_nric_normalized_unique(nric_normalized)`. The independent raw `nric` unique constraint is preserved. Normalized blanks become NULL, so distinct blank forms remain exempt from normalized uniqueness while exact duplicates still obey raw uniqueness. No application-side identity copying, employee rewrite, authentication or business-rule change was added. Employee API projection remains unchanged and generated values cannot be manually forged.
+
+The forward migration is `lib/db/migrations/20261112_employee_nric_generated_index.sql`. It validates the stored expression, collation, computed-value equivalence and replacement index readiness/validity/uniqueness/operator class, builds a temporary replacement while the old protection remains, then swaps names within a transaction. The rollback under `lib/db/migrations/rollback/` restores a valid expression index before removing the column-based protection. Existing historical migrations are unchanged; the development recruitment installer now includes the forward migration afterward. Test schema builders were updated to create real generated columns rather than ordinary nullable stand-ins. Stored generated columns can rewrite the physical employee table and require a separately reviewed production maintenance window.
+
+`scripts/migrate-employee-nric-index.mjs` defaults to read-only checks and has only guarded development backup/apply modes. It refuses production mode, nonlocal endpoints, identical/mismatched cluster identities, unverified running development API bindings, conflicts, missing uniqueness protection, unverified/changed backups and changed protected data since backup. Future applies require the exact backup and migration SQL to have passed isolated restore/migration/rollback tests. It does not support production migrations or deployment hooks.
+
+A full custom-format development backup was created with private permissions and successfully restored into a new harness-owned PostgreSQL cluster before development DDL. Private receipt/evidence: `.local/nric-index-workaround/backup-receipt.json`, `restore-test-receipt.json`, `development-application.json` and `final-integrity.json`. Development has 82 employee records. Hash comparisons against the restored pre-change backup show all original fields across 65 protected application tables unchanged, including original NRICs, employees, payroll, contracts and organisation assignments. There are zero generated-value mismatches. Only the additional derived column and equivalent index changed. Sessions/login logs/outbox are excluded from business-data hashes because normal application operation may update them.
+
+### Recomputed diff and release-plan findings
+
+The supported local Drizzle source-push inspection has no NRIC change pending against development. Read-only native schema capture and database introspection were also used to recompute a candidate-to-development database diff locally. It contains 170 statements, 36 added tables and no DROP/TRUNCATE statements. Its NRIC statements are valid and were executed successfully on an isolated native-schema clone:
+
+```sql
+ALTER TABLE "employees" ADD COLUMN "nric_normalized" text
+GENERATED ALWAYS AS (NULLIF(upper(regexp_replace(nric,
+  '[[:space:]-]'::text, ''::text, 'g'::text)), ''::text)) STORED;
+CREATE UNIQUE INDEX "employees_nric_normalized_unique"
+ON "employees" USING btree ("nric_normalized" text_ops);
+```
+
+This is **not** the actual Replit Publish diff. No expression-based NRIC index remains in the inspected development catalog or these local NRIC statements. Full local plan execution on an owned empty-schema clone **failed** at statement 141: generated `recruitment_document_version_idx` SQL assigns `text_ops` to integer `application_id` and `int4_ops` to text `kind` (`42804`). Native PostgreSQL schema capture loads correctly; the invalid statement is in the introspected/generated plan. Other generated multi-column indexes also need review. No unrelated index or recruitment business logic was changed to work around this. The full plan must not be applied as generated. Private SQL and failure evidence are retained in `database-to-database-plan.json` and `full-plan-validation.json`.
+
+### Executed tests
+
+- `node scripts/nric-index.integration.mjs --backup <private-backup> --diff-plan <local-plan> --candidate-schema <native-schema-only-snapshot> --nric-only`: **85 checks passed**, including 32 INSERT/UPDATE equivalence scenarios (NULL, exact/distinct blanks, spaces/hyphens/case, significant punctuation and Unicode), stored-column write rejection, duplicate failure rollback, repeatable forward migration, inverse rollback, restored real development record preservation and actual recomputed NRIC SQL execution. All mutations use new harness-owned local clusters; configured databases are not used by the test process.
+- The same command without `--nric-only`: **failed full-plan validation**, as described above. This failure remains a release blocker, not a passed test.
+- `node --test scripts/recruitment-migration.test.mjs`: passed preflight, backup, guards, idempotency and conflict handling.
+- `node scripts/org-chart.integration.mjs --browser --regression`: 23 groups passed, zero failures; 12,496 HTTP/geometry assertions and 115 Chromium assertions, including employee management, normalized identity protection, Directory/assignment synchronization, access controls, payroll/contract-route regressions and PDF/PNG exports.
+- `RRF_SEVEN_STAGE=1 RECRUITMENT_INDEPENDENT=1 RECRUITMENT_REGRESSION=1 node scripts/recruitment-workflow.integration.mjs`: passed 1,937 HTTP checks and 109 domain tests plus independent QA scenarios. No outbound messages. Its isolated schema namespace is explicitly mapped for the public-scoped migration; the dedicated NRIC suite executes that migration verbatim in public.
+- `pnpm run build`: passed workspace type checks and builds (existing nonblocking warnings).
+- Read-only running development browser: 55 checks passed; actual Directory matching remains 10 proposed / 43 unmatched active, with zero real employee/assignment writes and no API errors/runtime exceptions.
+- Read-only final integrity: all 65 protected original table projections match the restored backup; zero NRIC normalization mismatches; source and generated columns have identical collations.
+
+Before publishing: obtain and review the actual Replit Publish diff, verify its actual production database binding, create and restore-test a backup of that exact target, and resolve any confirmed generated-index issues without weakening constraints. Review all remaining module/table additions and existing HR/LOS release gates independently. Production migration and publishing still require separate authorization.
