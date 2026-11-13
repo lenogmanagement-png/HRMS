@@ -22,10 +22,18 @@ export function OrgAssignmentManager({
   employeeId: fixedEmployeeId,
   hasUnsavedChanges = false,
   collapsible = false,
+  showSummary = true,
+  showDraftReview = true,
+  initialEmployeeId,
+  onDraftSaved,
 }: {
   employeeId?: number;
   hasUnsavedChanges?: boolean;
   collapsible?: boolean;
+  showSummary?: boolean;
+  showDraftReview?: boolean;
+  initialEmployeeId?: number;
+  onDraftSaved?: () => void;
 }) {
   const { user } = useAuth(),
     canWrite = useCanWrite();
@@ -52,7 +60,11 @@ export function OrgAssignmentManager({
   const [opened, setOpened] = useState(!collapsible),
     [search, setSearch] = useState("");
   const [employeeId, setEmployeeId] = useState(
-      fixedEmployeeId ? String(fixedEmployeeId) : "",
+      fixedEmployeeId
+        ? String(fixedEmployeeId)
+        : initialEmployeeId
+          ? String(initialEmployeeId)
+          : "",
     ),
     [positionId, setPositionId] = useState(""),
     [managerId, setManagerId] = useState("");
@@ -79,6 +91,10 @@ export function OrgAssignmentManager({
           ).length,
         }
       : undefined);
+  useEffect(() => {
+    if (initialEmployeeId && !fixedEmployeeId)
+      setEmployeeId(String(initialEmployeeId));
+  }, [initialEmployeeId, fixedEmployeeId]);
   const current = data?.assignments.find(
     (a) => a.employeeId === Number(employeeId),
   );
@@ -178,6 +194,7 @@ export function OrgAssignmentManager({
     try {
       await action();
       setMessage(success);
+      onDraftSaved?.();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -204,7 +221,7 @@ export function OrgAssignmentManager({
           </Button>
         )}
       </div>
-      {!fixedEmployeeId && (
+      {showSummary && !fixedEmployeeId && (
         <>
           <p className="text-xs text-muted-foreground">
             Approved active positions and current Employee Directory records.
@@ -517,7 +534,7 @@ export function OrgAssignmentManager({
               Open Company Organisation Chart
             </Link>
           </div>
-          {!!drafts.length && (
+          {showDraftReview && !!drafts.length && (
             <div className="space-y-3">
               <h4 className="text-sm font-semibold">
                 Review this employee's assignment drafts

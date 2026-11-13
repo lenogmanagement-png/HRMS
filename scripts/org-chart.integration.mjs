@@ -1085,6 +1085,20 @@ try {
         ref.nodes.length === 78 && ref.departments.length === 8,
         "full PDF structure available to HR",
       );
+      const safeReference = m.orgApi.referenceStructurePreview(ref);
+      check(
+        safeReference.positions.length === 78 &&
+          safeReference.positions.every((p) => p.occupants.length === 0),
+        "HR reference preview has no inferred employee assignments",
+      );
+      check(
+        !JSON.stringify(safeReference).includes("referenceOccupant"),
+        "PDF occupant hints are excluded from the explore preview",
+      );
+      assert.deepEqual(
+        safeReference.positions.map((p) => [p.id, p.parentId]),
+        m.reference.referencePreview().positions.map((p) => [p.id, p.parentId]),
+      );
       const ids = Object.fromEntries(
         ref.nodes.map((n) => [n.key, randomUUID()]),
       );
@@ -1562,6 +1576,56 @@ try {
       check((await request()).ready, "clean reinstall");
     },
   );
+  if (process.argv.includes("--browser")) {
+    const { orgChartBrowser } = await import("./org-chart.browser.mjs");
+    await group(
+      "Initial reference wizard uses explicit drafts, rejection and approval without employee changes",
+      async () => {
+        const before = Object.fromEntries(
+          await Promise.all(
+            protectedTables.map(async (t) => [t, await snapshot(t)]),
+          ),
+        );
+        await orgChartBrowser({
+          host,
+          dir,
+          sessions,
+          request,
+          ids: {},
+          initialOnly: true,
+        });
+        for (const table of protectedTables)
+          assert.equal(
+            await snapshot(table),
+            before[table],
+            table + " preserved by reference wizard",
+          );
+        const approved = await request();
+        check(
+          approved.positions.length === 78 &&
+            approved.positions.reduce((n, p) => n + p.occupants.length, 0) ===
+              0,
+          "explicit structure approval installs only 78 vacant positions",
+        );
+        const refs = await request("/admin/reference");
+        const byTitleOrder = [...approved.positions].sort(
+          (a, b) => a.displayOrder - b.displayOrder,
+        );
+        for (const [i, node] of refs.nodes.entries()) {
+          const position = byTitleOrder[i];
+          check(position.title === node.title, "reference title retained");
+          check(
+            (approved.positions.find((p) => p.id === position.parentId)
+              ?.displayOrder ?? null) ===
+              (node.parentKey
+                ? refs.nodes.findIndex((p) => p.key === node.parentKey)
+                : null),
+            "exact reference reporting relationship retained",
+          );
+        }
+      },
+    );
+  }
   await mkdir(root + "/.local/org-chart-qa", { recursive: true });
   await writeFile(
     root + "/.local/org-chart-qa/results.json",

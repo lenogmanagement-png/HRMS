@@ -3,7 +3,14 @@ import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { mkdir, readFile, readdir, writeFile, rm } from "node:fs/promises";
-export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
+export async function orgChartBrowser({
+  host,
+  dir,
+  sessions,
+  request,
+  ids,
+  initialOnly = false,
+}) {
   const probe = createServer();
   await new Promise((r) => probe.listen(0, "127.0.0.1", r));
   const port = probe.address().port;
@@ -95,7 +102,7 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
     }
     async function click(text) {
       const found = await evaluate(
-        `(() => {const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)});if(!b||b.disabled)return false;b.click();return true})()`,
+        `(() => {const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)});if(!b||b.disabled)return false;if(b.getAttribute("role")==="tab")b.dispatchEvent(new MouseEvent("mousedown",{bubbles:true,button:0}));b.click();return true})()`,
       );
       assert.ok(found, "Button not available: " + text);
       await pause();
@@ -105,6 +112,37 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
         `(() => {const e=document.getElementById(${JSON.stringify(id)}); const setter=Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set;setter.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));})()`,
       );
       await pause();
+    }
+    async function assignmentScreenshot(name) {
+      await mkdir(".local/org-chart-ux-final", { recursive: true });
+      await cdp("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 1000,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await evaluate(
+        "document.querySelector('[data-org-chart]').scrollIntoView({block:'start'})",
+      );
+      await pause();
+      await writeFile(
+        ".local/org-chart-ux-final/" + name + ".png",
+        Buffer.from(
+          (
+            await cdp("Page.captureScreenshot", {
+              format: "png",
+              captureBeyondViewport: false,
+            })
+          ).data,
+          "base64",
+        ),
+      );
+      await cdp("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 1100,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
     }
     async function signIn(role) {
       await cdp("Network.setCookie", {
@@ -151,6 +189,26 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
       eventsEnabled: true,
     });
     await signIn(1);
+    if (initialOnly) {
+      const { orgChartInitialWorkflowBrowser } =
+        await import("./org-chart-tabs.browser.mjs");
+      await orgChartInitialWorkflowBrowser({
+        evaluate,
+        wait,
+        click,
+        input,
+        cdp,
+        request,
+        signIn,
+        open,
+      });
+      assert.deepEqual(
+        exceptions,
+        [],
+        "No initial workflow runtime exceptions",
+      );
+      return;
+    }
     await open("/hrms/organisation-chart", "Company Organisation Chart", false);
     await wait(
       "document.querySelector('[data-org-overview]')",
@@ -162,6 +220,18 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
       ),
     );
     checks++;
+    const { orgChartTaskTabsBrowser } =
+      await import("./org-chart-tabs.browser.mjs");
+    checks += await orgChartTaskTabsBrowser({
+      evaluate,
+      wait,
+      click,
+      input,
+      cdp,
+      request,
+      signIn,
+      open,
+    });
     await click("View Full Organisation Chart");
     await wait(
       "document.querySelector('[data-org-chart] svg')",
@@ -225,8 +295,8 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
     );
     await click("Reset zoom");
     await wait(
-      "document.querySelector('[data-org-chart]').dataset.chartDensity==='compact'",
-      "Reset restores Compact layout",
+      "document.querySelector('[data-org-chart]').dataset.chartDensity==='detailed'",
+      "Reset preserves the selected layout and hierarchy",
     );
     await input("org-layout-mode", "focus");
     await wait(
@@ -235,9 +305,10 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
     );
     await click("View Full Organisation Chart");
     await wait(
-      "document.querySelector('[data-org-chart]').dataset.chartDensity==='compact'",
-      "Full chart defaults to Compact",
+      "document.querySelector('[data-org-chart]').dataset.chartDensity==='detailed'",
+      "Full chart preserves the selected density",
     );
+    await input("org-layout-mode", "compact");
     await evaluate(
       "document.querySelector('[data-org-chart]').scrollIntoView({block:'start'})",
     );
@@ -298,7 +369,7 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
     const expanded = await evaluate(
       "document.querySelectorAll('[data-position-id]').length",
     );
-    await click("Collapse all");
+    await click("Collapse to management");
     assert.ok(
       (await evaluate(
         "document.querySelectorAll('[data-position-id]').length",
@@ -372,7 +443,7 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
     );
     assert.equal(
       await evaluate("document.getElementById('org-branch').value"),
-      ids.finance,
+      "",
     );
     checks++;
     await evaluate(
@@ -402,7 +473,7 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
     });
     await input("org-filter", "");
     await click("View Full Organisation Chart");
-    await click("Collapse all");
+    await click("Collapse to management");
     await click("Export PNG");
     await wait(
       "![...document.querySelectorAll('button')].find(b=>b.textContent.includes('Export PNG')).disabled",
@@ -433,12 +504,12 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
     assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
     assert.ok(
       png.readUInt32BE(16) > 280,
-      "PNG includes full expanded geometry",
+      "PNG includes selected visible geometry",
     );
     assert.ok(pdf.length > 1000);
     checks += 4;
     await click("Expand all");
-    await click("HR administration");
+    await click("Manage Structure");
     await wait("document.querySelector('[data-org-admin]')", "admin interface");
     await input("org-title", "Browser reviewed position");
     await evaluate(
@@ -452,11 +523,14 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
       "[...document.querySelectorAll('[data-org-change]')].find(d=>d.innerText.includes('Browser reviewed position')).open=true",
     );
     await evaluate(
+      "[...document.querySelectorAll('[data-org-change]')].find(d=>d.innerText.includes('Browser reviewed position')).querySelector('input[type=checkbox]').click()",
+    );
+    await evaluate(
       "[...document.querySelectorAll('[data-org-change]')].find(d=>d.innerText.includes('Browser reviewed position')).querySelector('button').click()",
     );
     await wait(
-      "document.body.innerText.includes('Browser reviewed position · approved')",
-      "UI approval",
+      "![...document.querySelectorAll('[data-org-change]')].some(d=>d.innerText.includes('Browser reviewed position'))",
+      "approved change leaves the actionable queue",
     );
     assert.ok(
       (await request()).positions.some(
@@ -464,7 +538,7 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
       ),
     );
     checks++;
-    await click("View official chart");
+    await click("Explore Organisation");
     await cdp("Emulation.setDeviceMetricsOverride", {
       width: 390,
       height: 844,
@@ -491,7 +565,7 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
     await wait("document.querySelector('[data-org-chart]')", "viewer chart");
     assert.ok(
       !(await evaluate(
-        "[...document.querySelectorAll('button')].some(b=>b.textContent==='HR administration')",
+        "[...document.querySelectorAll('[role=tab]')].some(b=>b.textContent==='Manage Structure'||b.textContent==='Review & Approve')",
       )),
       "viewer has no editing controls",
     );
@@ -701,19 +775,22 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
       `document.querySelector('[data-position-id="${reportingRole.id}"][data-highlighted="true"]')`,
       "updated assignment opens immediately in the chart with reporting context",
     );
+    await click("Manage Structure");
     await wait(
-      "document.querySelector('[data-org-assignment-summary]')",
-      "database-backed administrative assignment summary",
+      "document.querySelector('[data-org-kpis]')",
+      "single official management KPI dashboard",
     );
-    const summary = (await request("/admin")).summary;
+    const assignedEmployees = new Set(
+      (await request()).positions.flatMap((p) => p.occupants.map((e) => e.id)),
+    ).size;
     assert.equal(
       await evaluate(
-        "Number([...document.querySelectorAll('[data-org-assignment-summary] dt')].find(e=>e.textContent==='Assigned positions').nextElementSibling.textContent)",
+        "Number([...document.querySelectorAll('[data-org-kpis] > div')].find(e=>e.textContent.includes('Assigned employees')).querySelector('p:last-child').textContent)",
       ),
-      summary.assignedPositions,
+      assignedEmployees,
     );
     checks++;
-    await click("Manage employee assignments");
+    await click("Employee Assignments");
     await input("org-assignment-search", "QA-4");
     assert.ok(
       (
@@ -782,6 +859,11 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
       "document.querySelectorAll('[data-position-id]').length>=78",
       "complete reference renders",
     );
+    const refreshedTotal = (await request()).positions.length;
+    await wait(
+      `document.querySelector('[data-org-status]')?.textContent.includes(${JSON.stringify(String(refreshedTotal) + " positions")})`,
+      "Refresh updates the single official status summary after an external approved change",
+    );
     for (const [key, title] of [
       ["cco", "Chief Commercial"],
       ["dcfo", "Deputy Chief"],
@@ -805,6 +887,21 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
       "Full reference text remains inside its card",
     );
     checks++;
+    const { orgChartNavigationBrowser } =
+      await import("./org-chart-navigation.browser.mjs");
+    checks += await orgChartNavigationBrowser({
+      evaluate,
+      wait,
+      click,
+      input,
+      cdp,
+      request,
+      referenceIds,
+      host,
+      downloadDir: dir + "/downloads",
+    });
+    await click("View Full Organisation Chart");
+    await click("Expand all");
     // Headless Chromium may overwrite an earlier file of the same name.
     for (const file of await readdir(dir + "/downloads"))
       await rm(dir + "/downloads/" + file);
@@ -908,10 +1005,26 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
       "!!document.getElementById('org-search')",
       "Directory chart shortcut",
     );
-    await click("Review automatic Directory matching");
+    await click("Review & Approve");
+    await click("Directory Matches");
     await wait(
       "document.querySelector('[data-org-proposed-matches]')",
       "populated selected-match review table",
+    );
+    await evaluate(
+      "document.querySelector('[data-org-proposed-matches]').scrollIntoView({block:'center'})",
+    );
+    await writeFile(
+      ".local/org-chart-task-tabs/desktop-matches.png",
+      Buffer.from(
+        (
+          await cdp("Page.captureScreenshot", {
+            format: "png",
+            captureBeyondViewport: false,
+          })
+        ).data,
+        "base64",
+      ),
     );
     for (const employee of matchEmployees) {
       assert.ok(
@@ -921,6 +1034,49 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
       );
       checks++;
     }
+    await evaluate(
+      `([...document.querySelector('[data-match-employee-id="${matchEmployees[1].id}"]').querySelectorAll('button')].find(b=>b.textContent==='Reject proposal')).click()`,
+    );
+    await wait(
+      `document.querySelector('[data-match-employee-id="${matchEmployees[1].id}"]')?.textContent.includes('Rejected · audited proposal')`,
+      "incorrect match creates an audited rejection",
+    );
+    const rejectedMatch = (await request("/admin")).changes.find(
+      (c) =>
+        c.status === "rejected" &&
+        c.operations.some(
+          (op) =>
+            op.type === "assign" &&
+            op.assignment.employeeId === matchEmployees[1].id,
+        ),
+    );
+    assert.ok(rejectedMatch);
+    await click("Refresh");
+    await wait(
+      `document.querySelector('[data-match-employee-id="${matchEmployees[1].id}"] input')?.disabled`,
+      "rejected proposal remains excluded after refresh",
+    );
+    checks++;
+    await click("Preview matches on chart");
+    await input("org-search", matchEmployees[0].fullName);
+    await wait(
+      "document.querySelector('[data-assignment-status=proposed]')",
+      "proposed employee card has an explicit HR approval status",
+    );
+    assert.equal(
+      await evaluate(
+        `!!document.querySelector('[data-position-id="${matchPositions[0].id}"] [data-assignment-status=approved]')`,
+      ),
+      false,
+    );
+    checks++;
+    await assignmentScreenshot("proposed-assignment");
+    await click("Clear Search");
+    await click("Review & Approve");
+    await wait(
+      `document.querySelector('[data-match-employee-id="${matchEmployees[1].id}"] input')?.disabled`,
+      "audited rejection persists after leaving and returning to review",
+    );
     await evaluate(
       `document.querySelector('[data-match-employee-id="${matchEmployees[0].id}"] input').click()`,
     );
@@ -948,6 +1104,14 @@ export async function orgChartBrowser({ host, dir, sessions, request, ids }) {
       `document.querySelector('[data-org-chart]')?.textContent.includes(${JSON.stringify(matchEmployees[0].fullName)})`,
       "selected approved Directory name renders immediately",
     );
+    assert.ok(
+      await evaluate(
+        `!!document.querySelector('[data-position-id="${matchPositions[0].id}"] [data-assignment-status=approved]')`,
+      ),
+      "approved Directory placement has an approved card status",
+    );
+    checks++;
+    await assignmentScreenshot("approved-assignment");
     await request(
       `/api/hrms/employees/${matchEmployees[0].id}`,
       { fullName: "QA Selected Match Updated" },

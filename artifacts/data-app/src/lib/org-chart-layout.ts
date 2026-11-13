@@ -147,20 +147,143 @@ export function overviewNodes(nodes: OrgNode[]) {
     ...departmentHeads(nodes).map((n) => n.id),
   ]);
 }
+/** Presentation state only: levels follow parent IDs, relative to focused roots. */
+export function collapseToDepth(
+  nodes: OrgNode[],
+  levels: number,
+  anchors: string[] = [],
+) {
+  const ids = new Set(nodes.map((n) => n.id));
+  const roots = anchors.length
+    ? anchors.filter((id) => ids.has(id))
+    : nodes.filter((n) => !n.parentId || !ids.has(n.parentId)).map((n) => n.id);
+  const expanded = new Set<string>();
+  for (const n of withAncestors(nodes, roots))
+    if (!roots.includes(n.id)) expanded.add(n.id);
+  const queue = roots.map((id) => ({ id, depth: 1 }));
+  const seen = new Set<string>();
+  for (let i = 0; i < queue.length; i++) {
+    const { id, depth } = queue[i];
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (depth >= levels) continue;
+    expanded.add(id);
+    for (const child of nodes.filter((n) => n.parentId === id))
+      queue.push({ id: child.id, depth: depth + 1 });
+  }
+  return new Set(nodes.filter((n) => !expanded.has(n.id)).map((n) => n.id));
+}
+export function visibleHierarchy(nodes: OrgNode[], collapsed: Set<string>) {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  return nodes.filter((n) => {
+    const seen = new Set([n.id]);
+    let parent = n.parentId ? byId.get(n.parentId) : undefined;
+    while (parent && !seen.has(parent.id)) {
+      if (collapsed.has(parent.id)) return false;
+      seen.add(parent.id);
+      parent = parent.parentId ? byId.get(parent.parentId) : undefined;
+    }
+    return true;
+  });
+}
+/** Opening a card reveals one level; deeper descendants stay folded. */
+export function toggleHierarchy(
+  nodes: OrgNode[],
+  collapsed: Set<string>,
+  id: string,
+) {
+  const next = new Set(collapsed),
+    descendants = new Set([id]);
+  for (let previous = 0; previous !== descendants.size;) {
+    previous = descendants.size;
+    for (const n of nodes)
+      if (n.parentId && descendants.has(n.parentId)) descendants.add(n.id);
+  }
+  for (const child of descendants) next.add(child);
+  if (collapsed.has(id)) next.delete(id);
+  return next;
+}
+export function expandHierarchyBranch(
+  nodes: OrgNode[],
+  collapsed: Set<string>,
+  id: string,
+) {
+  const next = new Set(collapsed);
+  for (const n of branchNodes(nodes, id)) next.delete(n.id);
+  return next;
+}
+/** Status comes from assignment provenance, never from an employee-name match. */
+export function orgAssignmentStatus(
+  n: OrgNode,
+  employee?: OrgNode["occupants"][number],
+) {
+  if (n.requiresReview)
+    return {
+      kind: "review",
+      label: "HR review required",
+      ink: "#8a3520",
+      fill: "#fff0e8",
+    };
+  if (employee)
+    return employee.assignmentId.startsWith("proposed:")
+      ? {
+          kind: "proposed",
+          label: "Proposed · HR approval",
+          ink: "#73520d",
+          fill: "#fff3cc",
+        }
+      : {
+          kind: "approved",
+          label: "Approved assignment",
+          ink: "#075e4c",
+          fill: "#dcf3e7",
+        };
+  if (n.matchingPreview)
+    return {
+      kind: "unmatched",
+      label: "Unmatched · HR review",
+      ink: "#73520d",
+      fill: "#fff3cc",
+    };
+  if (n.id.startsWith("reference:"))
+    return {
+      kind: "unmatched",
+      label: "Unassigned · reference",
+      ink: "#73520d",
+      fill: "#fff3cc",
+    };
+  return {
+    kind: "vacant",
+    label: "Vacant · open position",
+    ink: "#526d64",
+    fill: "#edf3f0",
+  };
+}
+function statusBadge(
+  n: OrgNode,
+  employee: OrgNode["occupants"][number] | undefined,
+  x: number,
+  y: number,
+  width: number,
+) {
+  const status = orgAssignmentStatus(n, employee);
+  return `<g data-assignment-status="${status.kind}"><rect x="${x}" y="${y - 14}" width="${width}" height="24" rx="5" fill="${status.fill}"/>${textBlock(status.label, x + 7, y + 2, 12, status.ink, 600, 30)}</g>`;
+}
 export function cardHeight(n: OrgNode, density: ChartDensity = "detailed") {
   if (density === "compact")
     return (
-      50 +
+      54 +
       lines(n.title, 24).length * 17 +
       (n.occupants.length
         ? n.occupants.reduce(
             (sum, e) =>
               sum +
               lines(e.fullName, 24).length * 17 +
-              (n.matchingPreview ? 17 : 6),
+              lines(e.position ?? "Job title not recorded", 28).length * 15 +
+              34,
             0,
           )
-        : 32) +
+        : 28) +
       (n.openPlaces > 0 && n.occupants.length ? 18 : 0)
     );
 
@@ -172,7 +295,7 @@ export function cardHeight(n: OrgNode, density: ChartDensity = "detailed") {
       ? n.occupants.reduce(
           (h, e) =>
             h +
-            38 +
+            48 +
             lines(e.fullName, 28).length * 20 +
             lines(e.position ?? "Job title not recorded", 33).length * 17,
           0,
@@ -270,7 +393,7 @@ function balancedCompactLayout(
     return best!;
   }
   const roots = children.get(null) ?? [];
-  const totalArea = nodes.reduce(
+  const totalArea = visibleHierarchy(nodes, collapsed).reduce(
     (sum, n) => sum + cardWidth * cardHeight(n, "compact"),
     0,
   );
@@ -322,7 +445,7 @@ function balancedCompactLayout(
     });
     for (const c of p.kids) {
       place(c.plan, left + c.left, top + c.top);
-      if (!c.plan.kids.length) side.add(c.plan.node.id);
+      if (!c.plan.kids.length && c.row > 0) side.add(c.plan.node.id);
       else if (c.row > 0)
         routes.set(c.plan.node.id, left + c.left - gutter / 2);
     }
@@ -507,56 +630,41 @@ export function chartSvg(
         result += textBlock(n.title, x + 12, yy, 14, ink, 700, 24);
         yy += lines(n.title, 24).length * 17 + 7;
         for (const e of n.occupants) {
-          result +=
-            `<g ${interactive ? `role="button" tabindex="0" aria-label="View ${esc(e.fullName)}" data-employee-id="${e.id}" style="cursor:pointer"` : ""}>` +
-            textBlock(e.fullName, x + 12, yy, 14, ink, 500, 24) +
-            "</g>";
+          result += `<g ${interactive ? `role="button" tabindex="0" aria-label="View ${esc(e.fullName)}" data-employee-id="${e.id}" style="cursor:pointer"` : ""}>`;
+          result += textBlock(e.fullName, x + 12, yy, 14, ink, 600, 24);
           yy += lines(e.fullName, 24).length * 17;
-          if (n.matchingPreview) {
-            result += textBlock(
-              e.assignmentId.startsWith("proposed:")
-                ? "Proposed · HR review"
-                : "Approved assignment",
-              x + 12,
-              yy,
-              11,
-              muted,
-              400,
-              33,
-            );
-            yy += 17;
-          } else yy += 6;
-        }
-        if (!n.occupants.length)
           result += textBlock(
-            n.requiresReview
-              ? "Placement review required"
-              : n.matchingPreview
-                ? "No unique match · HR review"
-                : reference
-                  ? "Unassigned · reference only"
-                  : "Vacant · open position",
+            e.position ?? "Job title not recorded",
             x + 12,
             yy,
             12,
-            root ? "#fbe4a2" : "#85621d",
-            500,
-            30,
+            muted,
+            400,
+            28,
           );
-        else if (n.openPlaces)
+          yy +=
+            lines(e.position ?? "Job title not recorded", 28).length * 15 + 8;
+          result += statusBadge(n, e, x + 12, yy, cardWidth - 24) + "</g>";
+          yy += 26;
+        }
+        if (!n.occupants.length) {
+          result += statusBadge(n, undefined, x + 12, yy, cardWidth - 24);
+          yy += 28;
+        }
+        if (n.openPlaces && n.occupants.length)
           result += textBlock(
             `${n.openPlaces} open place(s)`,
             x + 12,
             yy,
-            11,
+            12,
             muted,
             400,
-            30,
+            28,
           );
         if (interactive) {
           result += `<g role="button" tabindex="0" aria-label="Position details: ${esc(n.title)}" data-details="${esc(n.id)}" style="cursor:pointer"><rect x="${x + 8}" y="${y + height - 28}" width="100" height="22" rx="4" fill="${root ? "#197b66" : "#edf5f1"}"/><text x="${x + 14}" y="${y + height - 13}" fill="${ink}" font-family="Arial" font-size="11">View details ↗</text></g>`;
           if (children)
-            result += `<g role="button" tabindex="0" data-collapse="${esc(n.id)}" aria-label="${collapsed.has(n.id) ? "Expand" : "Collapse"} ${esc(n.title)}" style="cursor:pointer"><rect x="${x + cardWidth - 38}" y="${y + height - 28}" width="28" height="22" rx="5" fill="#08745e"/><text x="${x + cardWidth - 24}" y="${y + height - 12}" fill="white" text-anchor="middle" font-size="16">${collapsed.has(n.id) ? "+" : "−"}</text></g>`;
+            result += `<g role="button" tabindex="0" data-collapse="${esc(n.id)}" aria-expanded="${!collapsed.has(n.id)}" aria-label="${collapsed.has(n.id) ? "Expand" : "Collapse"} ${esc(n.title)}" style="cursor:pointer"><rect x="${x + cardWidth - 38}" y="${y + height - 28}" width="28" height="22" rx="5" fill="#08745e"/><text x="${x + cardWidth - 24}" y="${y + height - 12}" fill="white" text-anchor="middle" font-size="16">${collapsed.has(n.id) ? "+" : "−"}</text></g>`;
         }
         return result + "</g>";
       }
@@ -585,26 +693,12 @@ export function chartSvg(
       );
       yy += lines(n.departmentName ?? "Company-wide", 35).length * 18 + 22;
       if (!n.occupants.length) {
-        result += textBlock(
-          n.requiresReview
-            ? "Placement review required"
-            : n.matchingPreview
-              ? "No unique match · HR review"
-              : reference
-                ? "Unassigned · reference only"
-                : "Vacant · open position",
-          x + 20,
-          yy,
-          15,
-          root ? "#fbe4a2" : "#85621d",
-          600,
-          34,
-        );
+        result += statusBadge(n, undefined, x + 20, yy, CARD_WIDTH - 40);
         yy += 38;
       }
       for (const e of n.occupants) {
         const h =
-          38 +
+          48 +
           lines(e.fullName, 28).length * 20 +
           lines(e.position ?? "Job title not recorded", 33).length * 17;
         result += `<g ${interactive ? `role="button" tabindex="0" aria-label="View ${esc(e.fullName)}" data-employee-id="${e.id}" style="cursor:pointer"` : ""}>`;
@@ -625,18 +719,7 @@ export function chartSvg(
           400,
           33,
         );
-        if (n.matchingPreview)
-          result += textBlock(
-            e.assignmentId.startsWith("proposed:")
-              ? "Proposed · HR confirmation required"
-              : "Existing approved assignment",
-            x + 20,
-            yy + h - 16,
-            11,
-            muted,
-            500,
-            40,
-          );
+        result += statusBadge(n, e, x + 20, yy + h - 28, CARD_WIDTH - 40);
         result += "</g>";
         yy += h;
       }
@@ -653,7 +736,7 @@ export function chartSvg(
       if (interactive) {
         result += `<g role="button" tabindex="0" aria-label="Position details: ${esc(n.title)}" data-details="${esc(n.id)}" style="cursor:pointer"><rect x="${x + 16}" y="${y + height - 32}" width="100" height="24" rx="6" fill="${root ? "#197b66" : "#edf5f1"}"/><text x="${x + 26}" y="${y + height - 15}" fill="${ink}" font-family="Arial" font-size="12">View details ↗</text></g>`;
         if (children)
-          result += `<g role="button" tabindex="0" data-collapse="${esc(n.id)}" aria-label="${collapsed.has(n.id) ? "Expand" : "Collapse"} ${esc(n.title)}" style="cursor:pointer"><rect x="${x + CARD_WIDTH - 54}" y="${y + height - 34}" width="38" height="28" rx="8" fill="#08745e"/><text x="${x + CARD_WIDTH - 35}" y="${y + height - 14}" text-anchor="middle" fill="white" font-family="Arial" font-size="18">${collapsed.has(n.id) ? "+" : "−"}</text></g>`;
+          result += `<g role="button" tabindex="0" data-collapse="${esc(n.id)}" aria-expanded="${!collapsed.has(n.id)}" aria-label="${collapsed.has(n.id) ? "Expand" : "Collapse"} ${esc(n.title)}" style="cursor:pointer"><rect x="${x + CARD_WIDTH - 54}" y="${y + height - 34}" width="38" height="28" rx="8" fill="#08745e"/><text x="${x + CARD_WIDTH - 35}" y="${y + height - 14}" text-anchor="middle" fill="white" font-family="Arial" font-size="18">${collapsed.has(n.id) ? "+" : "−"}</text></g>`;
       }
       return result + "</g>";
     })

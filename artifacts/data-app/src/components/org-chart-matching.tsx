@@ -17,12 +17,18 @@ export function OrgChartMatching({
   onChange,
   onApplied,
   initialOpen = false,
+  onPreview,
+  onResolve,
+  rejectedEmployeeIds = [],
 }: {
   report: OrgMatchReport;
   options: OrgMatchOptions;
   onChange: (v: OrgMatchOptions) => void;
   onApplied: () => void;
   initialOpen?: boolean;
+  onPreview?: () => void;
+  onResolve?: (id: number) => void;
+  rejectedEmployeeIds?: number[];
 }) {
   const [expanded, setExpanded] = useState(initialOpen),
     [confirmed, setConfirmed] = useState(false),
@@ -34,18 +40,48 @@ export function OrgChartMatching({
     [ruleDepartment, setRuleDepartment] = useState(""),
     [ruleTeam, setRuleTeam] = useState("");
   const [selectedEmployees, setSelectedEmployees] = useState<number[]>([]);
+  const [decisions, setDecisions] = useState<
+    Record<number, "rejected" | "reconsider">
+  >({});
+  const isRejected = (id: number) =>
+    decisions[id] === "rejected" ||
+    (decisions[id] !== "reconsider" && rejectedEmployeeIds.includes(id));
+  async function rejectMatch(employeeId: number) {
+    setBusy(true);
+    setError("");
+    try {
+      const draft = await createOrgMatchingDraft(options, report.fingerprint, [
+        employeeId,
+      ]);
+      setDraftId(draft.id);
+      await reviewOrgChange(draft.id, "reject");
+      setDraftId("");
+      setDecisions((previous) => ({ ...previous, [employeeId]: "rejected" }));
+      setSelectedEmployees((ids) => ids.filter((id) => id !== employeeId));
+      setConfirmed(false);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   const mappingEditor = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     setSelectedEmployees([]);
     setConfirmed(false);
+    setDecisions({});
   }, [report.fingerprint]);
+  useEffect(() => {
+    setSelectedEmployees((ids) => {
+      const next = ids.filter((id) => !rejectedEmployeeIds.includes(id));
+      return next.length === ids.length ? ids : next;
+    });
+    setConfirmed(false);
+  }, [rejectedEmployeeIds.join(",")]);
   const summary = report.summary;
   const pending = report.employees.filter((r) => r.status === "unmatched");
   const conflicts = report.employees.filter((r) =>
     ["ambiguous", "conflict"].includes(r.status),
-  );
-  const confirmations = report.matches.filter(
-    (m) => m.method !== "exact-normalized-context",
   );
   function correctMatch(m: OrgMatchReport["matches"][number]) {
     setPosition(m.positionId);
@@ -102,7 +138,7 @@ export function OrgChartMatching({
   ].sort();
   return (
     <section
-      className="mb-4 space-y-3 rounded-xl border border-amber-300 bg-card p-4"
+      className="mb-4 space-y-3 rounded-xl border bg-card p-4"
       data-org-matching-review
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -111,23 +147,27 @@ export function OrgChartMatching({
             Automatic Employee Directory matching
           </h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            {summary.employeesEvaluated} existing records evaluated ·{" "}
-            {summary.activeEmployees} active ·{" "}
-            <strong>{summary.existingApprovedEmployees} approved</strong> ·{" "}
-            <strong>{summary.proposedEmployees} proposed matches</strong> ·{" "}
-            {summary.unmatchedActiveEmployees} active employees need review
+            {report.matches.length} proposals · {conflicts.length} conflicts ·
+            existing approved assignments are preserved.
           </p>
         </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded
-            ? "Hide matching review"
-            : "Review and confirm automatic matches"}
-        </Button>
+        {!initialOpen && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setExpanded(!expanded)}
+          >
+            {expanded
+              ? "Hide matching review"
+              : "Review and confirm automatic matches"}
+          </Button>
+        )}
+        {onPreview && (
+          <Button size="sm" variant="outline" onClick={onPreview}>
+            Preview matches on chart
+          </Button>
+        )}
       </div>
       <p className="text-xs text-amber-700 dark:text-amber-300">
         Names below come from saved Directory records. Proposed names and the
@@ -397,37 +437,13 @@ export function OrgChartMatching({
               </div>
             </details>
           )}
-          <div
-            className="grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-5"
-            data-org-review-counts
-          >
-            <p>
-              Unambiguous matches:{" "}
-              <strong>{report.matches.length - confirmations.length}</strong>
-            </p>
-            <p>
-              Mapped matches needing confirmation:{" "}
-              <strong>{confirmations.length}</strong>
-            </p>
-            <p>
-              Conflicts / duplicates: <strong>{conflicts.length}</strong>
-            </p>
-            <p>
-              Unmatched active employees: <strong>{pending.length}</strong>
-            </p>
-            <p>
-              {report.initialStructure
-                ? "Unmatched reference positions"
-                : "Vacant / review positions"}
-              : <strong>{summary.unmatchedPositions}</strong>
-            </p>
-          </div>
           <p className="text-xs text-muted-foreground">
             Every selected match requires HR approval. Correct a proposed
             title/team mapping below before selecting it. For a different
             employee or reporting structure, leave the match unselected and use
-            Manage employee assignments / HR administration after the structure
-            is approved.
+            Employee Assignments in Manage Structure after the structure is
+            approved. Reject proposal records an audited rejection without
+            changing the employee or approved placement.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
@@ -435,7 +451,11 @@ export function OrgChartMatching({
               size="sm"
               variant="outline"
               onClick={() => {
-                setSelectedEmployees(report.matches.map((m) => m.employee.id));
+                setSelectedEmployees(
+                  report.matches
+                    .filter((m) => !isRejected(m.employee.id))
+                    .map((m) => m.employee.id),
+                );
                 setConfirmed(false);
               }}
             >
@@ -473,7 +493,7 @@ export function OrgChartMatching({
                     "Saved job title",
                     "Proposed position / reporting relationship",
                     "Matching reason / review",
-                    "Correction",
+                    "Review status / required action",
                   ].map((h) => (
                     <th key={h} className="p-3 align-top">
                       {h}
@@ -499,7 +519,11 @@ export function OrgChartMatching({
                         <input
                           type="checkbox"
                           aria-label={"Select employee " + m.employee.empCode}
-                          checked={selectedEmployees.includes(m.employee.id)}
+                          disabled={isRejected(m.employee.id) || busy}
+                          checked={
+                            selectedEmployees.includes(m.employee.id) &&
+                            !isRejected(m.employee.id)
+                          }
                           onChange={(e) => {
                             setSelectedEmployees((ids) =>
                               e.target.checked
@@ -546,9 +570,42 @@ export function OrgChartMatching({
                         {m.method === "exact-normalized-context"
                           ? "Unique saved department, team and normalized title. No competing match."
                           : "Explicit title/context mapping — HR must confirm the equivalence."}
-                        <p className="mt-1">Proposed · HR approval required</p>
+                        <p className="mt-1">
+                          {isRejected(m.employee.id)
+                            ? "Rejected · audited proposal"
+                            : "Proposed · HR approval required"}
+                        </p>
                       </td>
-                      <td className="p-3">
+                      <td className="space-y-2 p-3">
+                        {isRejected(m.employee.id) ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setDecisions((previous) => ({
+                                ...previous,
+                                [m.employee.id]: "reconsider",
+                              }));
+                              setConfirmed(false);
+                            }}
+                          >
+                            Reconsider match
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy || !!report.blockers.length}
+                            title={
+                              report.blockers.length
+                                ? "Resolve structure mapping blockers before creating an audited rejection; leave this employee unselected meanwhile."
+                                : "Create and reject a matching draft; retain current assignments"
+                            }
+                            onClick={() => void rejectMatch(m.employee.id)}
+                          >
+                            Reject proposal
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           size="sm"
@@ -580,6 +637,13 @@ export function OrgChartMatching({
                     {r.employee.id}
                   </strong>
                   <p>{r.reason}</p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onResolve?.(r.employee.id)}
+                  >
+                    Resolve assignment
+                  </Button>
                   <p>
                     {r.positionIds
                       .map(
@@ -611,6 +675,13 @@ export function OrgChartMatching({
                     {r.employee.position ?? "Missing job title"}
                   </p>
                   <p>{r.reason}</p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onResolve?.(r.employee.id)}
+                  >
+                    Review employee assignment
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -685,9 +756,9 @@ export function OrgChartMatching({
           </Button>
           {draftId && (
             <p className="text-xs">
-              A draft was saved but approval did not complete. Review or reject
-              it in HR administration; no partial assignment application is
-              permitted.
+              A draft was saved but the review action did not complete. Review
+              or reject it in HR administration; no partial assignment
+              application is permitted.
             </p>
           )}
         </>

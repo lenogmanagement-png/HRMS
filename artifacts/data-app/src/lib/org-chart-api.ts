@@ -117,3 +117,34 @@ export function refreshOrgChart(path: string, init?: RequestInit) {
       queryKey: ["hrms-organisation-chart"],
     });
 }
+
+/** Uses exact reference parent keys and excludes PDF occupant hints. */
+export function referenceStructurePreview(reference: OrgReference): OrgChart {
+  const departments = reference.departments.map((name, i) => ({
+    id: -(i + 1),
+    name,
+  }));
+  return {
+    ready: true,
+    version: 0,
+    canAdmin: false,
+    generatedAt: new Date().toISOString(),
+    departments,
+    positions: reference.nodes.map((node, displayOrder) => ({
+      id: `reference:${node.key}`,
+      parentId: node.parentKey ? `reference:${node.parentKey}` : null,
+      title: node.title,
+      departmentId:
+        departments.find((d) => d.name === node.department)?.id ?? null,
+      departmentName: node.department,
+      subDepartmentId: null,
+      subDepartmentName: null,
+      displayOrder,
+      status: "active",
+      capacity: 1,
+      occupants: [],
+      vacant: true,
+      openPlaces: 1,
+    })),
+  };
+}

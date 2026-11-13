@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Network,
   RefreshCw,
@@ -26,6 +26,9 @@ import {
   fetchOrgChart,
   fetchOrgReferencePreview,
   fetchOrgMatchingPreview,
+  fetchOrgAdmin,
+  fetchOrgReference,
+  referenceStructurePreview,
   type OrgMatchOptions,
   type OrgMatchReport,
   type OrgChart,
@@ -35,20 +38,36 @@ import {
   layoutChart,
   selectNodes,
   branchNodes,
-  overviewNodes,
+  withAncestors,
   positionTier,
+  orgAssignmentStatus,
 } from "@/lib/org-chart-layout";
 import { exportOrgChart } from "@/lib/org-chart-export";
-import { OrgChartCanvas } from "@/components/org-chart-canvas";
+import {
+  OrgChartCanvas,
+  type OrgChartViewState,
+} from "@/components/org-chart-canvas";
+import { OrgChartControls } from "@/components/org-chart-controls";
 import { OrgChartOverview } from "@/components/org-chart-overview";
-import { OrgChartAdmin } from "@/components/org-chart-admin";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import {
+  OrgChartAdmin,
+  type OrgAdminSection,
+} from "@/components/org-chart-admin";
 import { OrgChartMatching } from "@/components/org-chart-matching";
-import { OrgAssignmentManager } from "@/components/org-chart-assignment";
 
 type View = "overview" | "department" | "branch" | "full";
 const selectClass =
   "h-10 w-full min-w-0 rounded-lg border bg-background px-3 text-sm";
 export default function HrmsOrganisationChart() {
+  const queryClient = useQueryClient();
+  const [tab, setTab] = useState("explore");
+  const [manageSection, setManageSection] =
+    useState<OrgAdminSection>("positions");
+  const [reviewSection, setReviewSection] = useState<
+    OrgAdminSection | "matches"
+  >("drafts");
+  const [assignmentEmployee, setAssignmentEmployee] = useState<number>();
   const chart = useQuery({
     queryKey: ["hrms-organisation-chart", "official"],
     queryFn: fetchOrgChart,
@@ -58,25 +77,47 @@ export default function HrmsOrganisationChart() {
     refetchOnReconnect: true,
   });
   const isReference =
-    import.meta.env.DEV && !!chart.data && !chart.data.positions.length;
+    !!chart.data &&
+    !chart.data.positions.length &&
+    (import.meta.env.DEV || chart.data.canAdmin);
   const [matchingOptions, setMatchingOptions] = useState<OrgMatchOptions>({});
   const [reviewMatching, setReviewMatching] = useState(false);
-  const showMatching =
-    !!chart.data?.canAdmin && (isReference || reviewMatching);
+  const showMatching = !!chart.data?.canAdmin && reviewMatching;
   const matching = useQuery({
     queryKey: ["hrms-organisation-chart", "matching-preview", matchingOptions],
     queryFn: () => fetchOrgMatchingPreview(matchingOptions),
-    enabled: showMatching && !!chart.data?.ready,
+    enabled:
+      !!chart.data?.canAdmin &&
+      !!chart.data.ready &&
+      (showMatching || (tab === "review" && reviewSection === "matches")),
     staleTime: 0,
     refetchOnWindowFocus: true,
     retry: false,
   });
   const reference = useQuery({
-    queryKey: ["hrms-organisation-chart", "reference-preview"],
-    queryFn: fetchOrgReferencePreview,
-    enabled: isReference && !showMatching,
+    queryKey: [
+      "hrms-organisation-chart",
+      "reference-preview",
+      !!chart.data?.canAdmin,
+    ],
+    queryFn: () =>
+      chart.data?.canAdmin
+        ? fetchOrgReference().then(referenceStructurePreview)
+        : fetchOrgReferencePreview(),
+    enabled: isReference,
     retry: false,
   });
+  const adminData = useQuery({
+    queryKey: ["hrms-organisation-chart", "admin"],
+    queryFn: fetchOrgAdmin,
+    enabled: !!chart.data?.canAdmin && !!chart.data.ready,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+  });
+  useEffect(() => {
+    if (chart.data && !chart.data.canAdmin && tab !== "explore")
+      setTab("explore");
+  }, [chart.data?.canAdmin, tab]);
   const displayed = showMatching
     ? matching.data?.chart
     : isReference
@@ -99,10 +140,11 @@ export default function HrmsOrganisationChart() {
     [branch, setBranch] = useState("");
   const [search, setSearch] = useState(""),
     [focusId, setFocusId] = useState<string>();
+  const [searchFocus, setSearchFocus] = useState<string>();
+  const viewCache = useRef(new Map<string, OrgChartViewState>());
   const [selectedId, setSelectedId] = useState<string>(),
     [employeeId, setEmployeeId] = useState<number>();
-  const [admin, setAdmin] = useState(false),
-    [exporting, setExporting] = useState(false),
+  const [exporting, setExporting] = useState(false),
     [exportError, setExportError] = useState("");
   const [exportScope, setExportScope] = useState("current");
   const departments = useMemo(
@@ -150,7 +192,7 @@ export default function HrmsOrganisationChart() {
   const nodes = useMemo(() => {
     const source = all ?? [];
     if (search.trim()) return selectNodes(source, search, "");
-    if (view === "overview") return overviewNodes(source);
+    if (view === "overview") return source;
     if (view === "department") return selectNodes(source, "", activeDepartment);
     if (view === "branch") return branchNodes(source, activeBranch);
     return source;
@@ -187,12 +229,18 @@ export default function HrmsOrganisationChart() {
   function navigate(next: View, id = "") {
     setView(next);
     setViewRevision((v) => v + 1);
-    if (next === "full") setDensity("compact");
     setSearch("");
     setFocusId(undefined);
     setExportError("");
     if (next === "department") setDepartment(id);
     if (next === "branch") setBranch(id);
+  }
+  function clearSearch() {
+    setSearch("");
+    setSearchFocus(undefined);
+  }
+  function selectSearchResult(n: OrgNode) {
+    setSearchFocus(n.id);
   }
   function reveal(n: OrgNode) {
     setSearch("");
@@ -258,6 +306,7 @@ export default function HrmsOrganisationChart() {
     matching.isFetching,
     matching.error,
   ]);
+  const visibleIds = useRef<string[]>([]);
   async function exportChart(kind: "pdf" | "png") {
     setExporting(true);
     setExportError("");
@@ -277,7 +326,7 @@ export default function HrmsOrganisationChart() {
           : search.trim()
             ? selectNodes(source, search, "")
             : view === "overview"
-              ? overviewNodes(source)
+              ? source
               : view === "department"
                 ? selectNodes(source, "", activeDepartment)
                 : view === "branch"
@@ -291,9 +340,11 @@ export default function HrmsOrganisationChart() {
             : label;
       await exportOrgChart(
         layoutChart(
-          selected,
+          exportScope === "full"
+            ? selected
+            : withAncestors(selected, visibleIds.current),
           new Set(),
-          view === "full" ? density : "detailed",
+          view === "full" || view === "overview" ? density : "detailed",
         ),
         kind,
         (showMatching ? "PROPOSED - HR confirmation required · " : "") + scope,
@@ -304,7 +355,6 @@ export default function HrmsOrganisationChart() {
       setExporting(false);
     }
   }
-  const showCanvas = view !== "overview" || !!search.trim();
   const empty = !all?.length;
   return (
     <DashboardShell>
@@ -312,482 +362,722 @@ export default function HrmsOrganisationChart() {
         title="Company Organisation Chart"
         icon={<Network className="h-5 w-5" />}
       />
-      <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="max-w-2xl text-sm text-muted-foreground">
-            Explore company leadership, departments and reporting relationships.
-          </p>
-          <div className="mt-3 flex flex-wrap gap-2 text-xs" data-org-stats>
-            <span className="rounded-full border bg-card px-3 py-1.5">
-              <strong>{all?.length ?? 0}</strong> positions
-            </span>
-            <span className="rounded-full border bg-card px-3 py-1.5">
-              <strong>
-                {all?.reduce((sum, n) => sum + n.occupants.length, 0) ?? 0}
-              </strong>{" "}
-              {showMatching
-                ? "employees shown (preview)"
-                : "assigned employees"}
-            </span>
-            <span className="rounded-full border bg-card px-3 py-1.5">
-              <strong>{all?.filter((n) => n.vacant).length ?? 0}</strong>{" "}
-              {showMatching
-                ? "unmatched preview positions"
-                : isReference
-                  ? "unassigned reference positions"
-                  : "vacant positions"}
-            </span>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-2">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-muted-foreground">
+          Explore reporting lines, prepare changes, and review approvals.
+        </p>
+        <div className="flex gap-2">
           <Button asChild variant="outline" size="sm">
             <Link href="/hrms/employees">Employee Directory</Link>
           </Button>
           <Button
             variant="outline"
             size="sm"
-            onClick={() => {
-              void chart.refetch();
-              if (showMatching) void matching.refetch();
-              else if (isReference) void reference.refetch();
-            }}
             disabled={chart.isFetching}
+            onClick={() => {
+              void queryClient.invalidateQueries({
+                queryKey: ["hrms-organisation-chart"],
+              });
+            }}
           >
             <RefreshCw className="mr-1 h-4 w-4" />
             Refresh
           </Button>
-          {chart.data?.canAdmin && chart.data.ready && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setAdmin(!admin)}
-            >
-              {admin ? "View official chart" : "HR administration"}
-            </Button>
-          )}
         </div>
       </div>
       {chart.isLoading && <p role="status">Loading organisation chart…</p>}
-      {placementNotice && (
-        <p role="status" className="rounded-lg border p-3 text-sm">
-          {placementNotice}
-        </p>
-      )}
       {chart.error && (
         <p
           role="alert"
-          className="mb-4 rounded-lg border border-destructive p-4 text-sm text-destructive"
+          className="mb-3 rounded border border-destructive p-3 text-sm"
         >
           {chart.error.message}
         </p>
       )}
-      {chart.data && !chart.data.ready && (
-        <p className="mb-4 rounded-xl border p-4">
-          Organisation chart setup is pending. Contact HR for availability.
-        </p>
-      )}
-      {isReference && !admin && (
+      {chart.data && (
         <div
-          data-org-reference
-          className="mb-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+          data-org-status
+          data-org-reference={isReference ? "" : undefined}
+          role="status"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-sm"
         >
-          <p className="font-semibold">
-            {showMatching
-              ? "Employee Directory Matching Preview — Not Yet Approved"
-              : "Reference Structure — Not Yet Approved"}
-          </p>
-          <p className="mt-1 text-xs leading-relaxed">
-            {showMatching
-              ? "Real Directory names are shown only for unique title/context matches. These are proposed placements, not saved assignments. HR must confirm the bulk preview before any assignment or initial structure is written."
-              : "Development preview of the 2026 hierarchy. No employee names are imported from the PDF. HR must approve reporting links and placements."}
-          </p>
-        </div>
-      )}
-      {showMatching && matching.isLoading && (
-        <p role="status">Matching saved Employee Directory records…</p>
-      )}
-      {showMatching && matching.error && (
-        <p role="alert">{matching.error.message} Use Refresh to retry.</p>
-      )}
-      {isReference && !showMatching && reference.isLoading && (
-        <p role="status">Loading reference structure…</p>
-      )}
-      {isReference && reference.error && (
-        <p role="alert">{reference.error.message} Use Refresh to retry.</p>
-      )}
-      {displayed?.ready &&
-        (admin && chart.data?.canAdmin ? (
-          <OrgChartAdmin chart={chart.data} />
-        ) : (
-          <>
-            {chart.data?.canAdmin && !isReference && (
+          <span>
+            {!chart.data.ready
+              ? "Organisation chart setup is pending."
+              : showMatching
+                ? "Employee matching preview · HR approval required"
+                : isReference
+                  ? "2026 reference preview · not approved"
+                  : chart.data.positions.length
+                    ? "Approved organisation structure"
+                    : "No approved organisation structure yet."}
+            {tab === "explore" && chart.data.ready && (
+              <span className="ml-2 text-xs text-muted-foreground">
+                {isReference || showMatching
+                  ? `${all?.length ?? 0} preview positions · ${chart.data.positions.length} approved positions`
+                  : `${chart.data.positions.length} positions · ${chart.data.positions.reduce((total, n) => total + n.occupants.length, 0)} assigned employees`}
+              </span>
+            )}
+            {placementNotice && (
+              <span className="ml-2 text-xs">{placementNotice}</span>
+            )}
+          </span>
+          {chart.data.canAdmin &&
+            chart.data.ready &&
+            chart.data.positions.length === 0 && (
               <Button
-                type="button"
                 size="sm"
                 variant="outline"
                 onClick={() => {
-                  setReviewMatching(!reviewMatching);
-                  setMatchingOptions({});
+                  setReviewSection("reference");
+                  setTab("review");
                 }}
               >
-                {reviewMatching
-                  ? "Return to approved chart"
-                  : "Review automatic Directory matching"}
+                Review 2026 Reference Structure
               </Button>
             )}
-            {showMatching && matching.data && (
-              <OrgChartMatching
-                report={matching.data}
-                options={matchingOptions}
-                onChange={(v) => {
-                  setMatchingOptions(v);
-                  navigate("overview");
-                }}
-                initialOpen={reviewMatching}
-                onApplied={() => {
-                  setMatchingOptions({});
-                  setReviewMatching(false);
-                  void chart.refetch();
+          {showMatching && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setReviewMatching(false);
+                viewCache.current.clear();
+                navigate("overview");
+              }}
+            >
+              Return to approved chart
+            </Button>
+          )}
+        </div>
+      )}
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList
+          aria-label="Organisation tasks"
+          className={
+            "mb-3 grid h-auto w-full sm:w-auto " +
+            (chart.data?.canAdmin ? "grid-cols-3" : "grid-cols-1")
+          }
+        >
+          <TabsTrigger
+            className="whitespace-normal px-2 py-2 text-xs sm:text-sm"
+            value="explore"
+          >
+            Explore Organisation
+          </TabsTrigger>
+          {chart.data?.canAdmin && chart.data.ready && (
+            <>
+              <TabsTrigger
+                className="whitespace-normal px-2 py-2 text-xs sm:text-sm"
+                value="manage"
+              >
+                Manage Structure
+              </TabsTrigger>
+              <TabsTrigger
+                className="whitespace-normal px-2 py-2 text-xs sm:text-sm"
+                value="review"
+              >
+                Review &amp; Approve
+              </TabsTrigger>
+            </>
+          )}
+        </TabsList>
+        {chart.data?.canAdmin && tab !== "explore" && (
+          <div
+            data-org-kpis
+            className="mb-4 grid grid-cols-2 gap-2 lg:grid-cols-5"
+          >
+            {[
+              [
+                "Approved organisational positions",
+                chart.data.positions.length,
+              ],
+              [
+                "Assigned employees",
+                new Set(
+                  chart.data.positions.flatMap((n) =>
+                    n.occupants.map((e) => e.id),
+                  ),
+                ).size,
+              ],
+              [
+                "Vacant positions",
+                chart.data.positions.filter((n) => n.vacant).length,
+              ],
+              [
+                "Pending approvals",
+                adminData.data?.changes.filter((c) => c.status === "draft")
+                  .length ?? "…",
+              ],
+              [
+                "Unmatched eligible employees",
+                adminData.data?.summary.unassignedEligibleEmployees ?? "…",
+              ],
+            ].map(([label, value]) => (
+              <div key={label} className="rounded-xl border bg-card p-3">
+                <p className="text-xs text-muted-foreground">{label}</p>
+                <p className="mt-1 text-xl font-semibold">{value}</p>
+              </div>
+            ))}
+          </div>
+        )}
+        {chart.data?.canAdmin && chart.data.ready && (
+          <>
+            <TabsContent value="manage">
+              <p className="mb-3 text-sm text-muted-foreground">
+                Changes are saved as drafts. Submit them to Review &amp; Approve
+                before they affect the official chart.
+              </p>
+              <div
+                className="mb-4 flex flex-wrap gap-2"
+                aria-label="Structure management tasks"
+              >
+                {[
+                  ["departments", "Departments"],
+                  ["positions", "Organisational Positions"],
+                  ["relationships", "Reporting Relationships"],
+                  ["assignments", "Employee Assignments"],
+                ].map(([value, label]) => (
+                  <Button
+                    key={value}
+                    size="sm"
+                    variant={manageSection === value ? "default" : "outline"}
+                    onClick={() => setManageSection(value as OrgAdminSection)}
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </div>
+              <OrgChartAdmin
+                chart={chart.data}
+                section={manageSection}
+                initialEmployeeId={assignmentEmployee}
+                onDraftPrepared={() => {
+                  setReviewSection("drafts");
+                  setTab("review");
                 }}
               />
-            )}
-            {chart.data?.canAdmin && chart.data.ready && (
-              <OrgAssignmentManager collapsible />
-            )}
-            <nav
-              aria-label="Organisation views"
-              className="mb-3 flex flex-wrap items-end gap-3 rounded-2xl border bg-card p-3"
-            >
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  variant={
-                    view === "overview" && !search ? "default" : "outline"
-                  }
-                  onClick={() => navigate("overview")}
-                >
-                  Company Overview
-                </Button>
-                <Button
-                  size="sm"
-                  variant={view === "full" && !search ? "default" : "outline"}
-                  onClick={() => navigate("full")}
-                >
-                  View Full Organisation Chart
-                </Button>
-              </div>
-              <div>
-                <Label
-                  htmlFor="org-layout-mode"
-                  className="mb-1 block text-xs text-muted-foreground"
-                >
-                  Chart layout
-                </Label>
-                <select
-                  id="org-layout-mode"
-                  className={selectClass}
-                  value={
-                    view === "department" || view === "branch"
-                      ? "focus"
-                      : density
-                  }
-                  onChange={(e) => {
-                    if (e.target.value === "focus")
-                      navigate("department", activeDepartment);
-                    else {
-                      navigate("full");
-                      setDensity(e.target.value as "compact" | "detailed");
+            </TabsContent>
+            <TabsContent value="review">
+              <div
+                className="mb-4 flex flex-wrap gap-2"
+                aria-label="Approval review queues"
+              >
+                {[
+                  ["drafts", "Pending Changes"],
+                  ["matches", "Directory Matches"],
+                  ["issues", "Assignment Issues"],
+                  ["reference", "Reference Structure"],
+                  ["audit", "Audit Trail"],
+                ].map(([value, label]) => (
+                  <Button
+                    key={value}
+                    size="sm"
+                    variant={reviewSection === value ? "default" : "outline"}
+                    onClick={() =>
+                      setReviewSection(value as OrgAdminSection | "matches")
                     }
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </div>
+              {reviewSection === "matches" ? (
+                <>
+                  {matching.isLoading && (
+                    <p role="status">
+                      Matching saved Employee Directory records…
+                    </p>
+                  )}
+                  {matching.error && (
+                    <p role="alert">{matching.error.message}</p>
+                  )}
+                  {matching.data && (
+                    <OrgChartMatching
+                      report={matching.data}
+                      options={matchingOptions}
+                      onChange={setMatchingOptions}
+                      rejectedEmployeeIds={(adminData.data?.changes ?? [])
+                        .filter(
+                          (c) =>
+                            c.status === "rejected" &&
+                            c.title.startsWith(
+                              "Employee Directory bulk matching",
+                            ),
+                        )
+                        .flatMap((c) =>
+                          c.operations.flatMap((op) =>
+                            op.type === "assign" &&
+                            op.matchingRule &&
+                            matching.data!.matches.some(
+                              (m) =>
+                                m.employee.id === op.assignment.employeeId &&
+                                m.positionId === op.assignment.positionId &&
+                                m.positionTitle ===
+                                  op.matchingRule!.targetTitle &&
+                                m.employee.position ===
+                                  op.matchingRule!.sourceTitle &&
+                                m.employee.departmentId ===
+                                  op.matchingRule!.departmentId &&
+                                m.employee.subDepartmentId ===
+                                  op.matchingRule!.subDepartmentId,
+                            )
+                              ? [op.assignment.employeeId]
+                              : [],
+                          ),
+                        )}
+                      initialOpen
+                      onPreview={() => {
+                        setReviewMatching(true);
+                        viewCache.current.clear();
+                        navigate("overview");
+                        setTab("explore");
+                      }}
+                      onResolve={(id) => {
+                        setAssignmentEmployee(id);
+                        setManageSection("assignments");
+                        setTab("manage");
+                      }}
+                      onApplied={() => {
+                        setMatchingOptions({});
+                        setReviewMatching(false);
+                        viewCache.current.clear();
+                        navigate("overview");
+                        setTab("explore");
+                        void chart.refetch();
+                      }}
+                    />
+                  )}
+                </>
+              ) : (
+                <OrgChartAdmin
+                  chart={chart.data}
+                  section={reviewSection}
+                  onApplied={() => {
+                    viewCache.current.clear();
+                    setReviewMatching(false);
+                    navigate("overview");
                   }}
+                  onDraftPrepared={() => setReviewSection("drafts")}
+                  onResolve={(id) => {
+                    setAssignmentEmployee(id);
+                    setManageSection("assignments");
+                    setTab("manage");
+                  }}
+                />
+              )}
+            </TabsContent>
+          </>
+        )}
+        <TabsContent value="explore">
+          {isReference && reference.isLoading && (
+            <p role="status">Loading reference structure…</p>
+          )}
+          {isReference && reference.error && (
+            <p role="alert">{reference.error.message}</p>
+          )}
+          {showMatching && matching.error && (
+            <p role="alert">{matching.error.message}</p>
+          )}
+          {displayed?.ready && (
+            <>
+              <OrgChartControls label="Search, filters and export">
+                <nav
+                  aria-label="Organisation views"
+                  className="mb-3 flex flex-wrap items-end gap-3 rounded-2xl border bg-card p-3"
                 >
-                  <option value="compact">Compact</option>
-                  <option value="detailed">Detailed</option>
-                  <option value="focus">Department Focus</option>
-                </select>
-              </div>
-              <div className="grid min-w-0 flex-1 basis-[360px] gap-3 sm:grid-cols-2">
-                <div>
-                  <Label
-                    htmlFor="org-branch"
-                    className="mb-1 block text-xs text-muted-foreground"
-                  >
-                    Executive branch
-                  </Label>
-                  <select
-                    id="org-branch"
-                    className={selectClass}
-                    value={view === "branch" ? activeBranch : ""}
-                    onChange={(e) =>
-                      e.target.value
-                        ? navigate("branch", e.target.value)
-                        : navigate("overview")
-                    }
-                  >
-                    <option value="">Company Overview</option>
-                    {branches.map((n) => (
-                      <option key={n.id} value={n.id}>
-                        {n.title}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <Label
-                    htmlFor="org-filter"
-                    className="mb-1 block text-xs text-muted-foreground"
-                  >
-                    Department
-                  </Label>
-                  <select
-                    id="org-filter"
-                    className={selectClass}
-                    value={view === "department" ? activeDepartment : ""}
-                    onChange={(e) =>
-                      e.target.value
-                        ? navigate("department", e.target.value)
-                        : navigate("overview")
-                    }
-                  >
-                    <option value="">Company Overview</option>
-                    {departments.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </nav>
-            <div className="mb-4 flex flex-wrap items-end gap-3 rounded-2xl border bg-card p-4">
-              <div className="min-w-0 flex-1 basis-64">
-                <Label
-                  htmlFor="org-search"
-                  className="mb-1 block text-xs text-muted-foreground"
-                >
-                  Find an employee or position
-                </Label>
-                <div className="relative">
-                  <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    id="org-search"
-                    className="pl-9 pr-10"
-                    value={search}
-                    onChange={(e) => {
-                      setSearch(e.target.value);
-                      setFocusId(undefined);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && results[0]) reveal(results[0]);
-                      if (e.key === "Escape") setSearch("");
-                    }}
-                    placeholder="Search across the whole company"
-                    aria-controls="org-search-results"
-                  />
-                  {search && (
-                    <button
-                      aria-label="Clear search"
-                      className="absolute right-2 top-2 rounded p-1"
-                      onClick={() => setSearch("")}
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant={
+                        view === "overview" && !search ? "default" : "outline"
+                      }
+                      onClick={() => navigate("overview")}
                     >
-                      <X className="h-4 w-4" />
-                    </button>
+                      Company Overview
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={
+                        view === "full" && !search ? "default" : "outline"
+                      }
+                      onClick={() => navigate("full")}
+                    >
+                      View Full Organisation Chart
+                    </Button>
+                  </div>
+                  <div>
+                    <Label
+                      htmlFor="org-layout-mode"
+                      className="mb-1 block text-xs text-muted-foreground"
+                    >
+                      Chart layout
+                    </Label>
+                    <select
+                      id="org-layout-mode"
+                      className={selectClass}
+                      value={
+                        view === "department" || view === "branch"
+                          ? "focus"
+                          : density
+                      }
+                      onChange={(e) => {
+                        if (e.target.value === "focus")
+                          navigate("department", activeDepartment);
+                        else {
+                          if (view !== "full" && view !== "overview")
+                            navigate("full");
+                          setDensity(e.target.value as "compact" | "detailed");
+                        }
+                      }}
+                    >
+                      <option value="compact">Compact</option>
+                      <option value="detailed">Detailed</option>
+                      <option value="focus">Department Focus</option>
+                    </select>
+                  </div>
+                  <div className="grid min-w-0 flex-1 basis-[360px] gap-3 sm:grid-cols-2">
+                    <div>
+                      <Label
+                        htmlFor="org-branch"
+                        className="mb-1 block text-xs text-muted-foreground"
+                      >
+                        Executive branch
+                      </Label>
+                      <select
+                        id="org-branch"
+                        className={selectClass}
+                        value={view === "branch" ? activeBranch : ""}
+                        onChange={(e) =>
+                          e.target.value
+                            ? navigate("branch", e.target.value)
+                            : navigate("overview")
+                        }
+                      >
+                        <option value="">Company Overview</option>
+                        {branches.map((n) => (
+                          <option key={n.id} value={n.id}>
+                            {n.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <Label
+                        htmlFor="org-filter"
+                        className="mb-1 block text-xs text-muted-foreground"
+                      >
+                        Department
+                      </Label>
+                      <select
+                        id="org-filter"
+                        className={selectClass}
+                        value={view === "department" ? activeDepartment : ""}
+                        onChange={(e) =>
+                          e.target.value
+                            ? navigate("department", e.target.value)
+                            : navigate("overview")
+                        }
+                      >
+                        <option value="">Company Overview</option>
+                        {departments.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </nav>
+                <div className="mb-4 flex flex-wrap items-end gap-3 rounded-2xl border bg-card p-4">
+                  <div className="min-w-0 flex-1 basis-64">
+                    <Label
+                      htmlFor="org-search"
+                      className="mb-1 block text-xs text-muted-foreground"
+                    >
+                      Find an employee or position
+                    </Label>
+                    <div className="relative">
+                      <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+                      <Input
+                        id="org-search"
+                        className="pl-9 pr-32"
+                        value={search}
+                        onChange={(e) => {
+                          setSearch(e.target.value);
+                          setSearchFocus(undefined);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && results[0])
+                            selectSearchResult(results[0]);
+                          if (e.key === "Escape") clearSearch();
+                        }}
+                        placeholder="Search across the whole company"
+                        aria-controls="org-search-results"
+                      />
+                      {search && (
+                        <button
+                          aria-label="Clear Search"
+                          className="absolute right-2 top-2 flex items-center gap-1 rounded bg-background px-2 py-1 text-xs text-primary"
+                          onClick={clearSearch}
+                        >
+                          <X className="h-4 w-4" /> Clear Search
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="min-w-0 basis-44">
+                    <Label
+                      htmlFor="org-export-scope"
+                      className="mb-1 block text-xs text-muted-foreground"
+                    >
+                      Export scope
+                    </Label>
+                    <select
+                      id="org-export-scope"
+                      className={selectClass}
+                      value={exportScope}
+                      onChange={(e) => setExportScope(e.target.value)}
+                    >
+                      <option value="current">Current view</option>
+                      <option value="full">Full organisation</option>
+                    </select>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="outline"
+                      disabled={
+                        exporting ||
+                        empty ||
+                        chart.isError ||
+                        (!nodes.length && exportScope === "current")
+                      }
+                      onClick={() => void exportChart("pdf")}
+                    >
+                      <FileDown className="mr-1 h-4 w-4" />
+                      Export PDF
+                    </Button>
+                    <Button
+                      variant="outline"
+                      disabled={
+                        exporting ||
+                        empty ||
+                        chart.isError ||
+                        (!nodes.length && exportScope === "current")
+                      }
+                      onClick={() => void exportChart("png")}
+                    >
+                      <ImageDown className="mr-1 h-4 w-4" />
+                      Export PNG
+                    </Button>
+                  </div>
+                </div>
+              </OrgChartControls>
+              {search.trim() && (
+                <div
+                  id="org-search-results"
+                  className="mb-4 rounded-xl border bg-card p-4"
+                >
+                  <p role="status" className="mb-2 text-sm font-medium">
+                    {results.length} matching position(s). Select a result to
+                    reveal its reporting context.
+                  </p>
+                  <ul className="max-h-64 space-y-1 overflow-auto">
+                    {results.slice(0, 20).map((n) => (
+                      <li key={n.id}>
+                        <button
+                          data-search-result={n.id}
+                          className="w-full rounded-lg p-3 text-left text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary"
+                          onClick={() => selectSearchResult(n)}
+                        >
+                          <strong>{n.title}</strong>
+                          <span className="mt-1 block text-muted-foreground">
+                            {n.occupants
+                              .map(
+                                (e) =>
+                                  `${e.fullName} · ${orgAssignmentStatus(n, e).label}`,
+                              )
+                              .join(", ") || "Unassigned"}{" "}
+                            · {n.departmentName ?? "Company-wide"}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                  {results.length > 20 && (
+                    <p className="mt-2 text-xs">
+                      Showing the first 20 matches. Refine your search to narrow
+                      the results.
+                    </p>
                   )}
                 </div>
-              </div>
-              <div className="min-w-0 basis-44">
-                <Label
-                  htmlFor="org-export-scope"
-                  className="mb-1 block text-xs text-muted-foreground"
-                >
-                  Export scope
-                </Label>
-                <select
-                  id="org-export-scope"
-                  className={selectClass}
-                  value={exportScope}
-                  onChange={(e) => setExportScope(e.target.value)}
-                >
-                  <option value="current">Current view</option>
-                  <option value="full">Full organisation</option>
-                </select>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  variant="outline"
-                  disabled={
-                    exporting ||
-                    empty ||
-                    chart.isError ||
-                    (!nodes.length && exportScope === "current")
-                  }
-                  onClick={() => void exportChart("pdf")}
-                >
-                  <FileDown className="mr-1 h-4 w-4" />
-                  Export PDF
-                </Button>
-                <Button
-                  variant="outline"
-                  disabled={
-                    exporting ||
-                    empty ||
-                    chart.isError ||
-                    (!nodes.length && exportScope === "current")
-                  }
-                  onClick={() => void exportChart("png")}
-                >
-                  <ImageDown className="mr-1 h-4 w-4" />
-                  Export PNG
-                </Button>
-              </div>
-            </div>
-            {search.trim() && (
-              <div
-                id="org-search-results"
-                className="mb-4 rounded-xl border bg-card p-4"
-              >
-                <p role="status" className="mb-2 text-sm font-medium">
-                  {results.length} matching position(s). Select a result to
-                  reveal its reporting context.
+              )}
+              {exporting && (
+                <p role="status" className="mb-3 text-sm">
+                  Preparing complete selected chart…
                 </p>
-                <ul className="max-h-64 space-y-1 overflow-auto">
-                  {results.slice(0, 20).map((n) => (
-                    <li key={n.id}>
+              )}
+              {exportError && (
+                <p role="alert" className="mb-3 text-sm text-destructive">
+                  {exportError}
+                </p>
+              )}
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <p className="flex items-center gap-2 text-sm font-medium">
+                  <GitBranch className="h-4 w-4 text-primary" />
+                  {search.trim() ? "Search results" : label}
+                  <span className="font-normal text-muted-foreground">
+                    · {nodes.length} positions
+                    {" including reporting context"}
+                  </span>
+                </p>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => navigate("overview")}
+                >
+                  <ArrowLeft className="mr-1 h-3 w-3" />
+                  Reset to overview
+                </Button>
+              </div>
+              {!!reportingContext.length && (
+                <ol
+                  aria-label="Reporting context"
+                  className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground"
+                >
+                  {reportingContext.map((n, i) => (
+                    <li key={n.id} className="flex items-center gap-2">
+                      {i > 0 && <span aria-hidden>›</span>}
                       <button
-                        data-search-result={n.id}
-                        className="w-full rounded-lg p-3 text-left text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary"
+                        className="text-left hover:text-primary hover:underline"
                         onClick={() => reveal(n)}
                       >
-                        <strong>{n.title}</strong>
-                        <span className="mt-1 block text-muted-foreground">
-                          {n.occupants.map((e) => e.fullName).join(", ") ||
-                            "Unassigned"}{" "}
-                          · {n.departmentName ?? "Company-wide"}
-                        </span>
+                        {n.title}
                       </button>
                     </li>
                   ))}
+                </ol>
+              )}
+              {empty ? (
+                <div className="rounded-2xl border bg-card p-10 text-center">
+                  <Network className="mx-auto mb-3 h-9 w-9 text-primary" />
+                  <p>No approved organisation structure yet.</p>
+                </div>
+              ) : !nodes.length ? (
+                <p role="status" className="rounded-xl border p-6">
+                  No matching employees or positions.
+                </p>
+              ) : (
+                <div
+                  data-org-overview={
+                    view === "overview" && !search.trim() ? "" : undefined
+                  }
+                >
+                  <OrgChartCanvas
+                    key={`${view}:${activeDepartment}:${activeBranch}:${search.trim() ? `search:${search.trim()}` : "normal"}:${viewRevision}`}
+                    nodes={nodes}
+                    density={
+                      view === "full" || view === "overview"
+                        ? density
+                        : "detailed"
+                    }
+                    initialDepth={search.trim() || view === "full" ? "all" : 2}
+                    contextRoots={
+                      search.trim()
+                        ? []
+                        : view === "department"
+                          ? nodes
+                              .filter(
+                                (n) =>
+                                  String(n.departmentId) === activeDepartment &&
+                                  String(
+                                    nodes.find((p) => p.id === n.parentId)
+                                      ?.departmentId,
+                                  ) !== activeDepartment,
+                              )
+                              .map((n) => n.id)
+                          : view === "branch"
+                            ? [activeBranch]
+                            : []
+                    }
+                    onVisibleChange={(ids) => {
+                      visibleIds.current = ids;
+                    }}
+                    initialState={
+                      search.trim()
+                        ? undefined
+                        : viewCache.current.get(
+                            `${view}:${activeDepartment}:${activeBranch}:${viewRevision}`,
+                          )
+                    }
+                    onSnapshot={
+                      search.trim()
+                        ? undefined
+                        : (snapshot) =>
+                            viewCache.current.set(
+                              `${view}:${activeDepartment}:${activeBranch}:${viewRevision}`,
+                              snapshot,
+                            )
+                    }
+                    focusId={
+                      search.trim()
+                        ? results.some((n) => n.id === searchFocus)
+                          ? searchFocus
+                          : results[0]?.id
+                        : focusId
+                    }
+                    anchorId={anchor?.id}
+                    label={search.trim() ? `Search: ${search.trim()}` : label}
+                    onEmployee={(e) => setEmployeeId(e.id)}
+                    onPosition={(n) => setSelectedId(n.id)}
+                  />
+                  {view === "overview" && !search.trim() && (
+                    <OrgChartOverview
+                      nodes={all ?? []}
+                      onDepartment={(id) => navigate("department", id)}
+                      onBranch={(id) => navigate("branch", id)}
+                    />
+                  )}
+                </div>
+              )}
+              <details className="mt-5 rounded-xl border bg-card p-4">
+                <summary className="cursor-pointer text-sm font-semibold">
+                  Accessible organisation list
+                </summary>
+                <ul className="mt-3 space-y-3 text-sm">
+                  {nodes.map((n) => (
+                    <li key={n.id}>
+                      <button
+                        className="text-left font-semibold text-primary underline"
+                        onClick={() => setSelectedId(n.id)}
+                      >
+                        {n.title}
+                      </button>{" "}
+                      · {n.departmentName ?? "Company-wide"}
+                      <p className="text-muted-foreground">
+                        Reports to{" "}
+                        {all?.find((p) => p.id === n.parentId)?.title ??
+                          "company root"}
+                      </p>
+                      <p>
+                        {n.occupants
+                          .map(
+                            (e) =>
+                              `${e.fullName} · ${orgAssignmentStatus(n, e).label}`,
+                          )
+                          .join(", ") ||
+                          (n.requiresReview
+                            ? "Placement review required"
+                            : orgAssignmentStatus(n).label)}
+                      </p>
+                    </li>
+                  ))}
                 </ul>
-                {results.length > 20 && (
-                  <p className="mt-2 text-xs">
-                    Showing the first 20 matches. Refine your search to narrow
-                    the results.
-                  </p>
-                )}
-              </div>
-            )}
-            {exporting && (
-              <p role="status" className="mb-3 text-sm">
-                Preparing complete selected chart…
-              </p>
-            )}
-            {exportError && (
-              <p role="alert" className="mb-3 text-sm text-destructive">
-                {exportError}
-              </p>
-            )}
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <p className="flex items-center gap-2 text-sm font-medium">
-                <GitBranch className="h-4 w-4 text-primary" />
-                {search.trim() ? "Search results" : label}
-                <span className="font-normal text-muted-foreground">
-                  · {nodes.length} positions
-                  {showCanvas ? " including reporting context" : ""}
-                </span>
-              </p>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => navigate("overview")}
-              >
-                <ArrowLeft className="mr-1 h-3 w-3" />
-                Reset to overview
-              </Button>
-            </div>
-            {!!reportingContext.length && (
-              <ol
-                aria-label="Reporting context"
-                className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground"
-              >
-                {reportingContext.map((n, i) => (
-                  <li key={n.id} className="flex items-center gap-2">
-                    {i > 0 && <span aria-hidden>›</span>}
-                    <button
-                      className="text-left hover:text-primary hover:underline"
-                      onClick={() => reveal(n)}
-                    >
-                      {n.title}
-                    </button>
-                  </li>
-                ))}
-              </ol>
-            )}
-            {empty ? (
-              <div className="rounded-2xl border bg-card p-10 text-center">
-                <Network className="mx-auto mb-3 h-9 w-9 text-primary" />
-                <p>No approved organisation structure yet.</p>
-              </div>
-            ) : !nodes.length ? (
-              <p role="status" className="rounded-xl border p-6">
-                No matching employees or positions.
-              </p>
-            ) : showCanvas ? (
-              <OrgChartCanvas
-                key={`${view}:${activeDepartment}:${activeBranch}:${search}:${viewRevision}`}
-                nodes={nodes}
-                density={
-                  view === "full" && !search.trim() ? density : "detailed"
-                }
-                onResetLayout={() => {
-                  setFocusId(undefined);
-                  setDensity("compact");
-                }}
-                focusId={focusId}
-                anchorId={anchor?.id}
-                label={label}
-                onEmployee={(e) => setEmployeeId(e.id)}
-                onPosition={(n) => setSelectedId(n.id)}
-              />
-            ) : (
-              <OrgChartOverview
-                nodes={all ?? []}
-                onDepartment={(id) => navigate("department", id)}
-                onBranch={(id) => navigate("branch", id)}
-                onPosition={(n) => setSelectedId(n.id)}
-              />
-            )}
-            <details className="mt-5 rounded-xl border bg-card p-4">
-              <summary className="cursor-pointer text-sm font-semibold">
-                Accessible organisation list
-              </summary>
-              <ul className="mt-3 space-y-3 text-sm">
-                {nodes.map((n) => (
-                  <li key={n.id}>
-                    <button
-                      className="text-left font-semibold text-primary underline"
-                      onClick={() => setSelectedId(n.id)}
-                    >
-                      {n.title}
-                    </button>{" "}
-                    · {n.departmentName ?? "Company-wide"}
-                    <p className="text-muted-foreground">
-                      Reports to{" "}
-                      {all?.find((p) => p.id === n.parentId)?.title ??
-                        "company root"}
-                    </p>
-                    <p>
-                      {n.occupants.map((e) => e.fullName).join(", ") ||
-                        (n.requiresReview
-                          ? "Placement review required"
-                          : isReference
-                            ? "Unassigned · reference only"
-                            : "Vacant")}
-                    </p>
-                  </li>
-                ))}
-              </ul>
-            </details>
-          </>
-        ))}
+              </details>
+            </>
+          )}
+        </TabsContent>
+      </Tabs>
       <Dialog
         open={!!selected}
         onOpenChange={(open) => {
@@ -829,11 +1119,13 @@ export default function HrmsOrganisationChart() {
                   ? "Proposed Directory match — not approved"
                   : selected?.requiresReview
                     ? "Placement review required — HR must resolve conflicting assignments"
-                    : selected?.vacant
-                      ? isReference
-                        ? "Unassigned reference position — HR approval pending"
-                        : "Vacant"
-                      : "Occupied"}
+                    : selected?.matchingPreview && !selected.occupants.length
+                      ? "Unmatched position — HR review required"
+                      : selected?.vacant
+                        ? isReference
+                          ? "Unassigned reference position — HR approval pending"
+                          : "Vacant"
+                        : "Approved assignment"}
                 {selected?.openPlaces
                   ? ` · ${selected.openPlaces} open place(s)`
                   : ""}
@@ -841,7 +1133,9 @@ export default function HrmsOrganisationChart() {
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">
-                Assigned employees
+                {selected?.matchingPreview
+                  ? "Employees shown — check assignment status"
+                  : "Assigned employees"}
               </dt>
               <dd className="mt-2 space-y-2">
                 {selected?.occupants.length
@@ -858,7 +1152,12 @@ export default function HrmsOrganisationChart() {
                             className="h-10 w-10 rounded-full object-cover"
                           />
                         )}
-                        {e.fullName}
+                        <span>
+                          {e.fullName}
+                          <span className="mt-1 block text-xs text-muted-foreground">
+                            {orgAssignmentStatus(selected!, e).label}
+                          </span>
+                        </span>
                       </button>
                     ))
                   : "No employee assigned"}
