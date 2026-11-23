@@ -4,7 +4,11 @@ import { AnnualTrainingDashboard } from "@/components/annual-training-dashboard"
 import { SatisfactionSections } from "@/components/satisfaction-sections";
 import { SatisfactionDashboard } from "@/components/satisfaction-dashboard";
 import { useSurveyRound } from "@/hooks/use-survey-round";
-import { getRoundSections } from "@/lib/hrms-api";
+import {
+  getRoundSections,
+  RECRUITMENT_STATUS_LABEL,
+  type RecruitmentStatus,
+} from "@/lib/hrms-api";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { useMemo, useState } from "react";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
@@ -19,7 +23,6 @@ import {
   Send,
   Smile,
   Frown,
-  CheckCircle2,
   CalendarClock,
   Info,
 } from "lucide-react";
@@ -71,7 +74,6 @@ import {
   DashboardHeader,
   SegmentedControl,
   EmptyState,
-  EmptyCard,
   SectionHeader,
   FilterBar,
   FilterSelect,
@@ -191,7 +193,7 @@ interface DashboardData {
     }[];
   };
   headcount: {
-    headcountByYear: { year: number; value: number }[];
+    headcountByYear: { year: number; value: number; complete?: boolean }[];
     hiresByYear: { year: number; hires: number }[];
     exitsByYear: { year: number; exits: number }[];
     onboardingByDeptYear: { year: number; department: string; value: number }[];
@@ -324,14 +326,94 @@ interface DashboardData {
  * values, not English. Every place this dashboard shows one goes through here,
  * so a chart axis never reads "on_hold" at a person.
  */
-const STATUS_LABEL: Record<string, string> = {
-  open: "Open",
-  completed: "Completed",
-  on_hold: "On Hold",
-  not_completed: "Not Completed",
-  cancelled: "Cancelled",
-};
-const statusLabel = (s: string) => STATUS_LABEL[s] ?? s;
+const statusLabel = (status: string) =>
+  Object.hasOwn(RECRUITMENT_STATUS_LABEL, status)
+    ? RECRUITMENT_STATUS_LABEL[status as RecruitmentStatus]
+    : status;
+
+type RequisitionStatusFilter =
+  | "all"
+  | Extract<RecruitmentStatus, "open" | "on_hold" | "cancelled">;
+const REQUISITION_STATUS_OPTIONS: {
+  value: RequisitionStatusFilter;
+  label: string;
+}[] = [
+  { value: "all", label: "All" },
+  { value: "open", label: statusLabel("open") },
+  { value: "on_hold", label: statusLabel("on_hold") },
+  { value: "cancelled", label: statusLabel("cancelled") },
+];
+
+function OutstandingRequisitionsTable({
+  requisitions = [],
+  loading,
+}: {
+  requisitions: DashboardData["hiring"]["openRequisitions"];
+  loading: boolean;
+}) {
+  const [status, setStatus] = useState<RequisitionStatusFilter>("open");
+  const rows = loading
+    ? []
+    : requisitions.filter((request) => status === "all" || request.status === status);
+
+  return (
+    <ReportCard title="Requisitions Not Completed" className="mt-3">
+      <div className="mb-3 flex">
+        <SegmentedControl<RequisitionStatusFilter>
+          label="Requisition status"
+          value={status}
+          onChange={setStatus}
+          options={REQUISITION_STATUS_OPTIONS}
+        />
+      </div>
+      <div className="overflow-x-auto" aria-busy={loading}>
+        <DataTable
+          cols={[
+            "RRF No",
+            "Company",
+            "Position",
+            "Work Location",
+            "Department",
+            "Grade",
+            "Heads",
+            "Requested By",
+            "Requested",
+            "Deadline",
+            "Days Open",
+            "Status",
+            "Overdue",
+          ]}
+          rows={rows.map((r) => [
+            r.rrf_no,
+            r.company ?? "—",
+            r.position,
+            r.work_location?.trim() || "Not Specified",
+            r.department,
+            r.grade ?? r.level ?? "—",
+            r.headcount,
+            r.requested_by ?? "—",
+            r.requested_date ?? "—",
+            r.deadline ?? "—",
+            r.age_days != null ? `${r.age_days}d` : "—",
+            statusLabel(r.status),
+            r.delayed
+              ? `Overdue ${r.days_late != null ? `${r.days_late}d` : ""}`.trim()
+              : "—",
+          ])}
+          empty={
+            loading
+              ? "Loading recruitment requests…"
+              : status === "open"
+                ? "No open recruitment requests found."
+                : status === "all"
+                  ? "No requisitions to display."
+                  : `No ${statusLabel(status).toLowerCase()} recruitment requests found.`
+          }
+        />
+      </div>
+    </ReportCard>
+  );
+}
 
 /** Accent rotation for tiles built from a variable-length list. */
 const ACCENT_CYCLE: AccentKey[] = [
@@ -561,7 +643,9 @@ function WaterfallTooltip({ active, payload }: any) {
     <div style={tooltipStyle as React.CSSProperties} className="text-xs">
       <p className="font-medium mb-1">{r.label}</p>
       {r.isTotal ? (
-        <p>{r.snapshot ? "Snapshot" : "Current"} headcount: {r.total}</p>
+        <p>{r.complete === false ? "Verified" : r.snapshot ? "Snapshot" : "Current"} headcount: {r.total}</p>
+      ) : r.net == null ? (
+        <p>{r.complete ? "Snapshot headcount" : "Verified headcount"} · {r.closing}</p>
       ) : (
         <>
           <p>Opened at {r.opening}</p>
@@ -582,8 +666,7 @@ function WaterfallTooltip({ active, payload }: any) {
  *
  * Fills the plot area rather than collapsing, because it sits inside a row
  * whose other cards are full — the alignment is worth more here than the
- * saved height. A card that is empty *as a whole* uses `EmptyCard`, which does
- * collapse.
+ * saved height.
  */
 function EmptyPlot({
   icon,
@@ -606,9 +689,9 @@ function EmptyPlot({
 }
 
 const HISTORICAL_UNAVAILABLE = "Historical Data Unavailable";
-function ReportingChartCard({ message, children, table, ...props }: React.ComponentProps<typeof ChartCard> & { message?: string }) {
+function ReportingChartCard({ message, coverage, children, table, subtitle, ...props }: React.ComponentProps<typeof ChartCard> & { message?: string; coverage?: string }) {
   const state = message ? <p role="status" className="p-4 text-xs text-muted-foreground">{message}</p> : null;
-  return <ChartCard {...props} table={state ?? table}>{state ?? children}</ChartCard>;
+  return <ChartCard {...props} subtitle={coverage ? <>{coverage} {subtitle}</> : subtitle} table={state ?? table}>{state ?? children}</ChartCard>;
 }
 
 export default function HrmsDashboardPage() {
@@ -621,6 +704,7 @@ export default function HrmsDashboardPage() {
   // see DashboardPdfButton and `.dashboard-print-prep` in index.css.
   const [pdfPreparing, setPdfPreparing] = useState(false);
   const [activeTab, setActiveTab] = useState("summary");
+  const workforceVisible = activeTab === "summary" || activeTab === "demographics";
   const [reportingYear, setReportingYear] = useState("overview");
   const [departmentId, setDepartmentId] = useState("all");
   const [employmentType, setEmploymentType] = useState("all");
@@ -632,12 +716,16 @@ export default function HrmsDashboardPage() {
     "month",
   );
   const filtersActive =
-    departmentId !== "all" || employmentType !== "all" || gradeId !== "all";
+    departmentId !== "all" || employmentType !== "all" || gradeId !== "all" ||
+    (workforceVisible && reportingYear !== "overview");
 
   const resetFilters = () => {
     setDepartmentId("all");
     setEmploymentType("all");
     setGradeId("all");
+    if (workforceVisible) setReportingYear("overview");
+    setSelectedEducationLevel(null);
+    setSelectedGradeDepartment(null);
   };
 
   const { data: departments = [] } = useQuery({
@@ -672,7 +760,6 @@ export default function HrmsDashboardPage() {
     refetchOnWindowFocus: true,
   });
 
-  const workforceVisible = activeTab === "summary" || activeTab === "demographics";
   const yearly = useQuery<WorkforceYearReport>({
     queryKey: ["hrms-dashboard", "workforce-year", reportingYear, departmentId, employmentType, gradeId],
     queryFn: async ({ signal }) => {
@@ -683,7 +770,9 @@ export default function HrmsDashboardPage() {
       const response = await fetch(`/api/hrms/dashboard?${qs}`, { credentials: "include", signal });
       if (!response.ok) throw new Error("Could not load reporting year");
       const result = await response.json();
-      if (result.reporting?.year !== Number(reportingYear)) throw new Error("Reporting-year data unavailable");
+      if (result.reporting?.year !== Number(reportingYear) || !Array.isArray(result.reporting.unavailable)) {
+        throw new Error("Invalid reporting-year response");
+      }
       return result;
     },
     enabled: reportingYear !== "overview" && (workforceVisible || pdfPreparing),
@@ -697,7 +786,14 @@ export default function HrmsDashboardPage() {
   const reportingMessage = (key: string) => reportingYear === "overview" ? undefined
     : yearly.isError ? "Reporting-year data could not be loaded. Try again."
     : !yearly.data ? "Loading reporting-year data…"
-    : yearly.data.reporting.unavailable.includes(key) ? HISTORICAL_UNAVAILABLE : undefined;
+    : yearly.data.reporting.unavailable.includes(key)
+      ? key === "byEducationLevel" && yearly.data.reporting.cutoff
+        ? "Historical Data Unavailable. No education levels could be verified at the reporting cutoff."
+        : HISTORICAL_UNAVAILABLE
+      : undefined;
+  const isPartial = (key: string) => reportingYear !== "overview" &&
+    !yearly.isError && yearly.data?.reporting.partial?.includes(key);
+  const chartCoverage = (key: string) => isPartial(key) ? "Partial data. Verified records only." : undefined;
 
   const satisfactionSections = useQuery({
     queryKey: ["hrms-survey-sections", surveyRound.current?.id, departmentId],
@@ -713,12 +809,15 @@ export default function HrmsDashboardPage() {
   ), [data]);
 
   function openEducationLevel(name: string) {
-    if (isFetching) return;
+    if (reportingMessage("byEducationLevel") || (reportingYear === "overview" && isFetching)) return;
     setSelectedEducationLevel(name);
     const level = data?.demographics.byEducationLevel?.find((row) => row.name === name);
     // A tab left open across an API restart can still have counts-only data.
     // Fetch the current response instead of treating missing details as no matches.
-    if (level && level.employees?.length !== level.value) void refetch();
+    if (level && level.employees?.length !== level.value) {
+      if (reportingYear === "overview") void refetch();
+      else void yearly.refetch();
+    }
   }
 
   // Hires and exits share a year axis; merged so the two series line up.
@@ -778,33 +877,37 @@ export default function HrmsDashboardPage() {
       data.headcount.exitsByYear.map((r) => [r.year, r.exits]),
     );
     const rows: Record<string, any>[] = [];
-    let prev = 0;
+    let previous: (typeof data.headcount.headcountByYear)[number] | undefined;
     for (const r of data.headcount.headcountByYear) {
-      const net = r.value - prev;
+      const opening = reportingYear === "overview" ? previous?.value ?? 0
+        : r.complete && previous?.complete && previous.year === r.year - 1 ? previous.value : null;
+      const net = opening == null ? null : r.value - opening;
       rows.push({
         label: String(r.year),
         // The invisible pedestal that floats the step to the right height.
-        base: net >= 0 ? prev : r.value,
-        rise: net >= 0 ? net : 0,
-        fall: net < 0 ? -net : 0,
-        total: 0,
-        opening: prev,
+        base: net == null ? 0 : net >= 0 ? opening : r.value,
+        rise: net == null ? 0 : Math.max(net, 0),
+        fall: net == null ? 0 : Math.max(-net, 0),
+        total: net == null ? r.value : 0,
+        opening,
         closing: r.value,
+        complete: r.complete,
         net,
         hires: hires.get(r.year) ?? (reportingYear === "overview" ? 0 : HISTORICAL_UNAVAILABLE),
         exits: exits.get(r.year) ?? (reportingYear === "overview" ? 0 : HISTORICAL_UNAVAILABLE),
         isTotal: false,
       });
-      prev = r.value;
+      previous = r;
     }
-    if (rows.length > 0) {
+    if (previous && (reportingYear === "overview" || previous.year === Number(reportingYear))) {
       rows.push({
         label: reportingYear === "overview" ? "Current" : `${reportingYear} total`,
         snapshot: reportingYear !== "overview",
         base: 0,
         rise: 0,
         fall: 0,
-        total: prev,
+        total: previous.value,
+        complete: previous.complete,
         isTotal: true,
       });
     }
@@ -978,10 +1081,10 @@ export default function HrmsDashboardPage() {
     );
   }
 
-  const h = data.headline;
+  const h = reportingYear === "overview" ? data.headline : yearly.data?.headline;
   const kpiValue = (value: React.ReactNode, key: string) => {
-    const message = reportingMessage(key) ?? (value === HISTORICAL_UNAVAILABLE ? HISTORICAL_UNAVAILABLE : undefined);
-    return message ? <span className="block font-sans text-[10.5px] font-medium leading-tight">{message.includes("could not be loaded") ? "Unable to load" : message.startsWith("Loading") ? "Loading…" : message}</span> : value;
+    const message = reportingMessage(key);
+    return message ? <span className="block font-sans text-[10.5px] font-medium leading-tight">{message.includes("could not be loaded") ? "Unable to load" : message.startsWith("Loading") ? "Loading…" : message}</span> : value ?? "—";
   };
   const sat = data.satisfaction.latest;
   const selectedEducationData = (data.demographics.byEducationLevel ?? [])
@@ -1130,24 +1233,24 @@ export default function HrmsDashboardPage() {
           <KpiRow cols={7}>
             <KpiTile
               label="Total Headcount"
-              value={kpiValue(h.total, "headline")}
-              sub="Active FTE + ICS"
+              value={kpiValue(h?.total, "headline")}
+              sub={isPartial("headline") ? "Verified FTE + ICS" : "Active FTE + ICS"}
               accent="teal"
             />
-            <KpiTile label="Active FTE" value={kpiValue(h.fte, "headline")} sub="Full-time employees" accent="teal" />
-            <KpiTile label="Active ICS" value={kpiValue(h.ics, "headline")} sub="Contract staff" accent="blue" />
+            <KpiTile label="Active FTE" value={kpiValue(h?.fte, "headline")} sub={isPartial("headline") ? "Verified FTE" : "Full-time employees"} accent="teal" />
+            <KpiTile label="Active ICS" value={kpiValue(h?.ics, "headline")} sub={isPartial("headline") ? "Verified ICS" : "Contract staff"} accent="blue" />
             {/* The one tile that counts interns. Everything else on this page,
                 this row's Total Headcount included, leaves them out. */}
             <KpiTile
               label="Active Interns"
-              value={kpiValue(h.intern, "headline")}
-              sub="Not in any other figure"
+              value={kpiValue(h?.intern, "headline")}
+              sub={isPartial("headline") ? "Verified interns" : "Not in any other figure"}
               accent="amber"
             />
             <KpiTile
               label="Average Age"
-              value={kpiValue(h.avg_age ?? (reportingYear === "overview" ? "—" : HISTORICAL_UNAVAILABLE), "age")}
-              sub={h.avg_age ? "Years" : "Needs dates of birth"}
+              value={kpiValue(h?.avg_age, "age")}
+              sub={isPartial("age") ? "Years · verified records" : h?.avg_age != null ? "Years" : reportingYear === "overview" ? "Needs dates of birth" : "At reporting cutoff"}
               accent="purple"
             />
             {/* Length of service, join date to exit date — or to today for
@@ -1158,21 +1261,21 @@ export default function HrmsDashboardPage() {
             <KpiTile
               label="Average Employee Tenure"
               value={kpiValue(
-                h.avg_tenure_years != null
+                h?.avg_tenure_years != null
                   ? `${Number(h.avg_tenure_years).toFixed(1)} yrs`
-                  : reportingYear === "overview" ? "—" : HISTORICAL_UNAVAILABLE, "tenure")
+                  : null, "tenure")
               }
               sub={
-                h.avg_tenure_years != null
+                isPartial("tenure") ? "Verified records at cutoff" : h?.avg_tenure_years != null
                   ? reportingYear === "overview" ? "Join date to exit, or to today" : "Snapshot workforce service at reporting date"
-                  : "Needs join dates"
+                  : reportingYear === "overview" ? "Needs join dates" : "At reporting cutoff"
               }
               accent="green"
             />
             <KpiTile
               label="Attrition Rate"
-              value={kpiValue(h.attrition_rate != null ? `${h.attrition_rate}%` : reportingYear === "overview" ? "—" : HISTORICAL_UNAVAILABLE, "attrition")}
-              sub={reportingYear === "overview" ? `${h.attrition_exited ?? h.exited} resignations on record` : !yearly.data || h.attrition_exited == null ? "Annual resignations unavailable" : `${h.attrition_exited} resignations in ${reportingYear}`}
+              value={kpiValue(h?.attrition_rate != null ? `${h.attrition_rate}%` : null, "attrition")}
+              sub={reportingYear === "overview" ? `${h?.attrition_exited ?? h?.exited} resignations on record` : reportingMessage("attrition") ? "Requires verified exits and headcount" : h?.attrition_rate == null ? "No headcount at cutoff" : isPartial("attrition") ? `${h.attrition_exited} recorded · partial history` : `${h.attrition_exited} resignations in ${reportingYear}`}
               accent="orange"
             />
           </KpiRow>
@@ -1192,6 +1295,7 @@ export default function HrmsDashboardPage() {
               className={COL_4}
               title="Department Headcount"
               message={reportingMessage("byDepartment")}
+              coverage={chartCoverage("byDepartment")}
               height={CH}
               table={
                 <DataTable
@@ -1231,6 +1335,7 @@ export default function HrmsDashboardPage() {
               className={COL_4}
               title="Headcount Growth by Year"
               message={reportingMessage("headcountByYear")}
+              coverage={chartCoverage("headcountByYear")}
               height={CH}
               table={
                 <DataTable
@@ -1239,11 +1344,11 @@ export default function HrmsDashboardPage() {
                     .filter((r) => !r.isTotal)
                     .map((r) => [
                       r.label,
-                      r.opening,
+                      r.opening ?? "—",
                       r.hires,
                       r.exits,
-                      `${r.net >= 0 ? "+" : ""}${r.net}`,
-                      r.closing,
+                      r.net == null ? "—" : `${r.net >= 0 ? "+" : ""}${r.net}`,
+                      r.complete === false ? `${r.closing} verified` : r.closing,
                     ])}
                 />
               }
@@ -1311,6 +1416,7 @@ export default function HrmsDashboardPage() {
               className={COL_4}
               title="Employee Education Level"
               message={reportingMessage("byEducationLevel")}
+              coverage={chartCoverage("byEducationLevel")}
               height={CH}
               table={
                 <DataTable
@@ -1391,6 +1497,7 @@ export default function HrmsDashboardPage() {
               className={COL_6}
               title="New Hires by Month"
               message={reportingMessage("hiresByMonth")}
+              coverage={chartCoverage("hiresByMonth")}
               height={CH_LG}
               table={
                 <DataTable
@@ -1448,6 +1555,7 @@ export default function HrmsDashboardPage() {
               className={COL_6}
               title="Employee Count per Department"
               message={reportingMessage(headcountGrain === "year" ? "headcountByDeptYear" : "headcountByDeptMonth")}
+              coverage={chartCoverage(headcountGrain === "year" ? "headcountByDeptYear" : "headcountByDeptMonth")}
               height={CH_LG}
               subtitle={
                 headcountByDept.depts.length > 6
@@ -1541,6 +1649,7 @@ export default function HrmsDashboardPage() {
               className={COL_4}
               title="Gender Distribution"
               message={reportingMessage("byGender")}
+              coverage={chartCoverage("byGender")}
               height={CH}
               table={
                 <DataTable
@@ -1574,6 +1683,7 @@ export default function HrmsDashboardPage() {
               className={COL_4}
               title="Age Distribution by Type"
               message={reportingMessage("byAgeBand")}
+              coverage={chartCoverage("byAgeBand")}
               height={CH}
               table={
                 <DataTable
@@ -1614,6 +1724,7 @@ export default function HrmsDashboardPage() {
               className={COL_4}
               title="Position Grade Distribution"
               message={reportingMessage("byGrade")}
+              coverage={chartCoverage("byGrade")}
               height={CH}
               table={
                 <DataTable
@@ -1631,6 +1742,7 @@ export default function HrmsDashboardPage() {
               className={`${COL_6} self-start`}
               title="Employee Locality by State"
               message={reportingMessage("byLocation")}
+              coverage={chartCoverage("byLocation")}
               height={CH_LG}
               table={
                 <DataTable
@@ -1646,6 +1758,7 @@ export default function HrmsDashboardPage() {
               className={COL_6}
               title="Grade Level by Department"
               message={reportingMessage("gradeByDepartment")}
+              coverage={chartCoverage("gradeByDepartment")}
               height={CH_LG}
               table={renderGradeBreakdown()}
             >
@@ -1712,6 +1825,7 @@ export default function HrmsDashboardPage() {
             ].map(({ title, key, rows }, index) => (
               <ReportingChartCard key={key} title={title} className={COL_6} height={CH_LG}
                 message={reportingMessage(key)}
+                coverage={chartCoverage(key)}
                 table={<DataTable cols={[title, "Count"]} rows={rows.map(r => [r.name, r.value])} />}>
                 <CategoryBar data={rows} color={palette[index % palette.length]} reserveLabelSpace />
               </ReportingChartCard>
@@ -2007,65 +2121,10 @@ export default function HrmsDashboardPage() {
             </p>
           )}
 
-          {/* The charts above count requisitions; a count is not actionable
-              until you know which ones. Everything not completed is listed
-              here with RET before standard references, ordered numerically
-              including suffixes regardless of status. */}
-          {/* Adaptive: a compact card when there is nothing outstanding, a
-              full data card when there is. An empty state has no reason to
-              occupy the height its populated form would. */}
-          {(data.hiring.openRequisitions ?? []).length === 0 ? (
-            <EmptyCard
-              className="mt-3"
-              icon={<CheckCircle2 className="w-5 h-5" />}
-              title="All requisitions completed"
-            >
-              Every requisition on record has been filled and closed.
-            </EmptyCard>
-          ) : (
-            <ReportCard title="Requisitions Not Completed" className="mt-3">
-              <div className="overflow-x-auto">
-                <DataTable
-                  cols={[
-                    "RRF No",
-                    "Company",
-                    "Position",
-                    "Work Location",
-                    "Department",
-                    "Grade",
-                    "Heads",
-                    "Requested By",
-                    "Requested",
-                    "Deadline",
-                    "Days Open",
-                    "Status",
-                    "Overdue",
-                  ]}
-                  rows={(data.hiring.openRequisitions ?? []).map((r) => [
-                    r.rrf_no,
-                    r.company ?? "—",
-                    r.position,
-                    r.work_location?.trim() || "Not Specified",
-                    r.department,
-                    // The linked grade code, falling back to the legacy band
-                    // for requests raised before grades reached this form.
-                    r.grade ?? r.level ?? "—",
-                    r.headcount,
-                    r.requested_by ?? "—",
-                    r.requested_date ?? "—",
-                    r.deadline ?? "—",
-                    // Days open for anything still moving; days it took to
-                    // stop for anything that already has.
-                    r.age_days != null ? `${r.age_days}d` : "—",
-                    statusLabel(r.status),
-                    r.delayed
-                      ? `Overdue ${r.days_late != null ? `${r.days_late}d` : ""}`.trim()
-                      : "—",
-                  ])}
-                />
-              </div>
-            </ReportCard>
-          )}
+          <OutstandingRequisitionsTable
+            requisitions={data.hiring.openRequisitions}
+            loading={isPlaceholderData}
+          />
         </TabsContent>
 
         {/* ── Satisfaction ────────────────────────────────────────────── */}

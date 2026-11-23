@@ -312,7 +312,7 @@ async function year(value) {
   );
   if (value !== "Overview")
     await wait(
-      `document.querySelector('[data-workforce-reporting]').textContent.includes(${JSON.stringify(value === "2027" ? "future" : value === "2026" ? "2026-10-28" : value + "-12-31")})`,
+      `document.querySelector('[data-workforce-reporting]').textContent.includes(${JSON.stringify(value === "2027" ? "future" : value === "2026" ? new Date().toISOString().slice(0, 10) : value + "-12-31")})`,
     );
 }
 async function verifyKpis() {
@@ -699,11 +699,12 @@ try {
   await ev(
     `[...document.querySelectorAll('button')].find(e=>e.textContent.includes('Reset')).click()`,
   );
-  await wait(`(${kpi("Total Headcount")})==='2'`);
+  await wait(`(${kpi("Total Headcount")})==='99'`);
   assert.equal(
     await ev(`document.querySelector('#workforce-reporting-year').textContent`),
-    "2024",
+    "Overview",
   );
+  await year("2024");
   for (const title of ["Hiring Pipeline", "Satisfaction", "Training"]) {
     await tab(title);
     if (title === "Hiring Pipeline") {
@@ -875,8 +876,7 @@ try {
   await ev(
     `[...document.querySelectorAll('button')].find(e=>e.textContent.includes('Reset')).click()`,
   );
-  await wait(`(${kpi("Total Headcount")})==='2'`);
-  await year("Overview");
+  await wait(`(${kpi("Total Headcount")})==='99'`);
   assert.equal(await ev(kpi("Total Headcount")), "99");
   assert.equal(await ev(kpi("Average Employee Tenure")), "5.2 yrs");
   assert.deepEqual(errors, []);

@@ -120,8 +120,13 @@ test("overlapping and missing histories never inflate totals or become false zer
       { ...fixture.periods[0], employmentType: "FTE" },
     ],
   };
-  assert.equal(report(2024, conflict).headline.total, null);
-  assert.ok(report(2024, conflict).reporting.unavailable.includes("headline"));
+  const partial = report(2024, conflict);
+  assert.equal(partial.headline.total, 1);
+  assert.ok(partial.reporting.partial.includes("headline"));
+  assert.deepEqual(partial.headcount.headcountByYear, [
+    { year: 2024, value: 1, complete: false },
+  ]);
+  assert.equal(partial.headline.attrition_rate, null);
   const missing = {
     ...fixture,
     periods: [],
@@ -129,6 +134,65 @@ test("overlapping and missing histories never inflate totals or become false zer
   };
   assert.equal(report(2024, missing).headline.total, null);
   assert.equal(report(2024, missing).headcount.hiresByMonth.length, 0);
+});
+test("current reporting uses dated membership and the directory even with overlapping history", () => {
+  const overlap = {
+    ...fixture,
+    periods: [
+      ...fixture.periods,
+      {
+        ...fixture.periods[1],
+        employmentType: "ICS",
+        departmentId: 1,
+        gradeId: 1,
+      },
+    ],
+  };
+  const current = report(2026, overlap);
+  assert.equal(current.headline.total, 2);
+  assert.equal(current.headline.fte, 2);
+  assert.equal(current.headline.ics, 0);
+  assert.ok(!current.reporting.partial.includes("headline"));
+  assert.ok(current.reporting.partial.includes("headcountByDeptMonth"));
+  assert.equal(current.headcount.headcountByYear.at(-1)?.value, 2);
+  assert.equal(
+    report(2026, overlap, {
+      departmentId: 2,
+      employmentType: "FTE",
+      gradeId: 2,
+    }).headline.total,
+    2,
+  );
+});
+test("partial historical charts retain verified records without copying current education levels", () => {
+  const mixed = {
+    ...fixture,
+    employees: fixture.employees.map((e) =>
+      e.id === 1 ? { ...e, updatedAt: "2024-12-01" } : e,
+    ),
+    periods: fixture.periods.filter((p) => p.employeeId !== 2),
+  };
+  const result = report(2024, mixed);
+  assert.equal(result.headline.total, 1);
+  for (const key of [
+    "headline",
+    "age",
+    "tenure",
+    "byDepartment",
+    "byEducationLevel",
+    "hiresByMonth",
+    "headcountByDeptMonth",
+  ])
+    assert.ok(result.reporting.partial.includes(key), key);
+  assert.deepEqual(
+    result.demographics.byEducationLevel[0].employees.map((e) => e.id),
+    [1],
+  );
+  assert.equal(
+    result.headcount.hiresByMonth.reduce((sum, row) => sum + row.total, 0),
+    1,
+  );
+  assert.equal(result.headcount.headcountByDeptMonth.at(-1)?.value, 1);
 });
 test("rehire gaps are not counted as service, and unknown past exit reasons are withheld", () => {
   const source = {
@@ -147,6 +211,17 @@ test("rehire gaps are not counted as service, and unknown past exit reasons are 
   assert.ok(
     !report(2026, source).headcount.exitsByYear.some((r) => r.year === 2024),
   );
+  const withActiveWorkforce = {
+    ...source,
+    employees: [...source.employees, fixture.employees[1]],
+    periods: [
+      ...source.periods,
+      ...fixture.periods.filter((p) => p.employeeId === 2),
+    ],
+  };
+  const knownRate = report(2024, withActiveWorkforce);
+  assert.equal(knownRate.headline.attrition_rate, "0");
+  assert.ok(knownRate.reporting.partial.includes("attrition"));
 });
 test("all reporting reads leave source records unchanged", () => {
   const before = JSON.stringify(fixture);

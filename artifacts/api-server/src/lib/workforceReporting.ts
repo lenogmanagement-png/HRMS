@@ -1,4 +1,4 @@
-import { EDUCATION_LEVELS } from "@workspace/db/schema";
+import { EDUCATION_LEVELS, EMPLOYMENT_TYPES } from "@workspace/db/schema";
 
 /** Read-only workforce reporting. Directory dates define membership; effective
  * employment periods define historical classifications. Unversioned profile
@@ -72,6 +72,11 @@ export function workforceYearReport(
       ? today
       : `${year}-12-31`;
   const unavailable = new Set<string>();
+  const partial = new Set<string>();
+  function coverage(key: string, complete: boolean, hasData: boolean) {
+    if (complete) return;
+    (hasData ? partial : unavailable).add(key);
+  }
   const departmentName = (id: number | null) =>
     input.departments.find((d) => d.id === id)?.name ?? "Unassigned";
   const uniqueEmployees = [
@@ -89,6 +94,11 @@ export function workforceYearReport(
     periods.set(p.employeeId, own);
   }
   function classification(e: ReportingEmployee, at: string) {
+    // The directory owns today's classification, including when older
+    // timeline entries overlap it. Historical dates use the effective rows.
+    const validType = (row: ReportingEmployee | ReportingPeriod) =>
+      (EMPLOYMENT_TYPES as readonly string[]).includes(row.employmentType);
+    if (at === today) return validType(e) ? e : null;
     const own = periods.get(e.id) ?? [];
     const matching = own.filter(
       (p) => p.startDate <= at && (!p.endDate || p.endDate >= at),
@@ -101,18 +111,11 @@ export function workforceYearReport(
         ]),
       ).values(),
     ];
-    if (choices.length === 1)
-      return ["FTE", "ICS", "Intern"].includes(choices[0].employmentType)
-        ? choices[0]
-        : null;
-    if (choices.length > 1 || (own.length > 0 && at !== today)) return null;
-    // A current record or a row unchanged since the cutoff is evidence. A
-    // present-day classification alone is never historical evidence.
-    if (
-      at === today ||
-      (valid(dateOf(e.updatedAt)) && dateOf(e.updatedAt) <= at)
-    )
-      return ["FTE", "ICS", "Intern"].includes(e.employmentType) ? e : null;
+    if (choices.length === 1) return validType(choices[0]) ? choices[0] : null;
+    if (choices.length > 1 || own.length > 0) return null;
+    // A row unchanged since the cutoff can confirm the recorded assignment.
+    if (valid(dateOf(e.updatedAt)) && dateOf(e.updatedAt) <= at)
+      return validType(e) ? e : null;
     return null;
   }
   function matches(c: ReturnType<typeof classification>) {
@@ -135,7 +138,6 @@ export function workforceYearReport(
     )
       return false; // known gap / later rehire
     if (valid(e.joinDate)) return e.joinDate <= at;
-    if (at === today) return true; // current directory membership is known even without a join date
     return null;
   }
   function snapshot(at: string) {
@@ -159,7 +161,7 @@ export function workforceYearReport(
     return { rows, complete };
   }
   const snap = cutoff ? snapshot(cutoff) : { rows: [], complete: false };
-  if (!snap.complete) unavailable.add("headline");
+  coverage("headline", snap.complete, snap.rows.length > 0);
   const workforce = snap.rows.filter(
     (r) =>
       r.classification.employmentType === "FTE" ||
@@ -180,7 +182,7 @@ export function workforceYearReport(
     (cutoff !== null &&
       valid(dateOf(e.updatedAt)) &&
       dateOf(e.updatedAt) <= cutoff);
-  const allProfiles = workforce.every((r) => profileKnown(r.employee));
+  const knownProfiles = workforce.filter((r) => profileKnown(r.employee));
   const ages = workforce.flatMap((r) =>
     valid(r.employee.dateOfBirth) &&
     cutoff &&
@@ -189,10 +191,9 @@ export function workforceYearReport(
       ? [age(r.employee.dateOfBirth, cutoff)]
       : [],
   );
-  if (ages.length !== workforce.length) {
-    unavailable.add("age");
-    unavailable.add("byAgeBand");
-  }
+  const agesComplete = snap.complete && ages.length === workforce.length;
+  coverage("age", agesComplete, ages.length > 0);
+  coverage("byAgeBand", agesComplete, ages.length > 0);
   // Tenure is measured for the selected workforce at its snapshot date. The
   // directory join date is not replaced by a transfer or conversion start.
   const tenures = workforce.flatMap((r) =>
@@ -200,7 +201,11 @@ export function workforceYearReport(
       ? [(day(cutoff) - day(r.employee.joinDate)) / 86400000 / 365.25]
       : [],
   );
-  if (tenures.length !== workforce.length) unavailable.add("tenure");
+  coverage(
+    "tenure",
+    snap.complete && tenures.length === workforce.length,
+    tenures.length > 0,
+  );
   const events = (
     kind: "hire" | "exit",
     eventYear = year,
@@ -212,7 +217,8 @@ export function workforceYearReport(
       classification: NonNullable<ReturnType<typeof classification>>;
     }[] = [];
     let complete = true;
-    if (!eventCutoff) return { rows, complete: false };
+    let hasUnverifiedBreaks = false;
+    if (!eventCutoff) return { rows, complete: false, hasUnverifiedBreaks };
     for (const e of uniqueEmployees) {
       const date = kind === "hire" ? e.joinDate : e.exitDate;
       // Gaps establish breaks, but without an exit record their reason is
@@ -221,17 +227,23 @@ export function workforceYearReport(
         const own = (periods.get(e.id) ?? [])
           .slice()
           .sort((a, b) => a.startDate.localeCompare(b.startDate));
-        for (let i = 1; i < own.length; i++) {
-          const end = own[i - 1].endDate;
+        let end = own[0]?.endDate;
+        for (const next of own.slice(1)) {
+          if (!end) break; // An open period covers the rest of the timeline.
           if (
-            end &&
             end >= `${eventYear}-01-01` &&
             end <= eventCutoff &&
-            day(own[i].startDate) - day(end) > 86400000 &&
-            e.exitDate !== end &&
-            matches(classification(e, end)) !== false
-          )
-            complete = false;
+            day(next.startDate) - day(end) > 86400000 &&
+            e.exitDate !== end
+          ) {
+            const previous = classification(e, end);
+            if (
+              previous?.employmentType !== "Intern" &&
+              matches(previous) !== false
+            )
+              hasUnverifiedBreaks = true;
+          }
+          if (!next.endDate || next.endDate > end) end = next.endDate;
         }
       }
 
@@ -269,18 +281,23 @@ export function workforceYearReport(
       if (c.employmentType === "Intern") continue;
       rows.push({ employee: e, date, classification: c });
     }
-    return { rows, complete };
+    return { rows, complete, hasUnverifiedBreaks };
   };
   const hires = events("hire"),
     exits = events("exit");
-  if (!hires.complete) unavailable.add("hiresByMonth");
-  if (!exits.complete) unavailable.add("attrition");
+  coverage("hiresByMonth", hires.complete, hires.rows.length > 0);
+  if (!exits.complete || !snap.complete) unavailable.add("attrition");
+  else if (exits.hasUnverifiedBreaks)
+    coverage("attrition", false, workforce.length > 0);
   const attrition = exits.rows.filter(
     (r) => r.employee.exitType !== "end_of_tenure",
   ).length;
   const byAgeBand = counts(
     workforce.flatMap((r) =>
-      valid(r.employee.dateOfBirth) && cutoff
+      valid(r.employee.dateOfBirth) &&
+      cutoff &&
+      age(r.employee.dateOfBirth, cutoff) >= 0 &&
+      age(r.employee.dateOfBirth, cutoff) < 150
         ? [
             `${age(r.employee.dateOfBirth, cutoff) < 25 ? "20-24" : age(r.employee.dateOfBirth, cutoff) < 30 ? "25-29" : age(r.employee.dateOfBirth, cutoff) < 35 ? "30-34" : age(r.employee.dateOfBirth, cutoff) < 40 ? "35-39" : "40+"}|${r.classification.employmentType}`,
           ]
@@ -291,8 +308,12 @@ export function workforceYearReport(
     employment_type: r.name.split("|")[1],
     value: r.value,
   }));
+  const educationLevel = (e: ReportingEmployee) =>
+    (EDUCATION_LEVELS as readonly string[]).includes(e.educationLevel ?? "")
+      ? e.educationLevel!
+      : "Not recorded";
   const byEducationLevel = counts(
-    workforce.map((r) => r.employee.educationLevel),
+    knownProfiles.map((r) => educationLevel(r.employee)),
   )
     .sort((a, b) => {
       const rank = (name: string) => {
@@ -303,11 +324,8 @@ export function workforceYearReport(
     })
     .map((r) => ({
       ...r,
-      employees: workforce
-        .filter(
-          (e) =>
-            (e.employee.educationLevel?.trim() || "Unspecified") === r.name,
-        )
+      employees: knownProfiles
+        .filter((e) => educationLevel(e.employee) === r.name)
         .map((e) => ({
           id: e.employee.id,
           fullName: e.employee.fullName,
@@ -344,10 +362,10 @@ export function workforceYearReport(
     byDepartment: counts(
       workforce.map((r) => departmentName(r.classification.departmentId)),
     ),
-    byGender: counts(workforce.map((r) => r.employee.gender)),
-    byLocation: counts(workforce.map((r) => r.employee.location)),
-    byWorkBase: counts(workforce.map((r) => r.employee.workBased)),
-    byEducation: counts(workforce.map((r) => r.employee.education)),
+    byGender: counts(knownProfiles.map((r) => r.employee.gender)),
+    byLocation: counts(knownProfiles.map((r) => r.employee.location)),
+    byWorkBase: counts(knownProfiles.map((r) => r.employee.workBased)),
+    byEducation: counts(knownProfiles.map((r) => r.employee.education)),
     byEducationLevel,
     byGrade: counts(
       workforce.map(
@@ -366,15 +384,25 @@ export function workforceYearReport(
       workforce.map((r) => r.classification.employmentType),
     ),
   };
-  if (!allProfiles)
-    for (const key of [
-      "byGender",
-      "byLocation",
-      "byWorkBase",
-      "byEducation",
-      "byEducationLevel",
-    ])
-      unavailable.add(key);
+  for (const key of [
+    "byGender",
+    "byLocation",
+    "byWorkBase",
+    "byEducation",
+    "byEducationLevel",
+  ])
+    coverage(
+      key,
+      snap.complete && knownProfiles.length === workforce.length,
+      knownProfiles.length > 0,
+    );
+  for (const key of [
+    "byDepartment",
+    "byGrade",
+    "gradeByDepartment",
+    "byEmploymentType",
+  ])
+    coverage(key, snap.complete, workforce.length > 0);
   // Null department / grade means explicitly unassigned, unlike absent history.
   const months = cutoff
     ? Array.from(
@@ -402,13 +430,19 @@ export function workforceYearReport(
     department: string;
     value: number;
   }[] = [];
+  let monthlyComplete = true;
   for (const m of months) {
     const end = new Date(Date.UTC(year, Number(m.slice(5, 7)), 0))
       .toISOString()
       .slice(0, 10);
     const at = end > cutoff! ? cutoff! : end,
       s = snapshot(at);
-    if (!s.complete) unavailable.add("headcountByDeptMonth");
+    monthlyComplete &&= s.complete;
+    if (
+      !s.complete &&
+      !s.rows.some((r) => r.classification.employmentType !== "Intern")
+    )
+      continue;
     const values = counts(
       s.rows
         .filter((r) => r.classification.employmentType !== "Intern")
@@ -427,7 +461,13 @@ export function workforceYearReport(
         value: values.find((r) => r.name === department)?.value ?? 0,
       });
   }
-  const headcountByYear: { year: number; value: number }[] = [];
+  coverage(
+    "headcountByDeptMonth",
+    monthlyComplete,
+    headcountByDeptMonth.length > 0,
+  );
+  const headcountByYear: { year: number; value: number; complete: boolean }[] =
+    [];
   const hiresByYear: { year: number; hires: number }[] = [];
   const exitsByYear: { year: number; exits: number }[] = [];
   const headcountByDeptYear: {
@@ -444,24 +484,29 @@ export function workforceYearReport(
         .filter((p) => valid(p.startDate))
         .map((p) => Number(p.startDate.slice(0, 4))),
     );
-  const first = Math.min(year, ...knownStarts);
+  const first = knownStarts.reduce(
+    (earliest, start) => Math.min(earliest, start),
+    year,
+  );
+  let annualComplete = true;
   if (cutoff)
     for (let y = first; y <= year; y++) {
       const s = snapshot(y === year ? cutoff : `${y}-12-31`);
-      if (!s.complete) {
-        unavailable.add("headcountByYear");
-        unavailable.add("headcountByDeptYear");
-        continue;
-      }
+      annualComplete &&= s.complete;
       const rows = s.rows.filter(
         (r) => r.classification.employmentType !== "Intern",
       );
-      headcountByYear.push({ year: y, value: rows.length });
+      if (s.complete || rows.length > 0)
+        headcountByYear.push({
+          year: y,
+          value: rows.length,
+          complete: s.complete,
+        });
       const annualHires = events("hire", y, y === year ? cutoff : `${y}-12-31`);
       const annualExits = events("exit", y, y === year ? cutoff : `${y}-12-31`);
       if (annualHires.complete)
         hiresByYear.push({ year: y, hires: annualHires.rows.length });
-      if (annualExits.complete)
+      if (annualExits.complete && !annualExits.hasUnverifiedBreaks)
         exitsByYear.push({ year: y, exits: annualExits.rows.length });
       for (const v of counts(
         rows.map((r) => departmentName(r.classification.departmentId)),
@@ -472,10 +517,12 @@ export function workforceYearReport(
           value: v.value,
         });
     }
-  if (!snap.complete) {
-    for (const key of Object.keys(demographics)) unavailable.add(key);
-    for (const key of ["age", "tenure", "attrition"]) unavailable.add(key);
-  }
+  coverage("headcountByYear", annualComplete, headcountByYear.length > 0);
+  coverage(
+    "headcountByDeptYear",
+    annualComplete,
+    headcountByDeptYear.length > 0,
+  );
   if (future)
     for (const key of [
       "headline",
@@ -492,16 +539,16 @@ export function workforceYearReport(
   for (const key of Object.keys(demographics) as (keyof typeof demographics)[])
     if (unavailable.has(key)) demographics[key] = [];
   const headline = {
-    total: snap.complete ? workforce.length : null,
-    fte: snap.complete
+    total: !unavailable.has("headline") ? workforce.length : null,
+    fte: !unavailable.has("headline")
       ? workforce.filter((r) => r.classification.employmentType === "FTE")
           .length
       : null,
-    ics: snap.complete
+    ics: !unavailable.has("headline")
       ? workforce.filter((r) => r.classification.employmentType === "ICS")
           .length
       : null,
-    intern: snap.complete
+    intern: !unavailable.has("headline")
       ? snap.rows.filter((r) => r.classification.employmentType === "Intern")
           .length
       : null,
@@ -535,7 +582,7 @@ export function workforceYearReport(
         department: string;
         value: number;
       }[],
-      hiresByMonth: hires.complete ? hiresByMonth : [],
+      hiresByMonth: unavailable.has("hiresByMonth") ? [] : hiresByMonth,
       onboardingByDeptMonth: [] as {
         month: string;
         department: string | null;
@@ -553,8 +600,9 @@ export function workforceYearReport(
       cutoff,
       future,
       unavailable: [...unavailable],
+      partial: [...partial],
       notes:
-        "Year-end workforce snapshots; current year to date. Employment history supplies period classifications. Historical profile fields require a directory row unchanged since the reporting date. Unknown or conflicting history is withheld. Annual hires use recorded joining dates, not transfers or conversions. Attrition excludes interns and end-of-tenure exits and uses snapshot headcount as its denominator.",
+        "Completed years use December 31. The current year uses today's date and directory classification. Historical assignments use effective employment records. Historical profile values require a directory record unchanged since the cutoff. Partial results use only verified records. Annual hires use recorded joining dates. Attrition divides recorded resignations by complete snapshot headcount. Gaps without a recorded exit leave the rate partial.",
     },
   };
 }
