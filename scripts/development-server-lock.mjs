@@ -5,6 +5,7 @@ import {
   writeFileSync,
   closeSync,
   readFileSync,
+  readlinkSync,
   statSync,
   unlinkSync,
 } from "node:fs";
@@ -15,6 +16,22 @@ import path from "node:path";
 const lockRoot = fileURLToPath(
   new URL("../.local/development-server-locks/", import.meta.url),
 );
+
+function readProc(file) {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+const bootId = readProc("/proc/sys/kernel/random/boot_id")?.trim();
+
+function processStart(pid) {
+  const stat = readProc(`/proc/${pid}/stat`);
+  const fields = stat?.slice(stat.lastIndexOf(")") + 2).split(" ");
+  return fields && fields[0] !== "Z" ? fields[19] : undefined;
+}
 
 /** Serialise startup/builds for one project and port. Duplicate workflows wait
  * for the owner and take over if it exits; stopping a waiter never stops the
@@ -35,18 +52,31 @@ export async function acquireDevelopmentServerLock(appRoot, port) {
   };
   process.on("SIGINT", stopWaiting);
   process.on("SIGTERM", stopWaiting);
-  const alive = (pid) => {
+  const alive = ({ pid, ownerBootId, ownerStart }) => {
     if (!Number.isSafeInteger(pid) || pid <= 0) return false;
     try {
       process.kill(pid, 0);
-      // An unreaped child is no longer an active lock owner.
-      try {
-        if (/^\S+ \(.+\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8")))
-          return false;
-      } catch {}
-      return true;
     } catch (error) {
       return error.code === "EPERM";
+    }
+    if (!bootId) return true;
+    const start = processStart(pid);
+    if (!start) return false;
+    if (ownerBootId && ownerStart)
+      return ownerBootId === bootId && ownerStart === start;
+
+    // Locks written by older launchers only recorded a PID. Check that it
+    // still belongs to a project launcher, including when Linux reuses it
+    // for a thread whose command line is inherited from its parent.
+    const status = readProc(`/proc/${pid}/status`);
+    if (Number(status?.match(/^Tgid:\s+(\d+)$/m)?.[1]) !== pid) return false;
+    const script = readProc(`/proc/${pid}/cmdline`)?.split("\0")[1];
+    if (!script) return false;
+    try {
+      const cwd = readlinkSync(`/proc/${pid}/cwd`);
+      return path.resolve(cwd, script) === path.join(appRoot, "scripts/dev.mjs");
+    } catch {
+      return false;
     }
   };
   const release = () => {
@@ -66,7 +96,14 @@ export async function acquireDevelopmentServerLock(appRoot, port) {
       try {
         writeFileSync(
           fd,
-          JSON.stringify({ pid: process.pid, token, appRoot, port }),
+          JSON.stringify({
+            pid: process.pid,
+            ownerBootId: bootId,
+            ownerStart: processStart(process.pid),
+            token,
+            appRoot,
+            port,
+          }),
         );
       } finally {
         closeSync(fd);
@@ -84,7 +121,7 @@ export async function acquireDevelopmentServerLock(appRoot, port) {
     try {
       previous = readFileSync(lockFile, "utf8");
       try {
-        stale = !alive(JSON.parse(previous).pid);
+        stale = !alive(JSON.parse(previous));
       } catch {
         // Another launcher may have just created the file before writing it.
         stale = Date.now() - statSync(lockFile).mtimeMs > 5000;

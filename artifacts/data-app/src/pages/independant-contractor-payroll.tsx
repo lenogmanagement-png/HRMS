@@ -4,6 +4,7 @@ import {
   Wallet,
   Plus,
   FileDown,
+  FileText,
   Upload,
   CheckCircle2,
   Pencil,
@@ -27,9 +28,15 @@ import { useCanWrite } from "@/components/module-scope";
 import { useToast } from "@/hooks/use-toast";
 import {
   PAYROLL_MONTHS,
-  roundMoney,
   getPayrollStatus,
+  type PayrollStatus,
 } from "@workspace/db/freelance-payroll";
+import {
+  filterPayrollRecords,
+  PAYROLL_STATUS_LABELS,
+  summarizePayroll,
+  totalPayroll as total,
+} from "@/lib/freelance-payroll-register";
 import {
   fetchPayroll,
   createPayrollBatch,
@@ -57,6 +64,7 @@ import {
 } from "@/components/freelance-payroll-forms";
 import { PayrollBatchWorkflowContent } from "@/pages/payroll-batch-workflow";
 import { PayrollTableScroll } from "@/components/payroll-table-scroll";
+import { PayrollRegisterPdfPreview } from "@/components/payroll-register-pdf-preview";
 import {
   PayrollBatchDialog,
   PayrollBatchReports,
@@ -66,8 +74,6 @@ import {
 const th =
   "px-3 py-2.5 text-left text-[11px] font-semibold text-muted-foreground whitespace-nowrap";
 const td = "px-3 py-2.5 text-xs align-top";
-const total = (rows: PayrollRecord[]) =>
-  roundMoney(rows.reduce((sum, r) => sum + Number(r.grandTotal), 0));
 function Empty({ children }: { children: ReactNode }) {
   return (
     <div className="p-10 text-center text-sm text-muted-foreground">
@@ -116,13 +122,6 @@ function Status({
   batch?: PayrollBatch;
 }) {
   const status = getPayrollStatus(record, batch);
-  const labels = {
-    UNREPORTED: "Unreported",
-    REPORTED: "Reported",
-    APPROVED: "Approved",
-    PAID: "Paid",
-    REJECTED: "Rejected",
-  };
   const colors = {
     UNREPORTED: "bg-slate-500/10 text-slate-600 dark:text-slate-300",
     REPORTED: "bg-blue-500/10 text-blue-700 dark:text-blue-300",
@@ -136,7 +135,7 @@ function Status({
       data-status={status}
       className={`inline-block rounded-full px-2 py-1 text-[11px] font-semibold ${colors[status]}`}
     >
-      {labels[status]}
+      {PAYROLL_STATUS_LABELS[status]}
     </span>
   );
 }
@@ -160,12 +159,17 @@ export default function IndependantContractorPayroll() {
   );
   const [reportBatchId, setReportBatchId] = useState<number | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
+  const [generatingPdf, setGeneratingPdf] = useState(false);
+  const [pdfPreview, setPdfPreview] = useState<{
+    pdf: Blob;
+    fileName: string;
+  } | null>(null);
   const [batchRows, setBatchRows] = useState<PayrollRecord[] | null>(null);
   const [tab, setTab] = useState("overview");
   const [year, setYear] = useState(2026),
     [month, setMonth] = useState("all"),
     [category, setCategory] = useState("all"),
-    [approval, setApproval] = useState("all"),
+    [approval, setApproval] = useState<PayrollStatus | "all">("all"),
     [search, setSearch] = useState("");
   const [directorySearch, setDirectorySearch] = useState(""),
     [page, setPage] = useState(0),
@@ -185,21 +189,12 @@ export default function IndependantContractorPayroll() {
   const upload = useRef<HTMLInputElement>(null);
   const filtered = useMemo(
     () =>
-      records.filter((r) => {
-        const p = r.details;
-        return (
-          p.year === year &&
-          (month === "all" || p.month === Number(month)) &&
-          (category === "all" || p.categoryId === Number(category)) &&
-          (approval === "all" ||
-            getPayrollStatus(
-              r,
-              r.batchId ? batchById.get(r.batchId) : undefined,
-            ) === approval) &&
-          `${p.name} ${p.nric} ${p.reference} ${p.pic} ${r.categoryName}`
-            .toLowerCase()
-            .includes(search.toLowerCase().trim())
-        );
+      filterPayrollRecords(records, batchById, {
+        year,
+        month,
+        category,
+        approval,
+        search,
       }),
     [records, batchById, year, month, category, approval, search],
   );
@@ -253,8 +248,7 @@ export default function IndependantContractorPayroll() {
       groups.set(r.categoryName, [...(groups.get(r.categoryName) ?? []), r]);
     return [...groups];
   }, [filtered]);
-  const reported = filtered.filter((r) => r.batchId),
-    unreported = filtered.filter((r) => !r.batchId);
+  const summary = useMemo(() => summarizePayroll(filtered), [filtered]);
   const years = [
     ...new Set([
       2026,
@@ -280,6 +274,50 @@ export default function IndependantContractorPayroll() {
       variant: "destructive",
     });
   }
+  async function generatePdf() {
+    if (!user) return;
+    const filters = { year, month, category, approval, search };
+    setGeneratingPdf(true);
+    try {
+      const [
+        { data },
+        { createPayrollRegisterPdf, payrollRegisterPdfFileName },
+        { default: logo },
+      ] = await Promise.all([
+        query.refetch({ throwOnError: true }),
+        import("@/lib/freelance-payroll-register-pdf"),
+        import("@assets/logo_lenog_1783142058982.jpeg?inline"),
+      ]);
+      if (!data)
+        throw new Error("Payroll records are unavailable. Please try again.");
+      const freshBatchById = new Map(
+        data.batches.map((batch) => [batch.id, batch]),
+      );
+      const rows = filterPayrollRecords(data.records, freshBatchById, filters);
+      const doc = createPayrollRegisterPdf(rows, freshBatchById, {
+        filters,
+        contractName:
+          data.categories.find((item) => String(item.id) === category)?.name ??
+          categories.find((item) => String(item.id) === category)?.name,
+        generatedBy: `${user.firstName} ${user.lastName}`.trim() || user.email,
+        generatedAt: new Date(),
+        logo,
+      });
+      setPdfPreview({
+        pdf: doc.output("blob"),
+        fileName: payrollRegisterPdfFileName(filters),
+      });
+    } catch (error) {
+      toast({
+        title: "Could not generate the payroll PDF",
+        description:
+          error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setGeneratingPdf(false);
+    }
+  }
   const reportTitle = `${year} · ${month === "all" ? "All months" : PAYROLL_MONTHS[Number(month) - 1]}`;
   function openBatch(batch: PayrollBatch) {
     setReportBatchId(batch.id);
@@ -293,7 +331,7 @@ export default function IndependantContractorPayroll() {
           </p>
           <h1 className="text-xl font-semibold flex items-center gap-2">
             <Wallet className="h-5 w-5 text-primary" />
-            Independant Contractor Payroll
+            Independent Contractor Payroll
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
             Track freelance manpower pay and approvals. Payment is managed in
@@ -313,6 +351,15 @@ export default function IndependantContractorPayroll() {
           <Button variant="outline" size="sm" onClick={() => setTab("batches")}>
             <FileDown className="w-3.5 h-3.5 mr-1.5" />
             Batch reports
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!user || !query.data || busy || generatingPdf}
+            onClick={generatePdf}
+          >
+            <FileText className="w-3.5 h-3.5 mr-1.5" />
+            {generatingPdf ? "Generating PDF…" : "Generate PDF Report"}
           </Button>
           <Button
             size="sm"
@@ -437,14 +484,18 @@ export default function IndependantContractorPayroll() {
                       aria-label="Payroll status filter"
                       className={payrollSelectClass}
                       value={approval}
-                      onChange={(e) => setApproval(e.target.value)}
+                      onChange={(e) =>
+                        setApproval(e.target.value as PayrollStatus | "all")
+                      }
                     >
                       <option value="all">All statuses</option>
-                      <option value="UNREPORTED">Unreported</option>
-                      <option value="REPORTED">Reported</option>
-                      <option value="APPROVED">Approved</option>
-                      <option value="PAID">Paid</option>
-                      <option value="REJECTED">Rejected</option>
+                      {Object.entries(PAYROLL_STATUS_LABELS).map(
+                        ([value, label]) => (
+                          <option key={value} value={value}>
+                            {label}
+                          </option>
+                        ),
+                      )}
                     </select>
                   </PayrollField>
                   <div className="col-span-2">
@@ -482,29 +533,29 @@ export default function IndependantContractorPayroll() {
                 {[
                   {
                     label: "Total payroll",
-                    value: money(total(filtered)),
-                    sub: `${filtered.length} payroll entries`,
+                    value: money(summary.amount),
+                    sub: `${summary.entries} payroll entries`,
                     icon: Wallet,
                     color: "text-primary",
                   },
                   {
                     label: "Reported payroll",
-                    value: money(total(reported)),
-                    sub: `${reported.length} entries in batch reports`,
+                    value: money(summary.reportedAmount),
+                    sub: `${summary.reportedEntries} entries in batch reports`,
                     icon: CheckCircle2,
                     color: "text-emerald-600",
                   },
                   {
                     label: "Unreported payroll",
-                    value: money(total(unreported)),
-                    sub: `${unreported.length} entries awaiting batch reporting`,
+                    value: money(summary.unreportedAmount),
+                    sub: `${summary.unreportedEntries} entries awaiting batch reporting`,
                     icon: Clock,
                     color: "text-amber-600",
                   },
                   {
                     label: "Manpower",
-                    value: String(peopleSummary.length),
-                    sub: `${unreported.length} entries not yet reported`,
+                    value: String(summary.manpower),
+                    sub: `${summary.unreportedEntries} entries not yet reported`,
                     icon: Users,
                     color: "text-violet-600",
                   },
@@ -571,10 +622,10 @@ export default function IndependantContractorPayroll() {
                     })}
                     <tr className="bg-muted/40 font-semibold">
                       <td className={td}>Grand total</td>
-                      <td className={td}>{filtered.length}</td>
-                      <td className={td}>{money(total(reported))}</td>
-                      <td className={td}>{money(total(unreported))}</td>
-                      <td className={td}>{money(total(filtered))}</td>
+                      <td className={td}>{summary.entries}</td>
+                      <td className={td}>{money(summary.reportedAmount)}</td>
+                      <td className={td}>{money(summary.unreportedAmount)}</td>
+                      <td className={td}>{money(summary.amount)}</td>
                     </tr>
                   </SummaryTable>
                 </Card>
@@ -1096,6 +1147,12 @@ export default function IndependantContractorPayroll() {
             );
             setCategoryEditing(null);
           }}
+        />
+      )}
+      {pdfPreview && (
+        <PayrollRegisterPdfPreview
+          {...pdfPreview}
+          onClose={() => setPdfPreview(null)}
         />
       )}
       {reportBatchId !== null && (

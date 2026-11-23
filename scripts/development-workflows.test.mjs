@@ -1,6 +1,8 @@
 /** Real concurrent launcher tests on random ports. No configured database access. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { setTimeout as pause } from "node:timers/promises";
 import test from "node:test";
@@ -71,6 +73,21 @@ for (const [project, route, ready] of [
         }
       };
       try {
+        // A surviving process can have the PID recorded by a dead launcher.
+        if (process.platform === "linux") {
+          const appRoot = path.resolve("artifacts", project);
+          const key = createHash("sha256")
+            .update(`${appRoot}:${port}`)
+            .digest("hex")
+            .slice(0, 24);
+          const lockRoot = path.resolve(".local/development-server-locks");
+          await mkdir(lockRoot, { recursive: true, mode: 0o700 });
+          await writeFile(
+            path.join(lockRoot, `${key}.json`),
+            JSON.stringify({ pid: process.pid, appRoot, port }),
+            { flag: "wx", mode: 0o600 },
+          );
+        }
         const first = start(),
           second = start();
         await until(

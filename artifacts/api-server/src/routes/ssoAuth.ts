@@ -58,9 +58,9 @@ import { logger } from "../lib/logger";
    Sessions started here last at most 1 day, so removing someone's access in
    Lenog takes effect within a day.
 
-   Enabled only when SSO_ISSUER, SSO_CLIENT_ID, SSO_CLIENT_SECRET and
-   SSO_REDIRECT_URI are all set — and since there is no other way in, nobody
-   can sign in until they are. Optional: SSO_PORTAL_URL is where the Home
+   Requires SSO_ISSUER, SSO_CLIENT_ID, SSO_CLIENT_SECRET and a registered
+   callback in SSO_REDIRECT_URI. Development can set SSO_PREVIEW_REDIRECT_URI
+   for its own callback. Optional: SSO_PORTAL_URL is where the Home
    button sends people; SSO_POST_LOGOUT_REDIRECT_URI is where Lenog returns
    people after signing out (default: this app's /login?signed_out=1).
 */
@@ -108,21 +108,33 @@ interface SsoSettings {
 }
 
 function readSettings(): SsoSettings | null {
-  const { SSO_ISSUER, SSO_CLIENT_ID, SSO_CLIENT_SECRET, SSO_REDIRECT_URI } =
-    process.env;
-  if (!SSO_ISSUER || !SSO_CLIENT_ID || !SSO_CLIENT_SECRET || !SSO_REDIRECT_URI)
+  const { SSO_ISSUER, SSO_CLIENT_ID, SSO_CLIENT_SECRET } = process.env;
+  const redirectUri =
+    (!isProduction && process.env.SSO_PREVIEW_REDIRECT_URI) ||
+    process.env.SSO_REDIRECT_URI;
+  if (!SSO_ISSUER || !SSO_CLIENT_ID || !SSO_CLIENT_SECRET || !redirectUri)
     return null;
   try {
     return {
       issuer: new URL(SSO_ISSUER),
       clientId: SSO_CLIENT_ID,
       clientSecret: SSO_CLIENT_SECRET,
-      redirectUri: new URL(SSO_REDIRECT_URI),
+      redirectUri: new URL(redirectUri),
     };
-  } catch (err) {
-    logger.error({ err }, "SSO_ISSUER or SSO_REDIRECT_URI is not a valid URL");
+  } catch {
+    logger.error("The SSO issuer or callback is not a valid URL");
     return null;
   }
+}
+
+function previewCallbackMismatch(req: Request, settings: SsoSettings): boolean {
+  if (isProduction) return false;
+  // The flow cookie belongs to the host that started sign-in. The preview
+  // proxy preserves Host, so a callback for the published site cannot use it.
+  return (
+    `${req.protocol}://${req.get("host")?.toLowerCase()}` !==
+    settings.redirectUri.origin
+  );
 }
 
 // Plain http is refused by openid-client; allow it only for a portal running
@@ -439,9 +451,13 @@ async function approvePending(user: User): Promise<User> {
   return current ?? user;
 }
 
-router.get("/auth/sso/config", (_req, res): void => {
+router.get("/auth/sso/config", (req, res): void => {
+  const settings = readSettings();
+  const callbackMismatch =
+    settings !== null && previewCallbackMismatch(req, settings);
   res.json({
-    enabled: readSettings() !== null,
+    enabled: settings !== null && !callbackMismatch,
+    ...(callbackMismatch ? { previewCallbackMismatch: true } : {}),
     portalUrl: process.env.SSO_PORTAL_URL || null,
   });
 });
@@ -450,6 +466,12 @@ async function startSignIn(req: Request, res: Response): Promise<void> {
   const settings = readSettings();
   if (!settings) {
     res.status(404).json({ error: "Single sign-on is not configured" });
+    return;
+  }
+  if (previewCallbackMismatch(req, settings)) {
+    res.status(409).json({
+      error: "Lenog sign-in requires a callback registered for this preview URL.",
+    });
     return;
   }
 
@@ -487,7 +509,7 @@ async function startSignIn(req: Request, res: Response): Promise<void> {
   };
   res.cookie(FLOW_COOKIE, flow, {
     httpOnly: true,
-    secure: isProduction,
+    secure: isProduction || req.secure,
     // Lax, not Strict: the callback arrives as a top-level redirect from the
     // portal's origin, and Strict would withhold the cookie from exactly it.
     sameSite: "lax",
@@ -520,6 +542,12 @@ router.get("/auth/sso/callback", async (req, res): Promise<void> => {
   const settings = readSettings();
   if (!settings) {
     res.status(404).json({ error: "Single sign-on is not configured" });
+    return;
+  }
+  if (previewCallbackMismatch(req, settings)) {
+    res.status(409).json({
+      error: "Lenog sign-in requires a callback registered for this preview URL.",
+    });
     return;
   }
 
@@ -591,7 +619,7 @@ router.get("/auth/sso/callback", async (req, res): Promise<void> => {
   if (idToken) {
     res.cookie(ID_TOKEN_COOKIE, idToken, {
       httpOnly: true,
-      secure: isProduction,
+      secure: isProduction || req.secure,
       sameSite: "lax",
       maxAge: SSO_SESSION_TTL_MS,
       path: ID_TOKEN_COOKIE_PATH,
@@ -614,7 +642,10 @@ router.post("/auth/logout", async (req, res): Promise<void> => {
   res.clearCookie(SESSION_COOKIE_NAME, { path: "/" });
   const idToken = req.cookies?.[ID_TOKEN_COOKIE];
   res.clearCookie(ID_TOKEN_COOKIE, { path: ID_TOKEN_COOKIE_PATH });
-  res.json({ ok: true, redirectTo: await lenogSignOutUrl(idToken) });
+  res.json({
+    ok: true,
+    redirectTo: isProduction || idToken ? await lenogSignOutUrl(idToken) : null,
+  });
 });
 
 async function lenogSignOutUrl(idToken: unknown): Promise<string | null> {

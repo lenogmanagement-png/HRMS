@@ -47,7 +47,7 @@ export function createPayrollPdf(
       ],
       [
         {
-          content: "INDEPENDANT CONTRACTOR PAYROLL REPORT",
+          content: "INDEPENDENT CONTRACTOR PAYROLL REPORT",
           styles: { fontSize: 12, fontStyle: "bold" },
         },
       ],

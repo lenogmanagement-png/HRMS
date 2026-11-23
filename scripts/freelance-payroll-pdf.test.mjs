@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 
 const require = createRequire(
   new URL("../artifacts/data-app/package.json", import.meta.url),
@@ -11,7 +11,15 @@ const buildRequire = createRequire(
   new URL("../artifacts/api-server/package.json", import.meta.url),
 );
 const built = await buildRequire("esbuild").build({
-  entryPoints: ["artifacts/data-app/src/lib/freelance-payroll-pdf.ts"],
+  stdin: {
+    contents: `
+      export * from "./artifacts/data-app/src/lib/freelance-payroll-pdf";
+      export * from "./artifacts/data-app/src/lib/freelance-payroll-register-pdf";
+      export * from "./artifacts/data-app/src/lib/freelance-payroll-register";
+    `,
+    resolveDir: process.cwd(),
+    loader: "ts",
+  },
   bundle: true,
   platform: "node",
   format: "cjs",
@@ -24,7 +32,14 @@ new Function("require", "module", "exports", built.outputFiles[0].text)(
   mod,
   mod.exports,
 );
-const { createPayrollPdf, payrollPdfFileName } = mod.exports;
+const {
+  createPayrollPdf,
+  payrollPdfFileName,
+  createPayrollRegisterPdf,
+  payrollRegisterPdfFileName,
+  filterPayrollRecords,
+  summarizePayroll,
+} = mod.exports;
 function record(id) {
   return {
     id,
@@ -34,6 +49,8 @@ function record(id) {
     approvedAt: id % 2 ? null : "2026-10-30T12:00:00Z",
     approvedByName: id % 2 ? null : "QA Approver",
     details: {
+      manpowerId: id,
+      categoryId: 1,
       name: `Synthetic Contractor ${id}`,
       nric: `QA-NRIC-${id}`,
       bankName: "Synthetic Bank",
@@ -169,4 +186,129 @@ pages.forEach((page, i) => {
 assert.ok(!payrollPdfFileName("2026 / October: Selected").match(/[/:]/));
 console.log(
   "PASS: one combined table across contracts/references/periods, continuous numbering, one batch total, selected PDF, A4 landscape, original preparation date, bank accounts, adjustments, approvals, 90-row pagination, repeated headers and page numbers.",
+);
+
+const logo =
+  "data:image/jpeg;base64," +
+  (await readFile("attached_assets/logo_lenog_1783142058982.jpeg")).toString(
+    "base64",
+  );
+const registerRows = Array.from({ length: 64 }, (_, i) => record(i + 1));
+for (const row of registerRows) {
+  const { details } = row;
+  details.month = row.id <= 60 ? 11 : 10;
+  details.manpowerId = 1 + (row.id % 5);
+  details.reference = "QA-FILTER-REGISTER";
+  if (row.id % 2 === 0) row.batchId = 1;
+  row.grandTotal = "1234.56";
+}
+registerRows[0].details.remark =
+  "LONG-START " + "Scheduled site work. ".repeat(185) + " LONG-END";
+registerRows[60].details.year = 2025;
+registerRows[61].details.categoryId = 2;
+registerRows[61].categoryName = "Excluded project";
+registerRows[62].details.reference = "Outside search";
+registerRows[62].details.remark = "Outside search";
+const batchById = new Map([[1, { id: 1, paymentStatus: "DONE" }]]);
+const filters = {
+  year: 2026,
+  month: "11",
+  category: "1",
+  approval: "PAID",
+  search: " qa-filter ",
+};
+const selected = filterPayrollRecords(registerRows, batchById, filters);
+assert.deepEqual(
+  selected.map(({ id }) => id),
+  Array.from({ length: 30 }, (_, i) => (i + 1) * 2),
+);
+assert.deepEqual(summarizePayroll(selected), {
+  amount: 37036.8,
+  entries: 30,
+  manpower: 5,
+  reportedAmount: 37036.8,
+  reportedEntries: 30,
+  unreportedAmount: 0,
+  unreportedEntries: 0,
+});
+const allMonths = { ...filters, month: "all", approval: "all" };
+const annualRecords = filterPayrollRecords(registerRows, batchById, allMonths);
+assert.equal(annualRecords.length, 61);
+async function registerPdf(name, rows, activeFilters) {
+  const doc = createPayrollRegisterPdf(rows, batchById, {
+    filters: activeFilters,
+    contractName: "Synthetic Project",
+    generatedBy: "QA Report User",
+    generatedAt: new Date("2026-11-30T19:45:00Z"),
+    logo,
+  });
+  const file = `tmp/${name}.pdf`;
+  await writeFile(file, Buffer.from(doc.output("arraybuffer")));
+  assert.match(
+    execFileSync("pdfinfo", [file], { encoding: "utf8" }),
+    /Page size:\s+841\.89 x 595\.28 pts \(A4\)/,
+  );
+  return execFileSync("pdftotext", ["-layout", file, "-"], {
+    encoding: "utf8",
+  });
+}
+const filteredRegister = await registerPdf(
+  "ic-payroll-filtered-register-qa",
+  selected,
+  filters,
+);
+for (const value of [
+  "Independent Contractor Payroll Report",
+  "November 2026",
+  "Synthetic Project",
+  "QA Report User",
+  "01 Dec 2026, 03:45 MYT",
+  "RM 37,036.80",
+  "Total manpower involved",
+  "QA-NRIC-60",
+])
+  assert.ok(
+    filteredRegister.includes(value),
+    "Filtered report missing " + value,
+  );
+assert.match(filteredRegister, /Payroll status\s+Paid/);
+assert.doesNotMatch(
+  filteredRegister,
+  /QA-NRIC-61|Excluded project|Outside search|00005550123|Demo Bank/,
+);
+assert.match(payrollRegisterPdfFileName(filters), /2026-11\.pdf$/);
+assert.match(payrollRegisterPdfFileName(allMonths), /2026\.pdf$/);
+
+const annualRegister = await registerPdf(
+  "ic-payroll-annual-register-qa",
+  annualRecords,
+  allMonths,
+);
+for (const value of [
+  "All months of 2026",
+  "October subtotal",
+  "November subtotal",
+  "LONG-START",
+  "LONG-END",
+  "RM 75,308.16",
+])
+  assert.ok(annualRegister.includes(value), "Annual report missing " + value);
+assert.equal((annualRegister.match(/Grand total/g) ?? []).length, 1);
+assert.match(annualRegister, /Reported payroll amount\s+RM 38,271\.36/);
+assert.match(annualRegister, /Unreported payroll amount\s+RM 37,036\.80/);
+assert.match(annualRegister, /October subtotal\s+RM 1,234\.56/);
+assert.match(annualRegister, /November subtotal\s+RM 74,073\.60/);
+const registerPages = annualRegister.split("\f").filter((page) => page.trim());
+assert.ok(registerPages.length > 1);
+for (const [i, page] of registerPages.entries()) {
+  assert.ok(page.includes("NRIC / ID"), "Detail table header should repeat");
+  assert.ok(page.includes("Internal Use Only") && page.includes("01 Dec 2026"));
+  assert.ok(page.includes(`Page ${i + 1} of ${registerPages.length}`));
+}
+assert.match(
+  await registerPdf("ic-payroll-empty-register-qa", [], filters),
+  /No payroll entries match the selected filters/,
+);
+console.log(
+  "PASS: filtered register totals, unique manpower, annual and monthly reports, long remarks, A4 landscape, repeated headers, footers and empty results.",
 );

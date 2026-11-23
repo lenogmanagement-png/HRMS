@@ -21,7 +21,7 @@ export function setSessionCookie(
 ): void {
   res.cookie(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
-    secure: isProduction,
+    secure: isProduction || res.req.secure,
     sameSite: "lax",
     maxAge: maxAgeMs,
     path: "/",

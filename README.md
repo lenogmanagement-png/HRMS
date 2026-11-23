@@ -131,7 +131,7 @@ categories and 120 payroll entries covering January–October 2026. Use
 `NODE_ENV=production`, adds missing demo records only, and can be rerun without
 duplicates or overwriting existing records.
 
-Open **HR Administration → Independant Contractor Payroll** and select **2026**.
+Open **HR Administration → Independent Contractor Payroll** and select **2026**.
 Names, categories, reference numbers, NRICs and bank accounts are labeled
 `DEMO`; remarks also identify dummy data. Examples cover hourly pay, overtime,
 lump sums, allowances, deductions and approvals. Payment is decided when a
@@ -326,9 +326,19 @@ foreign-key error.
 
 ## Dev login (development preview only)
 
-Lenog sign-in is normally not configured in the workspace — and can't easily
-be, since Lenog's redirect URI points at the published domain. So the preview
-has a second way in: **`/dev-login`**, a code and nothing else.
+The Project workflow serves the preview on port 24452 and the API on port
+8080. The preview forwards same-origin `/api` requests to that API. Check
+`/api/healthz` through the preview if its login page cannot reach the service.
+
+The preview has a code-based login at **`/dev-login`**, linked from `/login`.
+To use Lenog SSO in the preview, ask a Lenog superadmin to register
+`https://<preview-domain>/api/auth/sso/callback` for the workspace's OIDC
+client in the published Lenog portal. Set that exact URL as a workspace
+Secret named `SSO_PREVIEW_REDIRECT_URI` and restart the Project workflow.
+The workspace also requires `SSO_ISSUER`, `SSO_CLIENT_ID`, and
+`SSO_CLIENT_SECRET` for that registration. The published deployment uses
+`SSO_REDIRECT_URI`. Update the Lenog registration and the workspace Secret
+if the preview domain changes.
 
 It is served only when `NODE_ENV` isn't `production`. The published site always
 runs with `NODE_ENV=production`, so it has no way in but Lenog, whatever its
@@ -341,9 +351,8 @@ Secrets say — there is no flag that turns this on there.
    code change.
 2. Open `/dev-login`, enter the code, sign in.
 
-While dev login is on, `/login` stops handing straight over to Lenog and shows
-the choice instead — "Sign in with Lenog" plus a dev login link — since
-otherwise it would bounce off to Lenog before the dev way in could be reached.
+While dev login is on, `/login` links to dev login and offers "Sign in with
+Lenog" when the configured callback belongs to the current preview origin.
 The published site never has dev login on, so it still hands over as always.
 
 **Sign in as** is optional. Blank signs you in as a `Dev Login` super admin

@@ -148,7 +148,7 @@ export function PayrollReportContent({
       <header className="mb-4 border-b-2 border-slate-800 pb-3">
         <p className="text-lg font-bold">LENOG SDN BHD</p>
         <h2 className="text-base font-semibold">
-          INDEPENDANT CONTRACTOR PAYROLL REPORT
+          INDEPENDENT CONTRACTOR PAYROLL REPORT
         </h2>
         <p className="mt-1">{title}</p>
         <PayrollRejectionNotice rejection={workflow?.rejected} />

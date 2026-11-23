@@ -45,14 +45,14 @@ export default function Login() {
   const ssoError = ssoErrorKey ? (SSO_ERRORS[ssoErrorKey] ?? SSO_ERRORS.failed) : null;
   const signedOut = params.get("signed_out") === "1";
   const returnTo = params.get("returnTo") ?? "/";
-  const { data: sso, isLoading } = useQuery({
+  const { data: sso, isLoading, isError: ssoConfigFailed } = useQuery({
     queryKey: ["sso-config"],
     queryFn: fetchSsoConfig,
     staleTime: Infinity,
   });
   // Only the development preview's server answers `enabled: true` here, so
   // this link simply isn't there on the published site.
-  const { data: dev, isLoading: devLoading } = useQuery({
+  const { data: dev, isLoading: devLoading, isError: devConfigFailed } = useQuery({
     queryKey: ["dev-login-config"],
     queryFn: fetchDevLoginConfig,
     staleTime: Infinity,
@@ -88,29 +88,38 @@ export default function Login() {
           <CardDescription>Human Resource Management System</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
+          {signedOut && (
+            <p className="text-sm text-center text-muted-foreground">
+              You've signed out.
+            </p>
+          )}
           {configLoading || autoStart ? (
             <p className="text-sm text-center text-muted-foreground">
-              Signing you in with Lenog…
+              {configLoading ? "Checking sign-in options…" : "Signing you in with Lenog…"}
             </p>
           ) : sso?.enabled ? (
-            <>
-              {signedOut && (
-                <p className="text-sm text-center text-muted-foreground">
-                  You've signed out.
-                </p>
-              )}
-              <Button
-                type="button"
-                className="w-full"
-                onClick={() => window.location.assign(ssoStartUrl(returnTo))}
-              >
-                Sign in with Lenog
-              </Button>
-            </>
+            <Button
+              type="button"
+              className="w-full"
+              onClick={() => window.location.assign(ssoStartUrl(returnTo))}
+            >
+              Sign in with Lenog
+            </Button>
+          ) : ssoConfigFailed || (!dev?.enabled && devConfigFailed) ? (
+            <p role="alert" className="text-sm text-destructive">
+              Couldn't reach the sign-in service. Refresh to try again.
+            </p>
+          ) : dev?.enabled ? (
+            <p className="text-sm text-center text-muted-foreground">
+              {sso?.previewCallbackMismatch
+                ? "Lenog sign-in uses a different site address. Use dev login for this preview."
+                : "Use dev login to access this preview."}
+            </p>
           ) : (
-            <p className="text-sm text-destructive">
-              Lenog sign-in isn't configured on this server, so nobody can sign
-              in. Contact your admin.
+            <p role="alert" className="text-sm text-destructive">
+              {sso?.previewCallbackMismatch
+                ? "This preview URL needs a registered Lenog callback. Contact your admin."
+                : "Lenog sign-in isn't configured on this server. Contact your admin."}
             </p>
           )}
           {ssoError && <p className="text-sm text-destructive">{ssoError}</p>}

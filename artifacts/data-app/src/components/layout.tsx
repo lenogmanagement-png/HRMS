@@ -194,7 +194,7 @@ const HRMS_ITEMS: NavItem[] = [
 const HR_ADMINISTRATION_ITEMS: NavItem[] = [
   {
     href: "/hr-administration/independant-contractor-payroll",
-    label: "Independant Contractor Payroll",
+    label: "Independent Contractor Payroll",
     icon: Wallet,
   },
   // Manpower hired from outside (CTR, freelance, others) and the project

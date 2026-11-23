@@ -101,6 +101,7 @@ export function fetchCurrentUser() {
 export interface SsoConfig {
   enabled: boolean;
   portalUrl: string | null;
+  previewCallbackMismatch?: boolean;
 }
 
 export function fetchSsoConfig() {
