@@ -7,6 +7,9 @@ import type {
   PayrollBatch,
   BatchPayment,
   PayrollAssignableUser,
+  PayrollBatchReport,
+  PayrollBatchReportFilters,
+  PayrollWorkbookPayment,
 } from "@workspace/db/freelance-payroll";
 export type {
   CategoryInput,
@@ -41,6 +44,8 @@ async function request<T>(
   return result as T;
 }
 export const fetchPayroll = () => request<PayrollData>("");
+export const fetchPayrollBatchReport = (filters: PayrollBatchReportFilters) =>
+  request<PayrollBatchReport>(`/batch-report?${new URLSearchParams(filters)}`);
 export const fetchPayrollBatch = (id: number) =>
   request<PayrollBatch>(`/batches/${id}`);
 export const rejectPayrollBatch = (
@@ -68,6 +73,14 @@ export const finalisePayrollBatch = (
   request<PayrollBatch>(`/batches/${batch.id}/finalise`, "POST", {
     version: batch.version,
     expectedPaymentDate,
+  });
+export const confirmPayrollBatchPayment = (
+  batch: PayrollBatch,
+  paymentDate: string,
+) =>
+  request<PayrollBatch>(`/batches/${batch.id}/confirm-payment`, "POST", {
+    version: batch.version,
+    paymentDate,
   });
 export const createPayrollBatch = (
   name: string,
@@ -114,14 +127,29 @@ export interface PayrollImport {
   categories: CategoryInput[];
   records: {
     sourceKey: string;
+    legacySourceKey?: string;
+    workbookPayment?: PayrollWorkbookPayment;
     categoryName: string;
     details: Omit<PayrollInput, "manpowerId" | "categoryId">;
+  }[];
+  paymentUpdates?: {
+    sourceKey: string;
+    legacySourceKey: string;
+    workbookPayment: PayrollWorkbookPayment;
+    categoryName: string;
+    name: string;
+    nric: string;
+    reference: string;
+    year: number;
+    month: number;
   }[];
 }
 export const importPayroll = (data: PayrollImport) =>
   request<{
     added: number;
     skipped: number;
+    paymentsUpdated: number;
+    needsReview: number;
     peopleAdded: number;
     categoriesAdded: number;
   }>("/import", "POST", data);

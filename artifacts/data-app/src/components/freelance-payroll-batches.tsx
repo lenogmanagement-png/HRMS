@@ -15,6 +15,7 @@ import { payrollMoney, PayrollField } from "./freelance-payroll-forms";
 import { PayrollTableScroll } from "./payroll-table-scroll";
 import { PayrollPaymentStatus } from "./payroll-payment-status";
 import {
+  getPayrollPaymentDate,
   payrollStepAssignee,
   payrollWorkflowStep,
 } from "@workspace/db/freelance-payroll";
@@ -112,7 +113,7 @@ export function PayrollBatchReports({
                   <PayrollPaymentStatus status={batch.paymentStatus} />
                 </td>
                 <td className="px-4 py-3 whitespace-nowrap">
-                  {batch.paymentDate ?? "Not set"}
+                  {getPayrollPaymentDate(batch) ?? "Not set"}
                 </td>
                 <td className="px-4 py-3">
                   <Button

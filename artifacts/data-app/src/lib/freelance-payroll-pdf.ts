@@ -68,7 +68,7 @@ export function createPayrollPdf(
         : []),
       [
         {
-          content: `Payment status: ${payment ? (payment.paymentStatus === "DONE" ? "Paid" : "Pending") : "Not set"} | Payment date: ${payment?.paymentDate ?? "Not set"}`,
+          content: `Payment status: ${payment?.paymentStatus === "DONE" ? "Done" : "Pending"} | Payment date: ${payment?.paymentDate ?? "Not set"}`,
           styles: {
             fontStyle: "bold",
             textColor:

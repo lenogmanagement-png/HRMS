@@ -64,6 +64,7 @@ export const payrollInputSchema = z
     remark: z.string().trim().max(4000),
     year: z.number().int().min(2000).max(2100),
     month: z.number().int().min(1).max(12),
+    scheduledPaymentDate: z.iso.date().nullable().optional(),
   })
   .strict()
   .superRefine((input, ctx) => {
@@ -120,6 +121,7 @@ export interface PayrollCategory extends CategoryInput {
 export interface PayrollRecord {
   id: number;
   batchId?: number | null;
+  workbookPayment?: PayrollWorkbookPayment;
   details: PayrollInput;
   categoryName: string;
   subtotal: string;
@@ -185,6 +187,12 @@ export interface PayrollWorkflow {
     signedAt: string;
     expectedPaymentDate: string;
   };
+  paymentConfirmed?: {
+    userId: number;
+    name: string;
+    confirmedAt: string;
+    previousPaymentDate?: string;
+  };
 }
 export interface PayrollRejection {
   userId: number;
@@ -218,20 +226,105 @@ export function payrollWorkflowStep(workflow: PayrollWorkflow = {}) {
   if (!workflow.approved) return 2;
   return 3;
 }
-export type PayrollStatus =
-  "UNREPORTED" | "REPORTED" | "APPROVED" | "PAID" | "REJECTED";
+export type PayrollStatus = "PENDING" | "DONE";
+export const payrollWorkbookPaymentSchema = z
+  .object({
+    status: z.enum(["PENDING", "DONE"]).nullable(),
+    paymentDate: z.iso.date().nullable(),
+  })
+  .strict();
+export type PayrollWorkbookPayment = z.infer<
+  typeof payrollWorkbookPaymentSchema
+>;
+export type PayrollStoredDetails = PayrollInput & {
+  workbookPayment?: PayrollWorkbookPayment & { sourceKey?: string };
+};
+type PaymentBatch = Pick<PayrollBatch, "id" | "paymentStatus" | "paymentDate"> &
+  Partial<Pick<PayrollBatch, "workflow">>;
+
+export function getBatchPayrollStatus(batch?: PaymentBatch): PayrollStatus {
+  // Older finalisation wrote DONE with only an expected date. The older
+  // manual payment flow could also record DONE independently of finalisation.
+  return batch?.paymentStatus === "DONE" &&
+    batch.paymentDate &&
+    !batch.workflow?.rejected &&
+    (!batch.workflow?.finalised || batch.workflow.paymentConfirmed)
+    ? "DONE"
+    : "PENDING";
+}
+
+export function getPayrollPaymentDate(batch?: PaymentBatch): string | null {
+  return (
+    (getBatchPayrollStatus(batch) === "DONE"
+      ? batch?.paymentDate
+      : (batch?.workflow?.finalised?.expectedPaymentDate ??
+        batch?.paymentDate)) ?? null
+  );
+}
+
 export function getPayrollStatus(
-  record: Pick<PayrollRecord, "batchId">,
-  batch?: Pick<PayrollBatch, "id" | "paymentStatus" | "approvedAt"> & {
-    workflow?: PayrollWorkflow;
-  },
+  record: Pick<PayrollRecord, "batchId" | "workbookPayment">,
+  batch?: PaymentBatch,
 ): PayrollStatus {
-  if (!record.batchId) return "UNREPORTED";
-  if (!batch || batch.id !== record.batchId) return "REPORTED";
-  if (batch.workflow?.rejected) return "REJECTED";
-  if (batch.paymentStatus === "DONE") return "PAID";
-  if (batch.approvedAt) return "APPROVED";
-  return "REPORTED";
+  return record.workbookPayment?.status === "DONE" ||
+    getBatchPayrollStatus(record.batchId === batch?.id ? batch : undefined) ===
+      "DONE"
+    ? "DONE"
+    : "PENDING";
+}
+
+export function getRecordPaymentDate(
+  record: Pick<PayrollRecord, "batchId" | "workbookPayment"> & {
+    scheduledPaymentDate?: string | null;
+    legacyPaymentDate?: string | null;
+  },
+  batch?: PaymentBatch,
+): string | null {
+  const assigned = record.batchId === batch?.id ? batch : undefined;
+  if (getBatchPayrollStatus(assigned) === "DONE")
+    return assigned?.paymentDate ?? null;
+  if (record.workbookPayment?.status === "DONE")
+    return record.workbookPayment.paymentDate;
+  return (
+    getPayrollPaymentDate(assigned) ??
+    (record.scheduledPaymentDate === undefined
+      ? (record.workbookPayment?.paymentDate ??
+        record.legacyPaymentDate ??
+        null)
+      : record.scheduledPaymentDate)
+  );
+}
+export const PAYROLL_REPORT_DEPARTMENTS = ["Operation", "Project"] as const;
+export const payrollBatchReportFiltersSchema = z
+  .object({
+    paymentDate: z.iso.date(),
+    department: z.enum(PAYROLL_REPORT_DEPARTMENTS),
+    status: z.enum(["all", "PENDING", "DONE"]),
+  })
+  .strict();
+export type PayrollBatchReportFilters = z.infer<
+  typeof payrollBatchReportFiltersSchema
+>;
+export interface PayrollBatchReportRow {
+  id: number;
+  manpowerId: number;
+  name: string;
+  nric: string;
+  position: string;
+  department: PayrollBatchReportFilters["department"];
+  contract: string;
+  reference: string;
+  paymentDate: string;
+  amount: string;
+  status: PayrollStatus;
+}
+export interface PayrollBatchReport {
+  filters: PayrollBatchReportFilters;
+  rows: PayrollBatchReportRow[];
+  unmapped: Pick<PayrollBatchReportRow, "id" | "contract" | "reference">[];
+  contractorCount: number;
+  total: number;
+  generatedAt: string;
 }
 export const batchPaymentSchema = z
   .object({

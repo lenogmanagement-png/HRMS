@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod/v4";
 import { createHash } from "node:crypto";
 import {
@@ -26,6 +26,15 @@ import {
   payrollStepAssignee,
   type PayrollAssignableUser,
   type PayrollAssignee,
+  getBatchPayrollStatus,
+  getPayrollStatus,
+  getRecordPaymentDate,
+  payrollWorkbookPaymentSchema,
+  type PayrollWorkbookPayment,
+  PAYROLL_REPORT_DEPARTMENTS,
+  payrollBatchReportFiltersSchema,
+  type PayrollBatchReport,
+  type PayrollBatchReportRow,
 } from "@workspace/db/freelance-payroll";
 import {
   hasModuleAccess,
@@ -88,13 +97,139 @@ router.get(base, async (_req, res) => {
   });
 });
 
+router.get(`${base}/batch-report`, async (req, res) => {
+  const parsed = payrollBatchReportFiltersSchema.safeParse({
+    status: "all",
+    ...req.query,
+  });
+  if (!parsed.success) {
+    res.status(400).json({
+      error: "Choose a valid payment date, department and payroll status.",
+    });
+    return;
+  }
+  const filters = parsed.data;
+  const legacyDate = sql<string | null>`${payroll.details}->>'paymentDate'`;
+  const candidates = await db
+    .select({
+      id: payroll.id,
+      manpowerId: payroll.manpowerId,
+      batchId: payroll.batchId,
+      recordedCategoryName: payroll.categoryName,
+      category: {
+        id: categories.id,
+        name: categories.name,
+        department: categories.department,
+      },
+      details: payroll.details,
+      amount: payroll.grandTotal,
+      batch: {
+        id: batches.id,
+        paymentDate: batches.paymentDate,
+        paymentStatus: batches.paymentStatus,
+        workflow: batches.workflow,
+      },
+      legacyDate,
+    })
+    .from(payroll)
+    .leftJoin(categories, eq(categories.id, payroll.categoryId))
+    .leftJoin(batches, eq(batches.id, payroll.batchId))
+    .where(
+      or(
+        eq(batches.paymentDate, filters.paymentDate),
+        sql`${batches.workflow}->'finalised'->>'expectedPaymentDate' = ${filters.paymentDate}`,
+        sql`${payroll.details}->>'scheduledPaymentDate' = ${filters.paymentDate}`,
+        sql`${payroll.details}->'workbookPayment'->>'paymentDate' = ${filters.paymentDate}`,
+        sql`${legacyDate} = ${filters.paymentDate}`,
+      ),
+    )
+    .orderBy(asc(sql`${payroll.details}->>'name'`), asc(payroll.id));
+  const rows: PayrollBatchReportRow[] = [];
+  const unmapped: PayrollBatchReport["unmapped"] = [];
+  for (const {
+    id,
+    manpowerId,
+    batchId,
+    recordedCategoryName,
+    category,
+    details,
+    amount,
+    batch,
+    legacyDate,
+  } of candidates) {
+    const payment = {
+      batchId,
+      workbookPayment: details.workbookPayment,
+      scheduledPaymentDate: details.scheduledPaymentDate,
+      legacyPaymentDate: legacyDate,
+    };
+    const status = getPayrollStatus(payment, batch ?? undefined);
+    const date = getRecordPaymentDate(payment, batch ?? undefined);
+    if (
+      date !== filters.paymentDate ||
+      (filters.status !== "all" && status !== filters.status)
+    )
+      continue;
+    const department = category?.department;
+    if (department === "NA") continue;
+    if (!PAYROLL_REPORT_DEPARTMENTS.some((value) => value === department)) {
+      unmapped.push({
+        id,
+        contract: category?.name ?? recordedCategoryName,
+        reference: details.reference,
+      });
+      continue;
+    }
+    if (!category || category.department !== filters.department) continue;
+    rows.push({
+      id,
+      manpowerId,
+      contract: category.name,
+      amount,
+      status,
+      department: category.department,
+      paymentDate: date,
+      name: details.name,
+      nric: details.nric,
+      position: details.position || details.remark,
+      reference: details.reference,
+    });
+  }
+  const report: PayrollBatchReport = {
+    filters,
+    rows,
+    unmapped,
+    contractorCount: new Set(rows.map((row) => row.manpowerId)).size,
+    total:
+      rows.reduce(
+        (cents, row) => cents + Math.round(Number(row.amount) * 100),
+        0,
+      ) / 100,
+    generatedAt: new Date().toISOString(),
+  };
+  res.json(report);
+});
+
 function withoutLegacyPayment<T extends { details: object }>(record: T): T {
   const {
     paymentDate: _date,
     status: _status,
+    workbookPayment,
     ...details
   } = record.details as Record<string, unknown>;
-  return { ...record, details };
+  const payment = workbookPayment as PayrollWorkbookPayment | undefined;
+  return {
+    ...record,
+    details,
+    ...(payment
+      ? {
+          workbookPayment: {
+            status: payment.status,
+            paymentDate: payment.paymentDate,
+          },
+        }
+      : {}),
+  };
 }
 
 function presentBatch<
@@ -104,10 +239,14 @@ function presentBatch<
     approvedByName: string | null;
     approvedAt: Date | null;
     workflow: PayrollWorkflow;
+    id: number;
+    paymentStatus: "PENDING" | "DONE";
+    paymentDate: string | null;
   },
 >(batch: T) {
   return {
     ...batch,
+    paymentStatus: getBatchPayrollStatus(batch),
     approvedBy: batch.workflow.approved?.userId ?? null,
     approvedByName: batch.workflow.approved?.name ?? null,
     approvedAt: batch.workflow.approved?.signedAt ?? null,
@@ -273,7 +412,9 @@ router.post(`${base}/batches`, async (req, res) => {
       records.length !== input.entries.length ||
       records.some(
         (record) =>
-          record.batchId !== null || record.version !== versions.get(record.id),
+          record.batchId !== null ||
+          record.details.workbookPayment?.status === "DONE" ||
+          record.version !== versions.get(record.id),
       )
     )
       return null;
@@ -310,7 +451,7 @@ router.post(`${base}/batches`, async (req, res) => {
   if (!result) {
     res.status(409).json({
       error:
-        "Some entries have changed, were removed, or are already reported in a batch. Refresh and select unreported entries.",
+        "Some entries changed, were removed, belong to a batch, or are already done. Refresh and select pending entries outside a batch.",
     });
     return;
   }
@@ -550,7 +691,8 @@ router.post(`${base}/batches/:id/finalise`, async (req, res) => {
       !batch ||
       batch.version !== parsed.data.version ||
       batch.workflow.finalised ||
-      batch.workflow.rejected
+      batch.workflow.rejected ||
+      getBatchPayrollStatus(batch) === "DONE"
     )
       return {
         status: 409,
@@ -585,8 +727,82 @@ router.post(`${base}/batches/:id/finalise`, async (req, res) => {
             expectedPaymentDate: parsed.data.expectedPaymentDate,
           },
         },
+        version: batch.version + 1,
+        updatedBy: actor.id,
+        updatedAt: now,
+      })
+      .where(eq(batches.id, batch.id))
+      .returning();
+    return { batch: saved };
+  });
+  if ("error" in result) {
+    res.status(result.status ?? 409).json({ error: result.error });
+    return;
+  }
+  res.json(presentBatch(result.batch));
+});
+router.post(`${base}/batches/:id/confirm-payment`, async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  const parsed = z
+    .object({ version: versionSchema, paymentDate: z.iso.date() })
+    .strict()
+    .safeParse(req.body);
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kuala_Lumpur",
+  }).format(new Date());
+  if (!id.success || !parsed.success || parsed.data.paymentDate > today) {
+    res.status(400).json({
+      error: "Enter a valid completed payment date, up to and including today.",
+    });
+    return;
+  }
+  const result = await db.transaction(async (tx) => {
+    const [batch] = await tx
+      .select()
+      .from(batches)
+      .where(eq(batches.id, id.data))
+      .for("update");
+    if (
+      !batch ||
+      batch.version !== parsed.data.version ||
+      !batch.workflow.finalised ||
+      batch.workflow.rejected ||
+      getBatchPayrollStatus(batch) === "DONE"
+    ) {
+      return {
+        status: 409,
+        error:
+          "Payment can be confirmed once on a current batch sent for payment.",
+      };
+    }
+    const [actor] = await tx
+      .select()
+      .from(usersTable)
+      .where(eq(usersTable.id, req.user!.id));
+    if (!actor?.isPayrollHr || actor.status !== "approved") {
+      return {
+        status: 403,
+        error: "Only an authorised HR payroll user can confirm payment.",
+      };
+    }
+    const now = new Date();
+    const [saved] = await tx
+      .update(batches)
+      .set({
         paymentStatus: "DONE",
-        paymentDate: parsed.data.expectedPaymentDate,
+        paymentDate: parsed.data.paymentDate,
+        workflow: {
+          ...batch.workflow,
+          paymentConfirmed: {
+            userId: actor.id,
+            name: fullName(actor),
+            confirmedAt: now.toISOString(),
+            ...(batch.paymentDate &&
+            batch.paymentDate !== parsed.data.paymentDate
+              ? { previousPaymentDate: batch.paymentDate }
+              : {}),
+          },
+        },
         version: batch.version + 1,
         updatedBy: actor.id,
         updatedAt: now,
@@ -608,7 +824,7 @@ router.post(`${base}/batches/:id/approve`, (_req, res) => {
 });
 router.patch(`${base}/batches/:id/payment`, (_req, res) => {
   res.status(410).json({
-    error: "Use Finalisation in the report workflow to send for payment.",
+    error: "Use Send for Payment and Confirm Payment in the report workflow.",
   });
 });
 
@@ -765,7 +981,7 @@ router.put(`${base}/records/:id`, async (req, res) => {
       manpowerId: p.manpowerId,
       categoryId: p.categoryId,
       categoryName: category.name,
-      details: p,
+      details: sql`${payroll.details} || ${JSON.stringify(p)}::jsonb`,
       year: p.year,
       subtotal: amounts.subtotal.toFixed(2),
       grandTotal: amounts.grandTotal.toFixed(2),
@@ -787,7 +1003,7 @@ router.put(`${base}/records/:id`, async (req, res) => {
   if (!row) {
     res.status(409).json({
       error:
-        "This payroll changed, was removed, or is already reported. Reported entries cannot be edited.",
+        "This payroll changed, was removed, or belongs to a batch. Batched entries are locked against editing.",
     });
     return;
   }
@@ -820,7 +1036,7 @@ router.delete(`${base}/records/:id`, async (req, res) => {
   if (!removed.length) {
     res.status(409).json({
       error:
-        "This payroll changed, was removed, or belongs to a batch report. Reported entries cannot be deleted.",
+        "This payroll changed, was removed, or belongs to a batch. Batched entries are locked against deletion.",
     });
     return;
   }
@@ -847,18 +1063,63 @@ const importSchema = z
         z
           .object({
             sourceKey: z.string().min(1).max(200),
+            legacySourceKey: z.string().min(1).max(200).optional(),
+            workbookPayment: payrollWorkbookPaymentSchema.optional(),
             categoryName: z.string().trim().min(1).max(250),
             details: importDetailSchema,
           })
           .strict(),
       )
       .max(5000),
+    paymentUpdates: z
+      .array(
+        z
+          .object({
+            sourceKey: z.string().min(1).max(200),
+            legacySourceKey: z.string().min(1).max(200),
+            workbookPayment: payrollWorkbookPaymentSchema,
+            categoryName: z.string().trim().min(1).max(250),
+            ...importDetailSchema.shape,
+          })
+          .pick({
+            sourceKey: true,
+            legacySourceKey: true,
+            workbookPayment: true,
+            categoryName: true,
+            name: true,
+            nric: true,
+            reference: true,
+            year: true,
+            month: true,
+          })
+          .strict(),
+      )
+      .max(5000)
+      .default([]),
   })
   .strict();
 const identity = (p: { name: string; nric: string }) =>
   p.nric && p.nric.toUpperCase() !== "NA"
     ? `ic:${p.nric.replace(/[^a-z0-9]/gi, "").toLowerCase()}`
     : `name:${p.name.trim().toLowerCase()}`;
+const storedSourceKey = (key: string) =>
+  createHash("sha256").update(key).digest("hex");
+function importLineIdentity(
+  row: Pick<
+    PayrollRecord["details"],
+    "name" | "nric" | "reference" | "month" | "year"
+  >,
+  categoryName: string,
+) {
+  return JSON.stringify([
+    identity(row),
+    row.name.trim().toLowerCase(),
+    row.reference.trim().toLowerCase(),
+    categoryName.trim().toLowerCase(),
+    row.year,
+    row.month,
+  ]);
+}
 router.post(`${base}/import`, async (req, res) => {
   const parsed = importSchema.safeParse(req.body);
   if (!parsed.success) {
@@ -881,7 +1142,89 @@ router.post(`${base}/import`, async (req, res) => {
     let peopleAdded = 0,
       categoriesAdded = 0,
       added = 0,
-      skipped = 0;
+      skipped = 0,
+      paymentsUpdated = 0,
+      needsReview = 0;
+    const lines = [
+      ...data.records.map((record) => ({
+        ...record,
+        matchKey: importLineIdentity(record.details, record.categoryName),
+        amount: calculatePayroll(record.details).grandTotal,
+      })),
+      ...data.paymentUpdates.map((record) => ({
+        ...record,
+        matchKey: importLineIdentity(record, record.categoryName),
+      })),
+    ];
+    type StoredLine = typeof payroll.$inferSelect;
+    const hasLegacyKeys = lines.some((line) => line.legacySourceKey);
+    const keys = [
+      ...new Set(
+        lines.flatMap(({ sourceKey, legacySourceKey }) =>
+          legacySourceKey
+            ? [storedSourceKey(sourceKey), storedSourceKey(legacySourceKey)]
+            : [storedSourceKey(sourceKey)],
+        ),
+      ),
+    ];
+    const years = [
+      ...new Set([
+        ...data.records.map(({ details }) => details.year),
+        ...data.paymentUpdates.map(({ year }) => year),
+      ]),
+    ];
+    const existing = years.length
+      ? await tx
+          .select()
+          .from(payroll)
+          .where(
+            hasLegacyKeys
+              ? and(
+                  inArray(payroll.year, years),
+                  sql`${payroll.sourceKey} IS NOT NULL`,
+                )
+              : inArray(payroll.sourceKey, keys),
+          )
+          .orderBy(asc(payroll.id))
+          .for("update")
+      : [];
+    const byKey = new Map<string, StoredLine>();
+    for (const row of existing) {
+      if (row.sourceKey) byKey.set(row.sourceKey, row);
+      if (row.details.workbookPayment?.sourceKey)
+        byKey.set(row.details.workbookPayment.sourceKey, row);
+    }
+    const exactMatch = ({
+      sourceKey,
+      legacySourceKey,
+    }: (typeof lines)[number]) =>
+      byKey.get(storedSourceKey(sourceKey)) ??
+      (legacySourceKey
+        ? byKey.get(storedSourceKey(legacySourceKey))
+        : undefined);
+    const exact = lines.map(exactMatch);
+    const reserved = new Set(exact.flatMap((row) => (row ? [row.id] : [])));
+    const unmatchedByIdentity = new Map<string, number>();
+    lines.forEach((line, index) => {
+      if (!exact[index])
+        unmatchedByIdentity.set(
+          line.matchKey,
+          (unmatchedByIdentity.get(line.matchKey) ?? 0) + 1,
+        );
+    });
+    const legacyByIdentity = new Map<string, StoredLine[]>();
+    for (const row of existing) {
+      if (
+        reserved.has(row.id) ||
+        row.details.workbookPayment?.sourceKey ||
+        !/^[0-9a-f]{64}$/.test(row.sourceKey ?? "")
+      )
+        continue;
+      const key = importLineIdentity(row.details, row.categoryName);
+      const group = legacyByIdentity.get(key);
+      if (group) group.push(row);
+      else legacyByIdentity.set(key, [row]);
+    }
     for (const c of data.categories) {
       if (!refs.has(c.name.toLowerCase())) {
         const [row] = await tx.insert(categories).values(c).returning();
@@ -908,7 +1251,73 @@ router.post(`${base}/import`, async (req, res) => {
         peopleAdded++;
       }
     }
-    for (const r of data.records) {
+    for (const [index, r] of lines.entries()) {
+      const sourceKey = storedSourceKey(r.sourceKey);
+      const candidates =
+        !exact[index] && r.legacySourceKey
+          ? (legacyByIdentity.get(r.matchKey) ?? []).filter(
+              (row) =>
+                !reserved.has(row.id) &&
+                (!("amount" in r) || Number(row.grandTotal) === r.amount),
+            )
+          : [];
+      if (
+        candidates.length &&
+        (candidates.length > 1 || unmatchedByIdentity.get(r.matchKey) !== 1)
+      ) {
+        needsReview++;
+        continue;
+      }
+      const matched = exact[index] ?? byKey.get(sourceKey) ?? candidates[0];
+      if (matched) {
+        reserved.add(matched.id);
+        const input = r.workbookPayment;
+        const previous = matched.details.workbookPayment;
+        if (
+          input &&
+          (!previous?.sourceKey || previous.sourceKey === sourceKey)
+        ) {
+          // Workbook evidence is independent of the workflow's confirmed date.
+          const keepDone = previous?.status === "DONE";
+          const payment = {
+            status: keepDone
+              ? ("DONE" as const)
+              : (input.status ?? previous?.status ?? null),
+            paymentDate: keepDone
+              ? (previous.paymentDate ??
+                (input.status === "DONE" ? input.paymentDate : null))
+              : input.status === "DONE"
+                ? input.paymentDate
+                : (input.paymentDate ?? previous?.paymentDate ?? null),
+            sourceKey,
+          };
+          if (
+            previous?.status !== payment.status ||
+            previous?.paymentDate !== payment.paymentDate ||
+            previous?.sourceKey !== sourceKey
+          ) {
+            await tx
+              .update(payroll)
+              .set({
+                details: { ...matched.details, workbookPayment: payment },
+                updatedBy: req.user!.id,
+                updatedAt: new Date(),
+                version: sql`${payroll.version} + 1`,
+              })
+              .where(eq(payroll.id, matched.id));
+            matched.details = { ...matched.details, workbookPayment: payment };
+            byKey.set(sourceKey, matched);
+            paymentsUpdated++;
+            continue;
+          }
+        }
+        skipped++;
+        continue;
+      }
+      if (!("details" in r)) {
+        needsReview++;
+        continue;
+      }
       const person = people.get(identity(r.details)),
         category = refs.get(r.categoryName.toLowerCase());
       if (!person || !category)
@@ -925,11 +1334,16 @@ router.post(`${base}/import`, async (req, res) => {
           manpowerId: person.id,
           categoryId: category.id,
           categoryName: category.name,
-          details,
+          details: r.workbookPayment
+            ? {
+                ...details,
+                workbookPayment: { ...r.workbookPayment, sourceKey },
+              }
+            : details,
           year: details.year,
           subtotal: amounts.subtotal.toFixed(2),
           grandTotal: amounts.grandTotal.toFixed(2),
-          sourceKey: createHash("sha256").update(r.sourceKey).digest("hex"),
+          sourceKey,
           createdBy: req.user!.id,
           updatedBy: req.user!.id,
         })
@@ -938,7 +1352,14 @@ router.post(`${base}/import`, async (req, res) => {
       if (inserted.length) added++;
       else skipped++;
     }
-    return { added, skipped, peopleAdded, categoriesAdded };
+    return {
+      added,
+      skipped,
+      paymentsUpdated,
+      needsReview,
+      peopleAdded,
+      categoriesAdded,
+    };
   });
   res.json(result);
 });

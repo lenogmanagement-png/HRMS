@@ -4,6 +4,8 @@ import {
   DEFAULT_PAYROLL_CATEGORIES,
   PAYROLL_MONTHS,
   payrollInputSchema,
+  payrollWorkbookPaymentSchema,
+  type PayrollWorkbookPayment,
   roundMoney,
 } from "@workspace/db/freelance-payroll";
 import type { PayrollImport } from "./freelance-payroll-api";
@@ -14,6 +16,23 @@ export interface PayrollImportPreview {
   warnings: string[];
   total: number;
   sourceRows: number;
+  statusSummary: {
+    done: { count: number; amount: number };
+    pending: { count: number; amount: number };
+    unknown: number;
+    doneWithoutDate: number;
+  };
+}
+async function hashSourceRow(columns: unknown[]) {
+  return Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(JSON.stringify(columns)),
+      ),
+    ),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
 }
 export async function parsePayrollWorkbook(
   bytes: ArrayBuffer,
@@ -42,6 +61,17 @@ export async function parsePayrollWorkbook(
   const issues: string[] = [],
     warnings: string[] = [];
   const txt = (value: unknown) => (value == null ? "" : String(value).trim());
+  const headings = rows[2].map((value) => txt(value).toLowerCase());
+  const statusColumn = headings.findIndex(
+    (label) => label === "status" || label === "payment status",
+  );
+  const dateColumn = headings.indexOf("payment date");
+  const statusSummary: PayrollImportPreview["statusSummary"] = {
+    done: { count: 0, amount: 0 },
+    pending: { count: 0, amount: 0 },
+    unknown: 0,
+    doneWithoutDate: 0,
+  };
   const num = (value: unknown) =>
     typeof value === "number" && Number.isFinite(value) ? value : 0;
   const categories = new Map<string, { name: string; department: string }>(
@@ -77,17 +107,59 @@ export async function parsePayrollWorkbook(
         });
     }
   const occurrences = new Map<string, number>();
+  const legacyOccurrences = new Map<string, number>();
   let sourceRows = 0;
   for (let i = 3; i < rows.length; i++) {
     const r = rows[i];
     if (!txt(r[4])) continue;
     sourceRows++;
     const label = `Row ${i + 1}`;
-    if (typeof r[16] !== "number" || !Number.isFinite(r[16])) {
-      issues.push(
-        `${label}: Grand Total is missing or invalid; excluded. Check this row in Excel before importing it.`,
+    const sourceStatus = txt(r[statusColumn]).toLowerCase();
+    const status =
+      sourceStatus === "done"
+        ? "DONE"
+        : sourceStatus === "pending"
+          ? "PENDING"
+          : null;
+    const sourceDate = r[dateColumn];
+    const excelDate =
+      typeof sourceDate === "number"
+        ? XLSX.SSF.parse_date_code(sourceDate, {
+            date1904: Boolean(book.Workbook?.WBProps?.date1904),
+          })
+        : null;
+    const dateText = txt(sourceDate);
+    const localDate = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(dateText);
+    const isoDate = (
+      y: number | string,
+      m: number | string,
+      d: number | string,
+    ) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    const parsedDate = payrollWorkbookPaymentSchema.safeParse({
+      status,
+      paymentDate: excelDate
+        ? isoDate(excelDate.y, excelDate.m, excelDate.d)
+        : localDate
+          ? isoDate(localDate[3], localDate[2], localDate[1])
+          : dateText || null,
+    });
+    const paymentDate = parsedDate.success ? parsedDate.data.paymentDate : null;
+    const workbookPayment: PayrollWorkbookPayment = { status, paymentDate };
+    if (status === "DONE") {
+      statusSummary.done.count++;
+      if (!paymentDate) {
+        statusSummary.doneWithoutDate++;
+        warnings.push(
+          `${label}: Done without a valid payment date. HR payment verification is required.`,
+        );
+      }
+    } else if (status === "PENDING") {
+      statusSummary.pending.count++;
+    } else {
+      statusSummary.unknown++;
+      warnings.push(
+        `${label}: ${sourceStatus ? "Unrecognised" : "Missing"} payment status. Review in Excel; new entries remain Pending.`,
       );
-      continue;
     }
     const categoryName = txt(r[0]);
     if (!categories.has(categoryName.toLowerCase()))
@@ -95,18 +167,43 @@ export async function parsePayrollWorkbook(
         name: categoryName,
         department: "NA",
       });
-    const date =
-      typeof r[18] === "number" ? XLSX.SSF.parse_date_code(r[18]) : null;
-    if (!date) {
-      issues.push(
-        `${label}: Payment Date is not a valid Excel date; excluded.`,
-      );
-      continue;
-    }
     const month =
       PAYROLL_MONTHS.findIndex(
         (m) => m.toLowerCase() === txt(r[19]).toLowerCase(),
       ) + 1;
+    const [hash, legacyHash] = await Promise.all([
+      hashSourceRow(
+        r
+          .slice(0, 20)
+          .filter((_, col) => col !== dateColumn && col !== statusColumn),
+      ),
+      hashSourceRow(r.slice(0, 21)),
+    ]);
+    const occurrence = (occurrences.get(hash) || 0) + 1;
+    const legacyOccurrence = (legacyOccurrences.get(legacyHash) || 0) + 1;
+    occurrences.set(hash, occurrence);
+    legacyOccurrences.set(legacyHash, legacyOccurrence);
+    const sourceKey = `workbook-v2:${year}:${hash}:${occurrence}`;
+    const legacySourceKey = `workbook:${year}:${legacyHash}:${legacyOccurrence}`;
+    if (typeof r[16] !== "number" || !Number.isFinite(r[16])) {
+      issues.push(
+        `${label}: Grand Total is missing or invalid. This row cannot create a payroll entry.`,
+      );
+      if (categoryName && month && txt(r[1]) && status) {
+        (data.paymentUpdates ??= []).push({
+          sourceKey,
+          legacySourceKey,
+          workbookPayment,
+          categoryName,
+          name: txt(r[4]),
+          nric: txt(r[5]) || "NA",
+          reference: txt(r[1]),
+          year,
+          month,
+        });
+      }
+      continue;
+    }
     const details: PayrollImport["records"][number]["details"] = {
       name: txt(r[4]),
       nric: txt(r[5]) || "NA",
@@ -144,9 +241,12 @@ export async function parsePayrollWorkbook(
           `${label}: recorded Grand Total retained as a lump sum because it differs from the source subtotal.`,
         );
     }
-    if (date.y !== year || date.m !== month)
+    if (
+      paymentDate &&
+      paymentDate.slice(0, 7) !== `${year}-${String(month).padStart(2, "0")}`
+    )
       warnings.push(
-        `${label}: Payment Date differs from the stated payroll year/month. The stated payroll period is retained; payment is decided in the batch report.`,
+        `${label}: Payment Date differs from the stated payroll year/month. Both values are retained.`,
       );
     if (!txt(r[5]) || !txt(r[2]) || !txt(r[8]))
       warnings.push(
@@ -163,21 +263,18 @@ export async function parsePayrollWorkbook(
       );
       continue;
     }
-    const canonical = JSON.stringify(r.slice(0, 21));
-    const hash = Array.from(
-      new Uint8Array(
-        await crypto.subtle.digest(
-          "SHA-256",
-          new TextEncoder().encode(canonical),
-        ),
-      ),
-    )
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-    const occurrence = (occurrences.get(hash) || 0) + 1;
-    occurrences.set(hash, occurrence);
+    if (status === "DONE")
+      statusSummary.done.amount += Math.round(
+        calculatePayroll(details).grandTotal * 100,
+      );
+    if (status === "PENDING")
+      statusSummary.pending.amount += Math.round(
+        calculatePayroll(details).grandTotal * 100,
+      );
     data.records.push({
-      sourceKey: `workbook:${year}:${hash}:${occurrence}`,
+      sourceKey,
+      legacySourceKey,
+      workbookPayment,
       categoryName,
       details,
     });
@@ -202,5 +299,7 @@ export async function parsePayrollWorkbook(
     warnings.unshift(
       `The Summary sheet shows RM ${recordedSummary.toFixed(2)}, while valid Payroll Summary rows total RM ${total.toFixed(2)}. The tracker uses the detailed payroll rows; review the source summary before reconciling.`,
     );
-  return { data, issues, warnings, sourceRows, total };
+  statusSummary.done.amount /= 100;
+  statusSummary.pending.amount /= 100;
+  return { data, issues, warnings, sourceRows, total, statusSummary };
 }

@@ -293,7 +293,7 @@ try {
     (await call()).body.records.find((row) => row.id === record.id).approvedAt,
     null,
   );
-  assert.equal(getPayrollStatus(record), "UNREPORTED");
+  assert.equal(getPayrollStatus(record), "PENDING");
   const edited = await call(`/records/${record.id}`, "PUT", {
     version: record.version,
     input: { ...input, remark: "Edited payroll" },
@@ -409,6 +409,13 @@ try {
     bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
   );
   assert.equal(preview.sourceRows, 1596);
+  assert.deepEqual(preview.statusSummary, {
+    done: { count: 1567, amount: 2253945.87 },
+    pending: { count: 29, amount: 90352.62 },
+    unknown: 0,
+    doneWithoutDate: 0,
+  });
+  assert.equal(preview.data.paymentUpdates.length, 8);
   assert.equal(preview.data.records.length, 1588);
   assert.equal(preview.issues.length, 8);
   assert.equal(preview.total, 2344298.49);
@@ -419,6 +426,158 @@ try {
       (r) => calculatePayroll(r.details).grandTotal === -595,
     ),
   );
+  const xlsx = createRequire(root + "/artifacts/data-app/package.json")("xlsx");
+  const headers = [
+    "Contract/Project",
+    "Reference",
+    "PIC",
+    "No.",
+    "Name",
+    "NRIC",
+    "Bank",
+    "Account",
+    "Position",
+    "Rate",
+    "Hours",
+    "1.5x",
+    "2x",
+    "Subtotal",
+    "Adjustment",
+    "Adjustment 2",
+    "Grand Total",
+    "Remark",
+    "Payment Date",
+    "Payment Month",
+    " sTaTus ",
+  ];
+  const workbookRows = [
+    [
+      "Project",
+      "QA-DONE-NO-DATE",
+      "QA",
+      1,
+      "Synthetic A",
+      "QA-A",
+      "QA Bank",
+      "QA Account",
+      "Technician",
+      20,
+      2,
+      0,
+      0,
+      40,
+      0,
+      0,
+      40,
+      "",
+      null,
+      "October",
+      " dOnE ",
+    ],
+    [
+      "Project",
+      "QA-PENDING-WORKBOOK",
+      "QA",
+      2,
+      "Synthetic B",
+      "QA-B",
+      "QA Bank",
+      "QA Account",
+      "Technician",
+      30,
+      2,
+      0,
+      0,
+      60,
+      0,
+      0,
+      60,
+      "",
+      "31/10/2026",
+      "October",
+      " pEnDiNg ",
+    ],
+    [
+      "Project",
+      "QA-UNKNOWN-WORKBOOK",
+      "QA",
+      3,
+      "Synthetic C",
+      "QA-C",
+      "QA Bank",
+      "QA Account",
+      "Technician",
+      30,
+      2,
+      0,
+      0,
+      60,
+      0,
+      0,
+      60,
+      "",
+      null,
+      "October",
+      "Unknown",
+    ],
+  ];
+  async function parseStatusRows() {
+    const book = xlsx.utils.book_new();
+    xlsx.utils.book_append_sheet(
+      book,
+      xlsx.utils.aoa_to_sheet([["2026"], [], headers, ...workbookRows]),
+      "Payroll Summary",
+    );
+    return parsePayrollWorkbook(
+      xlsx.write(book, { type: "array", bookType: "xlsx" }),
+    );
+  }
+  const statuses = await parseStatusRows();
+  assert.deepEqual(statuses.statusSummary, {
+    done: { count: 1, amount: 40 },
+    pending: { count: 1, amount: 60 },
+    unknown: 1,
+    doneWithoutDate: 1,
+  });
+  assert.equal((await call("/import", "POST", statuses.data)).body.added, 3);
+  const liveStatusRows = (await call()).body.records;
+  const noDate = liveStatusRows.find(
+    (row) => row.details.reference === "QA-DONE-NO-DATE",
+  );
+  assert.equal(getPayrollStatus(noDate), "DONE");
+  assert.equal(noDate.workbookPayment.paymentDate, null);
+  assert.equal(
+    (
+      await call("/batches", "POST", {
+        name: "QA already done",
+        approverId: 1,
+        reviewerId: null,
+        entries: [{ id: noDate.id, version: noDate.version }],
+      })
+    ).status,
+    409,
+  );
+  workbookRows[0][18] = "2026-10-30";
+  const withDate = await parseStatusRows();
+  assert.equal(
+    withDate.data.records[0].sourceKey,
+    statuses.data.records[0].sourceKey,
+  );
+  assert.equal(
+    (await call("/import", "POST", withDate.data)).body.paymentsUpdated,
+    1,
+  );
+  workbookRows[0][18] = "2026-10-31";
+  workbookRows[0][20] = "Pending";
+  const revised = await call("/import", "POST", (await parseStatusRows()).data);
+  assert.equal(revised.body.added, 0);
+  const stillDone = (await call()).body.records.find(
+    ({ id }) => id === noDate.id,
+  );
+  assert.deepEqual(stillDone.workbookPayment, {
+    status: "DONE",
+    paymentDate: "2026-10-30",
+  });
   // Retain an extra year for UI filter checks.
   assert.equal(
     (
@@ -573,7 +732,7 @@ try {
     dataAfterBatch.records.find((r) => r.id === reported.id).batchId,
     savedBatch.body.id,
   );
-  assert.equal(getPayrollStatus(reported, savedBatch.body), "REPORTED");
+  assert.equal(getPayrollStatus(reported, savedBatch.body), "PENDING");
   console.log(
     "PASS: payroll calculations, CRUD/import, rejection of line approvals, immutable reported entries, batch membership, duplicate/concurrent claim prevention and legacy workbook reconciliation. Run payroll-workflow.integration.mjs for the four-flow signing checks.",
   );
@@ -593,6 +752,41 @@ try {
       );
     });
   }
+  const pendingEntry = liveStatusRows.find(
+    (row) => row.details.reference === "QA-PENDING-WORKBOOK",
+  );
+  const settled = await call("/batches", "POST", {
+    name: "QA settled batch",
+    approverId: 1,
+    reviewerId: null,
+    entries: [{ id: pendingEntry.id, version: pendingEntry.version }],
+  });
+  assert.equal(settled.status, 201);
+  await pool.query(
+    "UPDATE freelance_payroll_batches SET payment_status = 'DONE', payment_date = '2026-10-29' WHERE id = $1",
+    [settled.body.id],
+  );
+  const settledBefore = (await call(`/batches/${settled.body.id}`)).body;
+  workbookRows[1][18] = "2026-10-25";
+  workbookRows[1][20] = "Done";
+  assert.equal(
+    (await call("/import", "POST", (await parseStatusRows()).data)).body.added,
+    0,
+  );
+  assert.deepEqual(
+    (await call(`/batches/${settled.body.id}`)).body,
+    settledBefore,
+  );
+  const confirmedReport = await call(
+    "/batch-report?paymentDate=2026-10-29&department=Project&status=DONE",
+  );
+  assert.ok(confirmedReport.body.rows.some(({ id }) => id === pendingEntry.id));
+  const conflictingReport = await call(
+    "/batch-report?paymentDate=2026-10-25&department=Project&status=DONE",
+  );
+  assert.ok(
+    conflictingReport.body.rows.every(({ id }) => id !== pendingEntry.id),
+  );
   if (process.env.PAYROLL_SOURCE_IMPORT === "1") {
     const sourceImport = await call("/import", "POST", preview.data);
     assert.equal(sourceImport.status, 200);
@@ -601,8 +795,50 @@ try {
     assert.equal(sourceAgain.status, 200);
     assert.equal(sourceAgain.body.added, 0);
     assert.equal(sourceAgain.body.skipped, 1588);
+    const actual = (await call()).body;
+    const workbookRows = actual.records.filter(
+      (row) => row.workbookPayment && !row.details.reference.startsWith("QA-"),
+    );
+    const completed = workbookRows.filter(
+      (row) => getPayrollStatus(row) === "DONE",
+    );
+    assert.equal(completed.length, 1559);
+    assert.equal(workbookRows.length - completed.length, 29);
+    assert.equal(
+      completed.reduce(
+        (sum, row) => sum + Math.round(Number(row.grandTotal) * 100),
+        0,
+      ),
+      225394587,
+    );
+    const departmentByName = new Map(
+      actual.categories.map((category) => [category.name, category.department]),
+    );
+    for (const status of ["DONE", "PENDING"]) {
+      const row = workbookRows.find(
+        (record) =>
+          record.workbookPayment.status === status &&
+          ["Operation", "Project"].includes(
+            departmentByName.get(record.categoryName),
+          ),
+      );
+      const department = departmentByName.get(row.categoryName);
+      const report = await call(
+        `/batch-report?paymentDate=${row.workbookPayment.paymentDate}&department=${department}&status=${status}`,
+      );
+      assert.equal(report.status, 200);
+      assert.equal(
+        report.body.rows.some(({ id }) => id === row.id),
+        true,
+      );
+      assert.ok(
+        report.body.rows.every(
+          (row) => row.status === status && row.department === department,
+        ),
+      );
+    }
     const importedTotal = await pool.query(
-      "SELECT sum(grand_total)::text AS total FROM freelance_payroll WHERE source_key IS NOT NULL AND source_key <> $1",
+      "SELECT sum(grand_total)::text AS total FROM freelance_payroll WHERE source_key IS NOT NULL AND source_key <> $1 AND details->>'reference' NOT LIKE 'QA-%'",
       [
         // Exclude the synthetic source row created above.
         (await import("node:crypto"))

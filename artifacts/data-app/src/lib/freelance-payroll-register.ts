@@ -7,11 +7,8 @@ import {
 } from "@workspace/db/freelance-payroll";
 
 export const PAYROLL_STATUS_LABELS: Record<PayrollStatus, string> = {
-  UNREPORTED: "Unreported",
-  REPORTED: "Reported",
-  APPROVED: "Approved",
-  PAID: "Paid",
-  REJECTED: "Rejected",
+  PENDING: "Pending",
+  DONE: "Done",
 };
 
 export interface PayrollRegisterFilters {
@@ -52,16 +49,26 @@ export function totalPayroll(records: PayrollRecord[]) {
   );
 }
 
-export function summarizePayroll(records: PayrollRecord[]) {
-  const reported = records.filter((record) => record.batchId);
-  const unreported = records.filter((record) => !record.batchId);
+export function summarizePayroll(
+  records: PayrollRecord[],
+  batchById: ReadonlyMap<number, PayrollBatch>,
+) {
+  const done = records.filter(
+    (record) =>
+      getPayrollStatus(
+        record,
+        record.batchId ? batchById.get(record.batchId) : undefined,
+      ) === "DONE",
+  );
+  const completedAmount = totalPayroll(done);
+  const amount = totalPayroll(records);
   return {
-    amount: totalPayroll(records),
+    amount,
     entries: records.length,
     manpower: new Set(records.map((record) => record.details.manpowerId)).size,
-    reportedAmount: totalPayroll(reported),
-    reportedEntries: reported.length,
-    unreportedAmount: totalPayroll(unreported),
-    unreportedEntries: unreported.length,
+    doneAmount: completedAmount,
+    doneEntries: done.length,
+    pendingAmount: roundMoney(amount - completedAmount),
+    pendingEntries: records.length - done.length,
   };
 }

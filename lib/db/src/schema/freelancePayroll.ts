@@ -11,7 +11,7 @@ import {
   date,
 } from "drizzle-orm/pg-core";
 import type {
-  PayrollInput,
+  PayrollStoredDetails,
   PayrollRecord,
   PayrollWorkflow,
 } from "../freelance-payroll";
@@ -76,7 +76,7 @@ export const freelancePayrollTable = pgTable(
       .notNull()
       .references(() => freelanceCategoriesTable.id),
     categoryName: text("category_name").notNull(),
-    details: jsonb("details").$type<PayrollInput>().notNull(),
+    details: jsonb("details").$type<PayrollStoredDetails>().notNull(),
     year: integer("year").notNull(),
     subtotal: numeric("subtotal", { precision: 14, scale: 2 }).notNull(),
     grandTotal: numeric("grand_total", { precision: 14, scale: 2 }).notNull(),

@@ -29,6 +29,7 @@ import { useToast } from "@/hooks/use-toast";
 import {
   PAYROLL_MONTHS,
   getPayrollStatus,
+  getRecordPaymentDate,
   type PayrollStatus,
 } from "@workspace/db/freelance-payroll";
 import {
@@ -65,6 +66,7 @@ import {
 import { PayrollBatchWorkflowContent } from "@/pages/payroll-batch-workflow";
 import { PayrollTableScroll } from "@/components/payroll-table-scroll";
 import { PayrollRegisterPdfPreview } from "@/components/payroll-register-pdf-preview";
+import { PayrollBatchExportDialog } from "@/components/payroll-batch-export-dialog";
 import {
   PayrollBatchDialog,
   PayrollBatchReports,
@@ -74,6 +76,8 @@ import {
 const th =
   "px-3 py-2.5 text-left text-[11px] font-semibold text-muted-foreground whitespace-nowrap";
 const td = "px-3 py-2.5 text-xs align-top";
+const canAddToBatch = (row: PayrollRecord) =>
+  !row.batchId && getPayrollStatus(row) === "PENDING";
 function Empty({ children }: { children: ReactNode }) {
   return (
     <div className="p-10 text-center text-sm text-muted-foreground">
@@ -122,21 +126,35 @@ function Status({
   batch?: PayrollBatch;
 }) {
   const status = getPayrollStatus(record, batch);
+  const paymentDate = getRecordPaymentDate(
+    {
+      ...record,
+      scheduledPaymentDate: record.details.scheduledPaymentDate,
+    },
+    batch,
+  );
   const colors = {
-    UNREPORTED: "bg-slate-500/10 text-slate-600 dark:text-slate-300",
-    REPORTED: "bg-blue-500/10 text-blue-700 dark:text-blue-300",
-    APPROVED: "bg-violet-500/10 text-violet-700 dark:text-violet-300",
-    PAID: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-    REJECTED: "bg-red-500/10 text-red-700 dark:text-red-300",
+    PENDING: "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+    DONE: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
   };
   return (
-    <span
-      aria-label={`Payroll status ${record.id}`}
-      data-status={status}
-      className={`inline-block rounded-full px-2 py-1 text-[11px] font-semibold ${colors[status]}`}
-    >
-      {PAYROLL_STATUS_LABELS[status]}
-    </span>
+    <div>
+      <span
+        aria-label={`Payroll status ${record.id}`}
+        data-status={status}
+        className={`inline-block rounded-full px-2 py-1 text-[11px] font-semibold ${colors[status]}`}
+      >
+        {PAYROLL_STATUS_LABELS[status]}
+      </span>
+      {record.workbookPayment?.status === "DONE" && !paymentDate && (
+        <p className="mt-1 text-xs font-medium text-amber-700 dark:text-amber-300">
+          Verify payment date
+        </p>
+      )}
+      {paymentDate && (
+        <p className="mt-1 text-xs text-muted-foreground">{paymentDate}</p>
+      )}
+    </div>
   );
 }
 
@@ -160,6 +178,7 @@ export default function IndependantContractorPayroll() {
   const [reportBatchId, setReportBatchId] = useState<number | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [generatingPdf, setGeneratingPdf] = useState(false);
+  const [batchExportOpen, setBatchExportOpen] = useState(false);
   const [pdfPreview, setPdfPreview] = useState<{
     pdf: Blob;
     fileName: string;
@@ -213,13 +232,15 @@ export default function IndependantContractorPayroll() {
       (s) =>
         new Set(
           [...s].filter((id) =>
-            filtered.some((r) => r.id === id && !r.batchId),
+            filtered.some((r) => r.id === id && canAddToBatch(r)),
           ),
         ),
     );
   }, [query.data]);
   const shown = filtered.slice(page * 50, (page + 1) * 50);
-  const selectedRows = filtered.filter((r) => selected.has(r.id) && !r.batchId);
+  const selectedRows = filtered.filter(
+    (r) => selected.has(r.id) && canAddToBatch(r),
+  );
   const directory = people.filter((p) =>
     `${p.name} ${p.nric} ${p.bankName} ${p.bankAccount}`
       .toLowerCase()
@@ -248,7 +269,10 @@ export default function IndependantContractorPayroll() {
       groups.set(r.categoryName, [...(groups.get(r.categoryName) ?? []), r]);
     return [...groups];
   }, [filtered]);
-  const summary = useMemo(() => summarizePayroll(filtered), [filtered]);
+  const summary = useMemo(
+    () => summarizePayroll(filtered, batchById),
+    [filtered, batchById],
+  );
   const years = [
     ...new Set([
       2026,
@@ -360,6 +384,14 @@ export default function IndependantContractorPayroll() {
           >
             <FileText className="w-3.5 h-3.5 mr-1.5" />
             {generatingPdf ? "Generating PDF…" : "Generate PDF Report"}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setBatchExportOpen(true)}
+          >
+            <FileDown className="w-3.5 h-3.5 mr-1.5" />
+            Generate Batch Report
           </Button>
           <Button
             size="sm"
@@ -539,23 +571,23 @@ export default function IndependantContractorPayroll() {
                     color: "text-primary",
                   },
                   {
-                    label: "Reported payroll",
-                    value: money(summary.reportedAmount),
-                    sub: `${summary.reportedEntries} entries in batch reports`,
+                    label: "Done payroll",
+                    value: money(summary.doneAmount),
+                    sub: `${summary.doneEntries} entries marked Done`,
                     icon: CheckCircle2,
                     color: "text-emerald-600",
                   },
                   {
-                    label: "Unreported payroll",
-                    value: money(summary.unreportedAmount),
-                    sub: `${summary.unreportedEntries} entries awaiting batch reporting`,
+                    label: "Pending payroll",
+                    value: money(summary.pendingAmount),
+                    sub: `${summary.pendingEntries} entries awaiting payment confirmation`,
                     icon: Clock,
                     color: "text-amber-600",
                   },
                   {
                     label: "Manpower",
                     value: String(summary.manpower),
-                    sub: `${summary.unreportedEntries} entries not yet reported`,
+                    sub: `${summary.pendingEntries} entries awaiting payment confirmation`,
                     icon: Users,
                     color: "text-violet-600",
                   },
@@ -595,8 +627,8 @@ export default function IndependantContractorPayroll() {
                     headers={[
                       "Month",
                       "Entries",
-                      "Reported (RM)",
-                      "Unreported (RM)",
+                      "Done (RM)",
+                      "Pending (RM)",
                       "Total (RM)",
                     ]}
                   >
@@ -604,15 +636,16 @@ export default function IndependantContractorPayroll() {
                       const rs = filtered.filter(
                         (r) => r.details.month === i + 1,
                       );
+                      const monthSummary = summarizePayroll(rs, batchById);
                       return (
                         <tr key={m}>
                           <td className={td}>{m}</td>
                           <td className={td}>{rs.length}</td>
                           <td className={td}>
-                            {money(total(rs.filter((r) => r.batchId)))}
+                            {money(monthSummary.doneAmount)}
                           </td>
                           <td className={td}>
-                            {money(total(rs.filter((r) => !r.batchId)))}
+                            {money(monthSummary.pendingAmount)}
                           </td>
                           <td className={`${td} font-semibold`}>
                             {money(total(rs))}
@@ -623,8 +656,8 @@ export default function IndependantContractorPayroll() {
                     <tr className="bg-muted/40 font-semibold">
                       <td className={td}>Grand total</td>
                       <td className={td}>{summary.entries}</td>
-                      <td className={td}>{money(summary.reportedAmount)}</td>
-                      <td className={td}>{money(summary.unreportedAmount)}</td>
+                      <td className={td}>{money(summary.doneAmount)}</td>
+                      <td className={td}>{money(summary.pendingAmount)}</td>
                       <td className={td}>{money(summary.amount)}</td>
                     </tr>
                   </SummaryTable>
@@ -737,11 +770,13 @@ export default function IndependantContractorPayroll() {
                           type="checkbox"
                           aria-label={`Select payroll ${r.id}`}
                           checked={selected.has(r.id)}
-                          disabled={!canWrite || busy || Boolean(r.batchId)}
+                          disabled={!canWrite || busy || !canAddToBatch(r)}
                           title={
                             r.batchId
-                              ? `Already reported in ${payrollBatchNumber(r.batchId)}`
-                              : "Select for a batch report"
+                              ? `Included in batch ${payrollBatchNumber(r.batchId)}`
+                              : getPayrollStatus(r) === "DONE"
+                                ? "Payment is already done"
+                                : "Select for a batch report"
                           }
                           onChange={(e) =>
                             setSelected((s) => {
@@ -755,8 +790,8 @@ export default function IndependantContractorPayroll() {
                         {r.batchId && (
                           <button
                             className="mx-auto mt-1 flex h-4 w-4 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-                            aria-label={`View reported batch ${payrollBatchNumber(r.batchId)}`}
-                            title={`Reported in ${payrollBatchNumber(r.batchId)}`}
+                            aria-label={`View payroll batch ${payrollBatchNumber(r.batchId)}`}
+                            title={`Included in ${payrollBatchNumber(r.batchId)}`}
                             onClick={() => {
                               setTab("batches");
                               const batch = batches.find(
@@ -839,7 +874,7 @@ export default function IndependantContractorPayroll() {
                             className="h-7 w-7"
                             title={
                               r.batchId
-                                ? "Reported payroll cannot be edited"
+                                ? "Done payroll cannot be edited"
                                 : "Edit payroll"
                             }
                             aria-label={`Edit payroll ${r.id}`}
@@ -854,7 +889,7 @@ export default function IndependantContractorPayroll() {
                             className="h-7 w-7 text-destructive"
                             title={
                               r.batchId
-                                ? "Reported payroll cannot be deleted"
+                                ? "Done payroll cannot be deleted"
                                 : "Delete payroll"
                             }
                             aria-label={`Delete payroll ${r.id}`}
@@ -884,9 +919,7 @@ export default function IndependantContractorPayroll() {
                           (s) =>
                             new Set([
                               ...s,
-                              ...shown
-                                .filter((r) => !r.batchId)
-                                .map((r) => r.id),
+                              ...shown.filter(canAddToBatch).map((r) => r.id),
                             ]),
                         )
                       }
@@ -1081,13 +1114,12 @@ export default function IndependantContractorPayroll() {
                 <p className="text-muted-foreground">
                   Prepared, Reviewed and Management approval signatures are
                   collected through Show report. HR finalises the report and
-                  sends it for payment. Register statuses follow the batch:
-                  Reported, Approved, then Paid when HR sends for payment in
-                  Finalisation. The expected payment date is entered in the
-                  final flow.
+                  sends it for payment. Payroll stays Pending until an
+                  authorised HR payroll user confirms the completed payment
+                  date.
                 </p>
                 <p className="text-muted-foreground">
-                  Select unreported entries in Payroll Register and choose
+                  Select entries outside a batch in Payroll Register and choose
                   Create batch report. Saved reports appear in Payroll Batch
                   Reports, with PDF download and approval lines. Each entry can
                   belong to one batch only; reports retain the details as saved.
@@ -1148,6 +1180,9 @@ export default function IndependantContractorPayroll() {
             setCategoryEditing(null);
           }}
         />
+      )}
+      {batchExportOpen && (
+        <PayrollBatchExportDialog onClose={() => setBatchExportOpen(false)} />
       )}
       {pdfPreview && (
         <PayrollRegisterPdfPreview
@@ -1262,9 +1297,8 @@ export default function IndependantContractorPayroll() {
             <DialogHeader>
               <DialogTitle>Review workbook import</DialogTitle>
               <DialogDescription>
-                Only the valid rows shown in this count will be imported.
-                Existing unchanged source rows are skipped. Existing manpower
-                details are preserved.
+                Review the workbook payment statuses and totals before
+                importing. Existing payroll entries can be updated in place.
               </DialogDescription>
             </DialogHeader>
             <div className="grid grid-cols-3 gap-3 text-sm">
@@ -1289,11 +1323,44 @@ export default function IndependantContractorPayroll() {
                 <strong>{preview.data.manpower.length}</strong>
               </Card>
             </div>
+            <div
+              className="grid gap-3 text-sm sm:grid-cols-3"
+              aria-label="Workbook payment status summary"
+            >
+              <Card className="p-3">
+                <p className="text-xs text-muted-foreground">Done rows</p>
+                <strong>
+                  {preview.statusSummary.done.count} ·{" "}
+                  {money(preview.statusSummary.done.amount)}
+                </strong>
+              </Card>
+              <Card className="p-3">
+                <p className="text-xs text-muted-foreground">Pending rows</p>
+                <strong>
+                  {preview.statusSummary.pending.count} ·{" "}
+                  {money(preview.statusSummary.pending.amount)}
+                </strong>
+              </Card>
+              <Card className="p-3">
+                <p className="text-xs text-muted-foreground">
+                  Missing or unrecognised status
+                </p>
+                <strong>{preview.statusSummary.unknown}</strong>
+              </Card>
+            </div>
+            {preview.statusSummary.doneWithoutDate > 0 && (
+              <p
+                role="status"
+                className="text-sm text-amber-700 dark:text-amber-300"
+              >
+                {preview.statusSummary.doneWithoutDate} Done rows need HR to
+                verify the payment date.
+              </p>
+            )}
             {preview.issues.length > 0 && (
               <div className="rounded border border-destructive/30 p-3">
                 <h3 className="text-sm font-semibold text-destructive">
-                  {preview.issues.length} excluded rows — review in the source
-                  file
+                  {preview.issues.length} rows cannot create new payroll entries
                 </h3>
                 <div className="max-h-40 overflow-y-auto text-xs mt-2 space-y-1">
                   {preview.issues.map((issue, i) => (
@@ -1316,9 +1383,11 @@ export default function IndependantContractorPayroll() {
             )}
             <p className="text-xs text-muted-foreground">
               Imports retain the source payroll month and recorded Grand Total.
-              Imported entries await approval. Payment status and date are
-              decided when creating a batch report. Manual source totals are
-              kept as lump sums when they differ from the hourly formula.
+              The status counts include all workbook rows. Amounts include only
+              rows with valid payroll totals. For{" "}
+              {preview.data.paymentUpdates?.length ?? 0} rows, the import can
+              recover payment information only if it finds a matching existing
+              entry.
             </p>
             <div className="flex justify-end gap-2">
               <Button
@@ -1329,14 +1398,19 @@ export default function IndependantContractorPayroll() {
                 Cancel
               </Button>
               <Button
-                disabled={busy || !canWrite || !preview.data.records.length}
+                disabled={
+                  busy ||
+                  !canWrite ||
+                  (!preview.data.records.length &&
+                    !preview.data.paymentUpdates?.length)
+                }
                 onClick={async () => {
                   try {
                     await mutate(async () => {
                       const result = await importPayroll(preview.data);
                       toast({
                         title: `${result.added} payroll entries imported`,
-                        description: `${result.skipped} unchanged source rows skipped; ${result.peopleAdded} manpower records added.`,
+                        description: `${result.paymentsUpdated} existing payments updated; ${result.skipped} unchanged rows; ${result.needsReview} unmatched or ambiguous rows to review.`,
                       });
                     }, "Workbook import complete");
                     setPreview(null);
@@ -1347,7 +1421,9 @@ export default function IndependantContractorPayroll() {
               >
                 {busy
                   ? "Importing…"
-                  : `Import ${preview.data.records.length} valid rows`}
+                  : preview.data.records.length
+                    ? `Import ${preview.data.records.length} valid rows`
+                    : "Update matching payment information"}
               </Button>
             </div>
           </DialogContent>

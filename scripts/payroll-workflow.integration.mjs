@@ -252,7 +252,7 @@ try {
   assert.equal(batch.paymentDate, null);
   assert.equal(
     getPayrollStatus({ ...rows[0], batchId: batch.id }, batch),
-    "REPORTED",
+    "PENDING",
   );
   assert.equal(
     (
@@ -410,7 +410,7 @@ try {
   assert.equal(batch.approvedBy, 4);
   assert.equal(
     getPayrollStatus({ ...rows[0], batchId: batch.id }, batch),
-    "APPROVED",
+    "PENDING",
   );
   assert.ok(batch.records.every((row) => row.approvedBy === 4));
   assert.equal(
@@ -447,12 +447,193 @@ try {
   );
   assert.equal(result.status, 200);
   batch = result.body;
-  assert.equal(batch.paymentStatus, "DONE");
-  assert.equal(batch.paymentDate, "2026-11-05");
+  assert.equal(batch.paymentStatus, "PENDING");
+  assert.equal(batch.paymentDate, "2020-01-01");
   assert.equal(batch.workflow.finalised.userId, 5);
+  assert.equal(batch.workflow.finalised.expectedPaymentDate, "2026-11-05");
   assert.equal(
     getPayrollStatus({ ...rows[0], batchId: batch.id }, batch),
-    "PAID",
+    "PENDING",
+  );
+  const project = data.categories.find(
+    (category) => category.department === "Project",
+  );
+  const projectRows = await Promise.all(
+    ["QA-PROJECT-1", "QA-PROJECT-2"].map((reference) =>
+      call("/records", "POST", {
+        ...input,
+        reference,
+        categoryId: project.id,
+        scheduledPaymentDate: "2026-11-05",
+      }),
+    ),
+  );
+  assert.ok(projectRows.every((row) => row.status === 201));
+  const naCategory = data.categories.find(
+    ({ department }) => department === "NA",
+  );
+  const misc = await call("/records", "POST", {
+    ...input,
+    categoryId: naCategory.id,
+    reference: "QA-EXCLUDED-NA",
+    scheduledPaymentDate: "2026-11-05",
+  });
+  assert.equal(misc.status, 201);
+  const orphan = await call("/records", "POST", {
+    ...input,
+    reference: "QA-UNMAPPED-CATEGORY",
+    scheduledPaymentDate: "2026-11-05",
+  });
+  assert.equal(orphan.status, 201);
+  // Simulate a legacy orphan in this disposable cluster. The live schema
+  // normally prevents orphaned payroll categories with a foreign key.
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL session_replication_role = replica");
+    await client.query(
+      "UPDATE freelance_payroll SET category_id = 2147483647 WHERE id = $1",
+      [orphan.body.id],
+    );
+    await client.query("COMMIT");
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+  }
+  const reportFor = (department, status, date = "2026-11-05", role = "hr") =>
+    call(
+      `/batch-report?paymentDate=${date}&department=${department}&status=${status}`,
+      "GET",
+      undefined,
+      role,
+    );
+  const operation = await reportFor("Operation", "PENDING");
+  assert.equal(operation.status, 200);
+  assert.deepEqual(
+    operation.body.rows.map(({ id }) => id),
+    rows.map(({ id }) => id),
+  );
+  assert.ok(operation.body.rows.every((row) => !("bankAccount" in row)));
+  assert.equal(operation.body.contractorCount, 1);
+  assert.equal(operation.body.total, 510);
+  assert.ok(operation.body.rows.every((row) => row.department === "Operation"));
+  assert.deepEqual(
+    operation.body.unmapped.map(({ id, reference }) => ({ id, reference })),
+    [{ id: orphan.body.id, reference: "QA-UNMAPPED-CATEGORY" }],
+  );
+  const projectReport = await reportFor("Project", "all");
+  assert.equal(projectReport.status, 200);
+  assert.equal(projectReport.body.contractorCount, 1);
+  assert.equal(projectReport.body.total, 510);
+  assert.ok(
+    projectReport.body.rows.every((row) => row.department === "Project"),
+  );
+  assert.deepEqual(projectReport.body.unmapped, operation.body.unmapped);
+  assert.deepEqual(
+    new Set(projectReport.body.rows.map(({ id }) => id)),
+    new Set(projectRows.map(({ body }) => body.id)),
+  );
+  assert.equal(
+    (await reportFor("Project", "all", "2026-11-06")).body.rows.length,
+    0,
+  );
+  assert.equal((await reportFor("Operation", "DONE")).body.rows.length, 0);
+  assert.equal((await reportFor("Operation", "DONE")).body.unmapped.length, 0);
+  assert.equal(
+    (await reportFor("Operation", "PENDING", "2026-11-06")).body.unmapped
+      .length,
+    0,
+  );
+  const reclassifiedName = "QA Updated Reference Category";
+  const editCategory = (category, name, department) =>
+    call(
+      `/categories/${category.id}`,
+      "PUT",
+      {
+        version: category.version,
+        input: { name, department },
+      },
+      "hr",
+    );
+  const reclassified = await editCategory(
+    project,
+    reclassifiedName,
+    "Operation",
+  );
+  assert.equal(reclassified.status, 200);
+  const movedOperation = await reportFor("Operation", "PENDING");
+  assert.equal(movedOperation.body.total, 1020);
+  assert.equal(movedOperation.body.contractorCount, 1);
+  assert.deepEqual(
+    movedOperation.body.rows
+      .filter((row) => row.contract === reclassifiedName)
+      .map(({ id }) => id)
+      .sort(),
+    projectRows.map(({ body }) => body.id).sort(),
+  );
+  assert.ok(
+    movedOperation.body.rows.every((row) => row.department === "Operation"),
+  );
+  assert.equal((await reportFor("Project", "all")).body.rows.length, 0);
+  assert.equal(
+    (await editCategory(reclassified.body, project.name, "Project")).status,
+    200,
+  );
+  assert.equal((await reportFor("Operation", "all", "2026-02-30")).status, 400);
+  assert.equal((await reportFor("NA", "all")).status, 400);
+  assert.equal(
+    (await reportFor("Project", "all", "2026-11-05", "blocked")).status,
+    403,
+  );
+  assert.deepEqual(
+    (await call(`/batches/${batch.id}`)).body,
+    batch,
+    "Generating a report must be read-only",
+  );
+  // Simulate a historical batch auto-marked DONE on finalisation.
+  await pool.query(
+    "UPDATE freelance_payroll_batches SET payment_status='DONE' WHERE id=$1",
+    [batch.id],
+  );
+  assert.equal(
+    (await call(`/batches/${batch.id}`)).body.paymentStatus,
+    "PENDING",
+  );
+  const confirmation = { version: batch.version, paymentDate: "2020-01-02" };
+  const confirm = (role, payload = confirmation) =>
+    call(`/batches/${batch.id}/confirm-payment`, "POST", payload, role);
+  assert.equal((await confirm("manager")).status, 403);
+  assert.equal((await confirm("viewer")).status, 403);
+  assert.equal(
+    (await confirm("hr", { ...confirmation, paymentDate: "2099-01-01" }))
+      .status,
+    400,
+  );
+  result = await confirm("hr");
+  assert.equal(result.status, 200);
+  batch = result.body;
+  assert.equal(batch.paymentStatus, "DONE");
+  assert.equal(batch.paymentDate, "2020-01-02");
+  assert.equal(batch.workflow.paymentConfirmed.userId, roles.hr);
+  assert.equal(
+    batch.workflow.paymentConfirmed.previousPaymentDate,
+    "2020-01-01",
+  );
+  assert.equal(
+    (await confirm("hr", { ...confirmation, version: batch.version })).status,
+    409,
+  );
+  assert.equal((await reportFor("Operation", "all")).body.rows.length, 0);
+  assert.equal(
+    (await reportFor("Operation", "DONE", "2020-01-02")).body.total,
+    510,
+  );
+  assert.equal(
+    getPayrollStatus({ ...rows[0], batchId: batch.id }, batch),
+    "DONE",
+  );
+  console.log(
+    "PASS: read-only date/status reports, live Reference Lists classification, NA exclusion, orphan warnings, reclassification, unique contractors, totals and explicit HR confirmation.",
   );
   assert.equal(
     (
@@ -559,7 +740,7 @@ try {
   assert.ok(rejected.workflow.rejected.rejectedAt);
   assert.equal(
     getPayrollStatus({ ...early.row, batchId: rejected.id }, rejected),
-    "REJECTED",
+    "PENDING",
   );
   assert.equal(
     (
@@ -669,7 +850,7 @@ try {
     409,
   );
   console.log(
-    "PASS: rejection reasons, actor/time audit, all four step permissions, concurrent rejection protection, blocked signing/payment, preserved signatures and Rejected register status.",
+    "PASS: rejection reasons, actor/time audit, all four step permissions, concurrent rejection protection, blocked signing/payment, preserved signatures and Pending payment status after rejection.",
   );
   const assignment = await call(
     "/admin/users/3/payroll-signing",
@@ -733,7 +914,7 @@ try {
     });
   }
   console.log(
-    "PASS: super-admin signature depository and role assignment, raster validation, sequential signing, stored signature snapshots, fallback signatures, Management-only approval, HR-only finalisation, duplicate/concurrent/stale protection, payment-date override and automatic Paid status.",
+    "PASS: super-admin signature depository and role assignment, raster validation, sequential signing, stored signature snapshots, fallback signatures, Management-only approval, HR-only finalisation, duplicate/concurrent/stale protection, expected payment dates and separate payment confirmation.",
   );
 } finally {
   try {

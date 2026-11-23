@@ -16,6 +16,7 @@ const built = await buildRequire("esbuild").build({
       export * from "./artifacts/data-app/src/lib/freelance-payroll-pdf";
       export * from "./artifacts/data-app/src/lib/freelance-payroll-register-pdf";
       export * from "./artifacts/data-app/src/lib/freelance-payroll-register";
+      export * from "./artifacts/data-app/src/lib/freelance-payroll-batch-export";
     `,
     resolveDir: process.cwd(),
     loader: "ts",
@@ -39,6 +40,7 @@ const {
   payrollRegisterPdfFileName,
   filterPayrollRecords,
   summarizePayroll,
+  createPayrollBatchReportPdf,
 } = mod.exports;
 function record(id) {
   return {
@@ -98,7 +100,7 @@ async function checkPdf(name, records) {
     "QA Preparer",
     "Awaiting approval",
     "Batch total (RM)",
-    "Payment status: Paid",
+    "Payment status: Done",
     "Payment date: 2026-11-02",
   ]) {
     assert.ok(text.includes(expected), `Missing ${expected}`);
@@ -209,12 +211,14 @@ registerRows[61].details.categoryId = 2;
 registerRows[61].categoryName = "Excluded project";
 registerRows[62].details.reference = "Outside search";
 registerRows[62].details.remark = "Outside search";
-const batchById = new Map([[1, { id: 1, paymentStatus: "DONE" }]]);
+const batchById = new Map([
+  [1, { id: 1, paymentStatus: "DONE", paymentDate: "2026-11-02" }],
+]);
 const filters = {
   year: 2026,
   month: "11",
   category: "1",
-  approval: "PAID",
+  approval: "DONE",
   search: " qa-filter ",
 };
 const selected = filterPayrollRecords(registerRows, batchById, filters);
@@ -222,14 +226,14 @@ assert.deepEqual(
   selected.map(({ id }) => id),
   Array.from({ length: 30 }, (_, i) => (i + 1) * 2),
 );
-assert.deepEqual(summarizePayroll(selected), {
+assert.deepEqual(summarizePayroll(selected, batchById), {
   amount: 37036.8,
   entries: 30,
   manpower: 5,
-  reportedAmount: 37036.8,
-  reportedEntries: 30,
-  unreportedAmount: 0,
-  unreportedEntries: 0,
+  doneAmount: 37036.8,
+  doneEntries: 30,
+  pendingAmount: 0,
+  pendingEntries: 0,
 });
 const allMonths = { ...filters, month: "all", approval: "all" };
 const annualRecords = filterPayrollRecords(registerRows, batchById, allMonths);
@@ -271,7 +275,7 @@ for (const value of [
     filteredRegister.includes(value),
     "Filtered report missing " + value,
   );
-assert.match(filteredRegister, /Payroll status\s+Paid/);
+assert.match(filteredRegister, /Payroll status\s+Done/);
 assert.doesNotMatch(
   filteredRegister,
   /QA-NRIC-61|Excluded project|Outside search|00005550123|Demo Bank/,
@@ -294,8 +298,8 @@ for (const value of [
 ])
   assert.ok(annualRegister.includes(value), "Annual report missing " + value);
 assert.equal((annualRegister.match(/Grand total/g) ?? []).length, 1);
-assert.match(annualRegister, /Reported payroll amount\s+RM 38,271\.36/);
-assert.match(annualRegister, /Unreported payroll amount\s+RM 37,036\.80/);
+assert.match(annualRegister, /Done payroll amount\s+RM 38,271\.36/);
+assert.match(annualRegister, /Pending payroll amount\s+RM 37,036\.80/);
 assert.match(annualRegister, /October subtotal\s+RM 1,234\.56/);
 assert.match(annualRegister, /November subtotal\s+RM 74,073\.60/);
 const registerPages = annualRegister.split("\f").filter((page) => page.trim());
@@ -311,4 +315,63 @@ assert.match(
 );
 console.log(
   "PASS: filtered register totals, unique manpower, annual and monthly reports, long remarks, A4 landscape, repeated headers, footers and empty results.",
+);
+
+const date = "2026-11-10";
+const batchRows = Array.from({ length: 90 }, (_, i) => ({
+  id: i + 1,
+  manpowerId: i % 10,
+  name: `Contractor ${i + 1}`,
+  nric: `ID-${i + 1}`,
+  position: "Mechanical technician",
+  department: "Project",
+  contract: "Plant maintenance",
+  reference: `PROJECT-${i + 1}`,
+  paymentDate: date,
+  amount: "1234.56",
+  status: "PENDING",
+}));
+const batchDoc = createPayrollBatchReportPdf(
+  {
+    filters: { paymentDate: date, department: "Project", status: "PENDING" },
+    rows: batchRows,
+    contractorCount: 10,
+    total: 111110.4,
+    generatedAt: "2026-11-09T16:04:00Z",
+  },
+  logo,
+);
+const batchFile = "tmp/ic-payroll-consolidated-batch-qa.pdf";
+await writeFile(batchFile, Buffer.from(batchDoc.output("arraybuffer")));
+const batchText = execFileSync("pdftotext", ["-layout", batchFile, "-"], {
+  encoding: "utf8",
+});
+for (const content of [
+  "INDEPENDENT CONTRACTOR PAYROLL BATCH REPORT",
+  "LENOG SDN BHD",
+  date,
+  "Total contractors: 10",
+  "RM 111,110.40",
+  "Prepared by: HR",
+  "Reviewed by: Project PIC",
+  "Approved by: Authorised Approver",
+])
+  assert.ok(batchText.includes(content), "Batch PDF missing " + content);
+assert.equal((batchText.match(/Signature:/g) ?? []).length, 3);
+assert.equal((batchText.match(/Date: _/g) ?? []).length, 3);
+assert.deepEqual(
+  [...batchText.matchAll(/^\s*(\d+)\s+Contractor \d+/gm)].map((row) =>
+    Number(row[1]),
+  ),
+  batchRows.map((row) => row.id),
+);
+const batchPages = batchText.split("\f").filter((page) => page.trim());
+assert.ok(batchPages.length > 1);
+for (const [i, page] of batchPages.entries()) {
+  if (page.includes("PROJECT-"))
+    assert.ok(page.includes("Identification number"));
+  assert.ok(page.includes(`Page ${i + 1} of ${batchPages.length}`));
+}
+console.log(
+  "PASS: consolidated batch PDF, 90 sequential rows, repeated headers, reconciled total and all signature/date fields.",
 );

@@ -225,6 +225,16 @@ export function PayrollEntryDialog({
               </PayrollField>
               {text("SRF / Project Code / Ref No. *", "reference")}
               {text("PIC *", "pic")}
+              <PayrollField label="Scheduled payment date">
+                <Input
+                  aria-label="Scheduled payment date"
+                  type="date"
+                  value={form.scheduledPaymentDate ?? ""}
+                  onChange={(event) =>
+                    set("scheduledPaymentDate", event.target.value || null)
+                  }
+                />
+              </PayrollField>
             </div>
             <div className="rounded-lg border bg-muted/20 p-3 space-y-3">
               <p className="text-xs text-muted-foreground">

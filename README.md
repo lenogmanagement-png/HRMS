@@ -142,7 +142,14 @@ This script does not create users or initiate payments.
 
 ## IC payroll batch reports
 
-In **Payroll Register**, select unreported entries and choose **Create batch
+**Import workbook** previews the Done and Pending counts and amounts from
+the Payroll Summary sheet. Review the preview and confirm the import to
+backfill payment information on existing workbook rows. A row with a missing
+Grand Total can update a matched entry's payment information using its stored
+amount. Workbook Done entries without a valid payment date are flagged for HR
+verification. A confirmed batch payment remains authoritative for its date.
+
+In **Payroll Register**, select entries outside a batch and choose **Create batch
 report**. Save a report name, then click **Show report** in **Payroll Batch
 Reports**. It opens an in-page modal with four pages, keeping the payroll page open behind it:
 
@@ -150,8 +157,8 @@ Reports**. It opens an in-page modal with four pages, keeping the payroll page o
 2. **Reviewed by:** sign the reviewed report.
 3. **Approved by:** only a user with **Management** approval permission may sign.
 4. **Finalisation:** an **HR payroll user** enters the expected payment date and
-   clicks **Send for Payment**. This marks the batch **Paid** and replaces its
-   previous payment date with the expected date entered here.
+   clicks **Send for Payment**. Once the payment is completed, an authorised
+   HR payroll user enters its actual date and clicks **Confirm Payment**.
 
 Signing is sequential. Each signature records the signed-in user, their Position / Title and server
 timestamp, with a copy of their registered signature image. If no image is
@@ -167,13 +174,23 @@ Under **Admin → Users**, open a user’s settings and use **Signature deposito
 can manage these settings. Signing/finalisation also require HR Administration
 edit access. Changing a stored signature does not change already signed reports.
 
-The register shows a green dot for entries included in a batch. Its status is
-**Reported** when included, **Approved** after Management signs, and **Paid**
-after HR sends for payment. Entries outside a batch are **Unreported**.
-Reported entries cannot be selected again, edited or deleted. Batch creation
+The register shows a green dot for entries included in a batch. Payment status
+stays **Pending** through signing and finalisation and becomes **Done** on
+payment confirmation. Older batches that were automatically marked done at
+finalisation remain pending confirmation. Entries included in a batch are
+locked against re-selection, editing and deletion. Batch creation
 and signing use transactions and version checks to prevent duplicate actions.
 Historical approval metadata is retained, but the new signing steps must be
 completed before finalisation.
+
+**Generate Batch Report** previews a consolidated payroll PDF for a payment
+date, the Operation or Project department, and an optional payment status.
+The report reads each category's current Department in Charge from Reference
+Lists. It excludes NA categories and warns about unmapped or unassigned
+entries in the preview.
+It uses the completed payment date for confirmed batches and the expected or
+scheduled date for pending payroll. HR can set a scheduled payment date in an
+entry before assigning it to a batch.
 
 **Reviewer and approver.** Creating a batch asks for an **Approver** (required,
 Management users only) and a **Reviewer** (optional, any user); both pickers

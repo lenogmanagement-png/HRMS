@@ -72,7 +72,7 @@ export function createPayrollRegisterPdf(
     filters.approval === "all"
       ? "All statuses"
       : PAYROLL_STATUS_LABELS[filters.approval];
-  const summary = summarizePayroll(records);
+  const summary = summarizePayroll(records, batchById);
   const endY = () =>
     (doc as jsPDF & { lastAutoTable: Table }).lastAutoTable.finalY ??
     margin.top;
@@ -147,16 +147,16 @@ export function createPayrollRegisterPdf(
         summary.entries,
       ],
       [
-        "Reported payroll amount",
-        money(summary.reportedAmount),
-        "Reported entries",
-        summary.reportedEntries,
+        "Done payroll amount",
+        money(summary.doneAmount),
+        "Done entries",
+        summary.doneEntries,
       ],
       [
-        "Unreported payroll amount",
-        money(summary.unreportedAmount),
-        "Unreported entries",
-        summary.unreportedEntries,
+        "Pending payroll amount",
+        money(summary.pendingAmount),
+        "Pending entries",
+        summary.pendingEntries,
       ],
       ["", "", "Total manpower involved", summary.manpower],
     ],

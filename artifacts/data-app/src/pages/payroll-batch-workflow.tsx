@@ -19,10 +19,12 @@ import {
   fetchPayrollBatch,
   signPayrollBatch,
   finalisePayrollBatch,
+  confirmPayrollBatchPayment,
   rejectPayrollBatch,
 } from "@/lib/freelance-payroll-api";
 import {
   PAYROLL_SIGNING_STEPS,
+  getPayrollPaymentDate,
   payrollReviewRequired,
   payrollStepAssignee,
   payrollWorkflowStep,
@@ -65,7 +67,8 @@ export function PayrollBatchWorkflowContent({
     refetchInterval: 5000,
   });
   const [page, setPage] = useState<number | null>(null),
-    [date, setDate] = useState("");
+    [date, setDate] = useState(""),
+    [completedDate, setCompletedDate] = useState("");
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [rejectError, setRejectError] = useState("");
@@ -111,6 +114,11 @@ export function PayrollBatchWorkflowContent({
           ? Boolean(user?.isPayrollHr)
           : true);
   const done = Boolean(workflow.finalised);
+  const paymentDone = batch.paymentStatus === "DONE";
+  const payment = {
+    paymentStatus: batch.paymentStatus,
+    paymentDate: getPayrollPaymentDate(batch),
+  };
   const canReject =
     allowed &&
     !busy &&
@@ -125,10 +133,7 @@ export function PayrollBatchWorkflowContent({
       preparedBy={batch.preparedBy}
       preparedOn={batch.createdAt}
       title={title}
-      payment={{
-        paymentStatus: batch.paymentStatus,
-        paymentDate: batch.paymentDate,
-      }}
+      payment={payment}
       workflow={workflow}
       preview
     />
@@ -139,7 +144,9 @@ export function PayrollBatchWorkflowContent({
     try {
       const saved =
         current === 3
-          ? await finalisePayrollBatch(batch, date)
+          ? done
+            ? await confirmPayrollBatchPayment(batch, completedDate)
+            : await finalisePayrollBatch(batch, date)
           : await signPayrollBatch(batch, PAYROLL_SIGNING_STEPS[current]);
       qc.setQueryData(["payroll-batch", id], saved);
       // Follow the batch to whichever step is next (Reviewed by may be skipped).
@@ -163,7 +170,9 @@ export function PayrollBatchWorkflowContent({
             {rejected
               ? "Rejected"
               : done
-                ? "Finalised · Paid"
+                ? paymentDone
+                  ? "Finalised · Done"
+                  : "Sent for payment · Pending"
                 : `Flow ${position + 1} of ${flows.length} · ${labels[current]}`}
           </p>
         </div>
@@ -182,10 +191,7 @@ export function PayrollBatchWorkflowContent({
                   batch.preparedBy,
                   title,
                   batch.createdAt,
-                  {
-                    paymentStatus: batch.paymentStatus,
-                    paymentDate: batch.paymentDate,
-                  },
+                  payment,
                   workflow,
                 ).save(payrollPdfFileName(title), { returnPromise: true });
               } catch (error) {
@@ -262,40 +268,59 @@ export function PayrollBatchWorkflowContent({
                         : "Review the report above, then sign with your registered signature. If none is registered, a Signed stamp will be used."}
                 </p>
               </>
+            ) : paymentDone ? (
+              <p className="text-sm">
+                Payment completed on {batch.paymentDate}
+                {workflow.paymentConfirmed &&
+                  ` · Confirmed by ${workflow.paymentConfirmed.name}`}
+              </p>
             ) : (
               <form
                 className="flex flex-wrap items-end gap-3"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (!busy && allowed && next === 3 && !done) act();
+                  if (
+                    !busy &&
+                    allowed &&
+                    next === 3 &&
+                    (done ? completedDate : date)
+                  )
+                    act();
                 }}
               >
                 <label className="text-sm font-medium space-y-1 block">
-                  Expected payment date
+                  {done ? "Completed payment date" : "Expected payment date"}
                   <Input
-                    aria-label="Expected payment date"
+                    aria-label={
+                      done ? "Completed payment date" : "Expected payment date"
+                    }
                     type="date"
                     required
-                    disabled={busy || !allowed || next !== 3 || done}
-                    value={
-                      done ? workflow.finalised!.expectedPaymentDate : date
+                    disabled={busy || !allowed || next !== 3}
+                    value={done ? completedDate : date}
+                    onChange={(event) =>
+                      (done ? setCompletedDate : setDate)(event.target.value)
                     }
-                    onChange={(event) => setDate(event.target.value)}
                   />
                 </label>
                 <Button
-                  disabled={busy || !allowed || next !== 3 || done || !date}
+                  disabled={
+                    busy ||
+                    !allowed ||
+                    next !== 3 ||
+                    !(done ? completedDate : date)
+                  }
                 >
                   {busy
-                    ? "Sending…"
+                    ? "Saving…"
                     : done
-                      ? "Sent for Payment · Paid"
+                      ? "Confirm Payment"
                       : "Send for Payment"}
                 </Button>
                 <p className="w-full text-xs text-muted-foreground">
-                  HR finalisation permission is required. Send for Payment marks
-                  the batch Paid and replaces any previous payment date with
-                  this expected payment date.
+                  {done
+                    ? `Sent for payment. Expected payment date: ${workflow.finalised!.expectedPaymentDate}. Confirm only after payment has been completed.`
+                    : "Send for Payment records the expected date. Payroll stays Pending until payment is confirmed."}
                 </p>
               </form>
             )}
@@ -453,10 +478,7 @@ export function PayrollBatchWorkflowContent({
             preparedBy={batch.preparedBy}
             preparedOn={batch.createdAt}
             title={title}
-            payment={{
-              paymentStatus: batch.paymentStatus,
-              paymentDate: batch.paymentDate,
-            }}
+            payment={payment}
             workflow={workflow}
           />
         </div>,
