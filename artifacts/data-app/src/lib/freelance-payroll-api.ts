@@ -86,11 +86,13 @@ export const createPayrollBatch = (
   name: string,
   rows: PayrollRecord[],
   assignment: { approverId: number; reviewerId: number | null },
+  sourceBatchId?: number,
 ) =>
   request<PayrollBatch>("/batches", "POST", {
     name,
     entries: rows.map(({ id, version }) => ({ id, version })),
     ...assignment,
+    sourceBatchId,
   });
 export const fetchPayrollAssignableUsers = () =>
   request<PayrollAssignableUser[]>("/assignable-users");

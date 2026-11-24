@@ -873,12 +873,16 @@ export default function IndependantContractorPayroll() {
                             size="icon"
                             className="h-7 w-7"
                             title={
-                              r.batchId
-                                ? "Done payroll cannot be edited"
+                              r.batchId && !r.recoverable
+                                ? "This batch locks the payroll entry"
                                 : "Edit payroll"
                             }
                             aria-label={`Edit payroll ${r.id}`}
-                            disabled={!canWrite || busy || Boolean(r.batchId)}
+                            disabled={
+                              !canWrite ||
+                              busy ||
+                              Boolean(r.batchId && !r.recoverable)
+                            }
                             onClick={() => setEditing(r)}
                           >
                             <Pencil className="h-3.5 w-3.5" />
@@ -1122,7 +1126,8 @@ export default function IndependantContractorPayroll() {
                   Select entries outside a batch in Payroll Register and choose
                   Create batch report. Saved reports appear in Payroll Batch
                   Reports, with PDF download and approval lines. Each entry can
-                  belong to one batch only; reports retain the details as saved.
+                  belong to one active batch at a time. Open a rejected report
+                  to resubmit its available entries.
                 </p>
               </Card>
             </TabsContent>
@@ -1210,6 +1215,7 @@ export default function IndependantContractorPayroll() {
               id={reportBatchId}
               onClose={() => setReportBatchId(null)}
               onBusyChange={setReportBusy}
+              onOpenBatch={setReportBatchId}
             />
           </DialogContent>
         </Dialog>

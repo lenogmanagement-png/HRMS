@@ -74,6 +74,12 @@ try {
       "utf8",
     ),
   );
+  await pool.query(
+    await readFile(
+      "lib/db/migrations/20261124_freelance_payroll_batch_recovery.sql",
+      "utf8",
+    ),
+  );
   routePool = new (dbRequire("pg").Pool)({
     connectionString: testDatabase.url,
     max: 5,

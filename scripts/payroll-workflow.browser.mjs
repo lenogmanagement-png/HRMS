@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 const api = process.env.PAYROLL_QA_API,
   batchId = Number(process.env.PAYROLL_QA_BATCH),
-  rowId = Number(process.env.PAYROLL_QA_ROW);
+  rowId = Number(process.env.PAYROLL_QA_ROW),
+  rejectedId = Number(process.env.PAYROLL_QA_REJECT_BATCH);
 assert.ok(api?.startsWith("http://127.0.0.1:"));
 let actor = "preparer";
 const sessions = [],
@@ -341,6 +342,79 @@ try {
   await main.wait(
     `document.querySelector('[aria-label="Payroll status ${rowId}"]')?.dataset.status==='DONE'`,
   );
+  if (rejectedId) {
+    const rejectedNumber = "IC-" + String(rejectedId).padStart(6, "0");
+    await main.click("Payroll Batch Reports");
+    await main.evaluate(`(() => {
+      const filter = document.querySelector('[aria-label="Batch report status"]');
+      filter.value = 'rejected';
+      filter.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await main.wait(
+      `!document.querySelector('[aria-label="Show report ${number}"]')`,
+    );
+    await main.evaluate(
+      `document.querySelector('[aria-label="View rejected batch ${rejectedNumber}"]').click()`,
+    );
+    await main.wait(
+      `document.body.innerText.includes('Correct the selected timesheets.')`,
+    );
+    await main.click("Select manpower for resubmission");
+    const checkboxes = `document.querySelectorAll('table input[type="checkbox"]')`;
+    await main.wait(`${checkboxes}.length === 3`);
+    await main.click("Select all");
+    assert.equal(
+      await main.evaluate(
+        `[...${checkboxes}].filter(box => box.checked).length`,
+      ),
+      3,
+    );
+    await main.click("Deselect all");
+    assert.equal(
+      await main.evaluate(
+        `[...${checkboxes}].filter(box => box.checked).length`,
+      ),
+      0,
+    );
+    await main.evaluate(`${checkboxes}[0].click(); ${checkboxes}[1].click()`);
+    await main.click("Create new batch (2)");
+    for (const [label, name] of [
+      ["Approver", "QA Reviewer"],
+      ["Reviewer", "QA Preparer"],
+    ]) {
+      const trigger = `document.querySelector('button[aria-label="${label}"]')`;
+      await main.wait(`${trigger} && !${trigger}.disabled`);
+      await main.evaluate(
+        `${trigger}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`,
+      );
+      const option = `[...document.querySelectorAll('[role="menuitem"]')].find(item => item.innerText.includes('${name}'))`;
+      await main.wait(`Boolean(${option})`);
+      await main.evaluate(`${option}.click()`);
+      await main.wait(`${trigger}.textContent.includes('${name}')`);
+    }
+    await main.click("Create and submit for review");
+    await main.wait(
+      `document.body.innerText.includes('Original batch ${rejectedNumber}')`,
+    );
+    await main.wait(`document.body.innerText.includes('Flow 2: Reviewed by')`);
+    await main.evaluate(
+      `[...document.querySelectorAll('[role="dialog"] a')].find(link => link.textContent === '${rejectedNumber}').click()`,
+    );
+    await main.wait(`document.body.innerText.includes('Replacement batches')`);
+    await main.click("Select manpower for resubmission");
+    assert.equal(
+      await main.evaluate(
+        `[...${checkboxes}].filter(box => !box.disabled).length`,
+      ),
+      1,
+    );
+    await main.click("Close report");
+    await main.wait(`!document.querySelector('[role="dialog"]')`);
+    await main.click("Payroll Register");
+    console.log(
+      "PASS: rejected report filter, rejection details, select/deselect all, selective submission, reassignment and bidirectional audit links in Chromium.",
+    );
+  }
   const registerUrl = api + "/hr-administration/payroll";
   const payrollResponse = await fetch(registerUrl, {
     headers: { "x-qa-role": "hr" },

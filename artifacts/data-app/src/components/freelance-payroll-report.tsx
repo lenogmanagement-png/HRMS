@@ -151,7 +151,7 @@ export function PayrollReportContent({
           INDEPENDENT CONTRACTOR PAYROLL REPORT
         </h2>
         <p className="mt-1">{title}</p>
-        <PayrollRejectionNotice rejection={workflow?.rejected} />
+        {!preview && <PayrollRejectionNotice rejection={workflow?.rejected} />}
         <p className="mt-1">
           Payment status:{" "}
           <PayrollPaymentStatus status={payment?.paymentStatus} /> · Payment

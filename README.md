@@ -177,11 +177,19 @@ edit access. Changing a stored signature does not change already signed reports.
 The register shows a green dot for entries included in a batch. Payment status
 stays **Pending** through signing and finalisation and becomes **Done** on
 payment confirmation. Older batches that were automatically marked done at
-finalisation remain pending confirmation. Entries included in a batch are
-locked against re-selection, editing and deletion. Batch creation
-and signing use transactions and version checks to prevent duplicate actions.
-Historical approval metadata is retained, but the new signing steps must be
-completed before finalisation.
+finalisation remain pending confirmation. Active and finalised batches lock
+their entries against re-selection, editing and deletion. Batch creation and
+signing use transactions and version checks to prevent duplicate actions.
+
+When a batch is rejected, users with **HR payroll finalisation** and HR
+Administration edit access can correct available entries in **Payroll Register**.
+In **Payroll Batch Reports**, filter by **Rejected**, choose **View rejected
+batch**, and select the entries to resubmit. Assign a reviewer and a Management
+approver, then choose **Create and submit for review**. The replacement gets a
+new batch number and a Prepared by signature and starts at Reviewed by. Follow
+the links between reports to see the original rejection and each replacement.
+Entries already assigned to a replacement or recorded as paid are unavailable
+for resubmission from the original report.
 
 **Generate Batch Report** previews a consolidated payroll PDF for a payment
 date, the Operation or Project department, and an optional payment status.

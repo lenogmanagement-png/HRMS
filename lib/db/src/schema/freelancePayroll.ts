@@ -9,6 +9,7 @@ import {
   uniqueIndex,
   index,
   date,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import type {
   PayrollStoredDetails,
@@ -39,6 +40,9 @@ export const freelancePayrollBatchesTable = pgTable(
     id: serial("id").primaryKey(),
     name: text("name").notNull(),
     records: jsonb("records").$type<PayrollRecord[]>().notNull(),
+    sourceBatchId: integer("source_batch_id").references(
+      (): AnyPgColumn => freelancePayrollBatchesTable.id,
+    ),
     workflow: jsonb("workflow").$type<PayrollWorkflow>().notNull().default({}),
     approvedBy: integer("approved_by").references(() => usersTable.id),
     approvedByName: text("approved_by_name"),
@@ -60,6 +64,7 @@ export const freelancePayrollBatchesTable = pgTable(
       .notNull()
       .defaultNow(),
   },
+  (t) => [index("freelance_payroll_batch_source_idx").on(t.sourceBatchId)],
 );
 
 export const freelancePayrollTable = pgTable(

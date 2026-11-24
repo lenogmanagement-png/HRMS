@@ -16,13 +16,16 @@ import { Card } from "@/components/ui/card";
 import { useAuth } from "@/components/auth-provider";
 import { useCanWrite } from "@/components/module-scope";
 import {
+  createPayrollBatch,
   fetchPayrollBatch,
   signPayrollBatch,
   finalisePayrollBatch,
   confirmPayrollBatchPayment,
   rejectPayrollBatch,
+  type PayrollBatch,
 } from "@/lib/freelance-payroll-api";
 import {
+  PAYROLL_MONTHS,
   PAYROLL_SIGNING_STEPS,
   getPayrollPaymentDate,
   payrollReviewRequired,
@@ -30,10 +33,19 @@ import {
   payrollWorkflowStep,
 } from "@workspace/db/freelance-payroll";
 import { PayrollReportContent } from "@/components/freelance-payroll-report";
-import { payrollBatchNumber } from "@/components/freelance-payroll-batches";
+import {
+  PayrollBatchDialog,
+  payrollBatchNumber,
+} from "@/components/freelance-payroll-batches";
+import { payrollMoney } from "@/components/freelance-payroll-forms";
+import { PayrollTableScroll } from "@/components/payroll-table-scroll";
+import { PayrollRejectionNotice } from "@/components/payroll-rejection-notice";
 import { printArea } from "@/lib/print-utils";
 
 const labels = ["Prepared by", "Reviewed by", "Approved by", "Finalisation"];
+const batchReportUrl = (id: number) =>
+  `${import.meta.env.BASE_URL}hr-administration/payroll-batches/${id}/report`;
+
 export default function PayrollBatchWorkflow() {
   const id = Number(useParams<{ id: string }>().id);
   return (
@@ -52,10 +64,12 @@ export function PayrollBatchWorkflowContent({
   id,
   onClose,
   onBusyChange,
+  onOpenBatch,
 }: {
   id: number;
   onClose: () => void;
   onBusyChange?: (busy: boolean) => void;
+  onOpenBatch?: (id: number) => void;
 }) {
   const qc = useQueryClient(),
     { user } = useAuth(),
@@ -166,6 +180,12 @@ export function PayrollBatchWorkflowContent({
       <header className="flex flex-wrap justify-between items-center gap-3">
         <div>
           <h1 className="text-xl font-semibold">{title}</h1>
+          {batch.sourceBatchId != null && (
+            <p className="text-sm text-muted-foreground">
+              Original batch{" "}
+              <BatchHistoryLink id={batch.sourceBatchId} onOpen={onOpenBatch} />
+            </p>
+          )}
           <p className="text-sm text-muted-foreground">
             {rejected
               ? "Rejected"
@@ -246,6 +266,14 @@ export function PayrollBatchWorkflowContent({
           ))}
         </nav>
         <div className="min-w-0 space-y-4">
+          {rejected && (
+            <RejectedBatchRecovery
+              batch={batch}
+              canRecover={canWrite && Boolean(user?.isPayrollHr)}
+              onOpenBatch={onOpenBatch}
+              onBusyChange={setBusy}
+            />
+          )}
           <Card className="min-w-0 overflow-hidden">{report}</Card>
           <Card className="p-4 space-y-3">
             <h2 className="font-semibold">
@@ -485,5 +513,249 @@ export function PayrollBatchWorkflowContent({
         document.body,
       )}
     </div>
+  );
+}
+
+function BatchHistoryLink({
+  id,
+  onOpen,
+}: {
+  id: number;
+  onOpen?: (id: number) => void;
+}) {
+  return (
+    <a
+      className="font-medium text-primary underline"
+      href={batchReportUrl(id)}
+      onClick={(event) => {
+        if (
+          !onOpen ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          event.altKey
+        )
+          return;
+        event.preventDefault();
+        onOpen(id);
+      }}
+    >
+      {payrollBatchNumber(id)}
+    </a>
+  );
+}
+
+function RejectedBatchRecovery({
+  batch,
+  canRecover,
+  onOpenBatch,
+  onBusyChange,
+}: {
+  batch: PayrollBatch;
+  canRecover: boolean;
+  onOpenBatch?: (id: number) => void;
+  onBusyChange: (busy: boolean) => void;
+}) {
+  const qc = useQueryClient();
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [showSelection, setShowSelection] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const rejection = batch.workflow.rejected;
+  const entries = batch.recovery?.entries ?? [];
+  const eligible = new Map(entries.map((row) => [row.id, row]));
+  const rows = entries.filter((row) => selected.has(row.id));
+  const reviewer =
+    batch.workflow.reviewed?.name ??
+    batch.workflow.assigned?.reviewer?.name ??
+    (rejection?.step === "reviewed" ? rejection.name : null);
+  const approver =
+    batch.workflow.approved?.name ??
+    batch.workflow.assigned?.approver.name ??
+    (rejection?.step === "approved" ? rejection.name : null);
+  return (
+    <Card className="min-w-0 space-y-3 p-4">
+      <PayrollRejectionNotice rejection={rejection} />
+      {(reviewer || approver) && (
+        <p className="text-sm text-muted-foreground">
+          {[
+            reviewer && `Reviewer · ${reviewer}`,
+            approver && `Approver · ${approver}`,
+          ]
+            .filter(Boolean)
+            .join(" / ")}
+        </p>
+      )}
+      {Boolean(batch.recovery?.replacementBatchIds.length) && (
+        <div className="flex flex-wrap gap-x-2 text-sm">
+          <span>Replacement batches</span>
+          {batch.recovery?.replacementBatchIds.map((id) => (
+            <BatchHistoryLink key={id} id={id} onOpen={onOpenBatch} />
+          ))}
+        </div>
+      )}
+      {canRecover && (
+        <>
+          <Button
+            variant="outline"
+            aria-expanded={showSelection}
+            onClick={() => setShowSelection(!showSelection)}
+          >
+            Select manpower for resubmission
+          </Button>
+          {showSelection && (
+            <>
+              <p className="text-sm text-muted-foreground">
+                Make any corrections in Payroll Register before creating a
+                replacement batch.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!entries.length}
+                  onClick={() => setSelected(new Set(eligible.keys()))}
+                >
+                  Select all
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!rows.length}
+                  onClick={() => setSelected(new Set())}
+                >
+                  Deselect all
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={!rows.length}
+                  onClick={() => {
+                    setError("");
+                    setCreating(true);
+                  }}
+                >
+                  Create new batch ({rows.length})
+                </Button>
+              </div>
+              <PayrollTableScroll label="Rejected manpower">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-muted">
+                    <tr>
+                      {[
+                        "Select",
+                        "Manpower name",
+                        "NRIC / Identification",
+                        "Contract / Project",
+                        "Payroll period",
+                        "Payroll amount",
+                        "Original batch",
+                        "Rejection status",
+                      ].map((label) => (
+                        <th
+                          key={label}
+                          scope="col"
+                          className="whitespace-nowrap px-3 py-2"
+                        >
+                          {label}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {batch.records.map((snapshot) => {
+                      const current = eligible.get(snapshot.id);
+                      const row = current ?? snapshot;
+                      return (
+                        <tr key={row.id} className="[&>td]:px-3 [&>td]:py-2">
+                          <td>
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${row.details.name}, payroll entry ${row.id}`}
+                              disabled={!current}
+                              checked={Boolean(current && selected.has(row.id))}
+                              onChange={(event) => {
+                                const checked = event.target.checked;
+                                setSelected((previous) => {
+                                  const next = new Set(previous);
+                                  if (checked) next.add(row.id);
+                                  else next.delete(row.id);
+                                  return next;
+                                });
+                              }}
+                            />
+                          </td>
+                          <td>{row.details.name}</td>
+                          <td>{row.details.nric}</td>
+                          <td>
+                            {row.categoryName} · {row.details.reference}
+                          </td>
+                          <td>
+                            {PAYROLL_MONTHS[row.details.month - 1]}{" "}
+                            {row.details.year}
+                          </td>
+                          <td className="whitespace-nowrap">
+                            {payrollMoney(row.grandTotal)}
+                          </td>
+                          <td>{payrollBatchNumber(batch.id)}</td>
+                          <td>
+                            {current
+                              ? "Rejected · Available"
+                              : "Rejected · Unavailable"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </PayrollTableScroll>
+            </>
+          )}
+        </>
+      )}
+      {creating && (
+        <PayrollBatchDialog
+          rows={rows}
+          defaultName={batch.name}
+          sourceBatchId={batch.id}
+          error={error}
+          busy={saving}
+          onClose={() => setCreating(false)}
+          onCreate={async (name, assignment) => {
+            setSaving(true);
+            onBusyChange(true);
+            setError("");
+            try {
+              const saved = await createPayrollBatch(
+                name,
+                rows,
+                assignment,
+                batch.id,
+              );
+              qc.setQueryData(["payroll-batch", saved.id], saved);
+              void qc.invalidateQueries({ queryKey: ["freelance-payroll"] });
+              void qc.invalidateQueries({
+                queryKey: ["payroll-batch", batch.id],
+              });
+              setCreating(false);
+              if (onOpenBatch) onOpenBatch(saved.id);
+              else window.location.assign(batchReportUrl(saved.id));
+            } catch (error) {
+              setError(
+                error instanceof Error
+                  ? error.message
+                  : "Could not create replacement batch.",
+              );
+              void qc.invalidateQueries({
+                queryKey: ["payroll-batch", batch.id],
+              });
+            } finally {
+              setSaving(false);
+              onBusyChange(false);
+            }
+          }}
+        />
+      )}
+    </Card>
   );
 }

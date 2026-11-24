@@ -121,6 +121,7 @@ export interface PayrollCategory extends CategoryInput {
 export interface PayrollRecord {
   id: number;
   batchId?: number | null;
+  recoverable?: boolean;
   workbookPayment?: PayrollWorkbookPayment;
   details: PayrollInput;
   categoryName: string;
@@ -137,6 +138,11 @@ export interface PayrollRecord {
 }
 export interface PayrollBatch {
   id: number;
+  sourceBatchId?: number | null;
+  recovery?: {
+    entries: PayrollRecord[];
+    replacementBatchIds: number[];
+  };
   name: string;
   records: PayrollRecord[];
   total: string;

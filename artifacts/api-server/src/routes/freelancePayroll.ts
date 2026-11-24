@@ -62,6 +62,7 @@ router.use(
       sql`SELECT to_regclass('freelance_payroll') IS NOT NULL
         AND to_regclass('freelance_payroll_batches') IS NOT NULL
         AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('freelance_payroll_batches') AND attname = 'payment_status' AND NOT attisdropped)
+        AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('freelance_payroll_batches') AND attname = 'source_batch_id' AND NOT attisdropped)
         AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('freelance_payroll') AND attname = 'batch_id' AND NOT attisdropped) AS ready`,
     );
     if (!ready.rows[0]?.ready) {
@@ -74,23 +75,33 @@ router.use(
     next();
   },
 );
-router.get(base, async (_req, res) => {
+router.get(base, async (req, res) => {
   const [people, refs, records, reports] = await Promise.all([
     db.select().from(manpower).orderBy(manpower.name),
     db.select().from(categories).orderBy(categories.name),
     db.select().from(payroll).orderBy(desc(payroll.id)),
     db.select().from(batches).orderBy(desc(batches.id)),
   ]);
+  const reportById = new Map(reports.map((batch) => [batch.id, batch]));
   res.json({
     manpower: people,
     categories: refs,
     records: records.map((record) => {
-      const batch = reports.find((batch) => batch.id === record.batchId);
+      const batch =
+        record.batchId === null ? undefined : reportById.get(record.batchId);
+      const approval = batch?.workflow.rejected
+        ? undefined
+        : batch?.workflow.approved;
       return {
         ...withoutLegacyPayment(record),
-        approvedBy: batch?.workflow.approved?.userId ?? null,
-        approvedByName: batch?.workflow.approved?.name ?? null,
-        approvedAt: batch?.workflow.approved?.signedAt ?? null,
+        recoverable: Boolean(
+          req.user!.isPayrollHr &&
+          isRecoverySource(batch) &&
+          record.details.workbookPayment?.status !== "DONE",
+        ),
+        approvedBy: approval?.userId ?? null,
+        approvedByName: approval?.name ?? null,
+        approvedAt: approval?.signedAt ?? null,
       };
     }),
     batches: reports.map(presentBatch),
@@ -263,6 +274,32 @@ type UserRow = typeof usersTable.$inferSelect;
 const fullName = (u: Pick<UserRow, "firstName" | "lastName">) =>
   `${u.firstName} ${u.lastName}`.trim();
 
+function isRecoverySource(
+  batch: typeof batches.$inferSelect | undefined,
+): batch is typeof batches.$inferSelect {
+  return Boolean(
+    batch?.workflow.rejected &&
+    !batch.workflow.finalised &&
+    !batch.workflow.paymentConfirmed &&
+    batch.paymentStatus !== "DONE",
+  );
+}
+
+function payrollSignature(
+  actor: Pick<UserRow, "id" | "firstName" | "lastName" | "position">,
+  signedAt: Date,
+  image: string | null,
+) {
+  return {
+    userId: actor.id,
+    name: fullName(actor),
+    position: actor.position?.trim() ?? "",
+    signedAt: signedAt.toISOString(),
+    image,
+    chopImage: PAYROLL_COMPANY_CHOP,
+  };
+}
+
 /** Why this user can't sign payroll steps, or null when they can. */
 function signingBlockedReason(u: UserRow): string | null {
   if (u.status !== "approved") return "Account not approved";
@@ -326,6 +363,7 @@ router.post(`${base}/email-test`, async (req, res) => {
 const batchInputSchema = z
   .object({
     name: z.string().trim().min(1).max(150),
+    sourceBatchId: idSchema.optional(),
     // Required: who signs Approved by (a Management user).
     approverId: z
       .number({ error: "Choose an approver from the user list." })
@@ -348,6 +386,10 @@ const batchInputSchema = z
       new Set(input.entries.map((entry) => entry.id)).size ===
       input.entries.length,
     "Select each payroll entry once.",
+  )
+  .refine(
+    (input) => input.sourceBatchId === undefined || input.reviewerId !== null,
+    "Choose a reviewer to submit a replacement batch.",
   );
 
 router.post(`${base}/batches`, async (req, res) => {
@@ -357,6 +399,14 @@ router.post(`${base}/batches`, async (req, res) => {
     return;
   }
   const input = parsed.data;
+  const sourceBatchId = input.sourceBatchId ?? null;
+  const actor = req.user!;
+  if (sourceBatchId !== null && !actor.isPayrollHr) {
+    res
+      .status(403)
+      .json({ error: "Only HR payroll users can resubmit rejected entries." });
+    return;
+  }
   const ids = [input.approverId, input.reviewerId].filter(
     (id): id is number => id !== null,
   );
@@ -393,6 +443,15 @@ router.post(`${base}/batches`, async (req, res) => {
     approver: asAssignee(approver!),
   };
   const result = await db.transaction(async (tx) => {
+    let sourceEntryIds: Set<number> | undefined;
+    if (sourceBatchId !== null) {
+      const [source] = await tx
+        .select()
+        .from(batches)
+        .where(eq(batches.id, sourceBatchId));
+      if (!isRecoverySource(source)) return null;
+      sourceEntryIds = new Set(source.records.map((record) => record.id));
+    }
     // Lock in ID order so simultaneous batches cannot claim the same entry.
     const records = await tx
       .select()
@@ -412,7 +471,8 @@ router.post(`${base}/batches`, async (req, res) => {
       records.length !== input.entries.length ||
       records.some(
         (record) =>
-          record.batchId !== null ||
+          record.batchId !== sourceBatchId ||
+          (sourceEntryIds && !sourceEntryIds.has(record.id)) ||
           record.details.workbookPayment?.status === "DONE" ||
           record.version !== versions.get(record.id),
       )
@@ -420,21 +480,38 @@ router.post(`${base}/batches`, async (req, res) => {
       return null;
     const snapshots: PayrollRecord[] = records.map((record) => ({
       ...withoutLegacyPayment(record),
+      batchId: null,
       createdAt: record.createdAt.toISOString(),
       updatedAt: record.updatedAt.toISOString(),
       approvedAt: record.approvedAt?.toISOString() ?? null,
     }));
+    const preparedAt = new Date();
+    const workflow: PayrollWorkflow = { assigned };
+    if (sourceBatchId !== null) {
+      const [signature] = await tx
+        .select()
+        .from(userSignaturesTable)
+        .where(eq(userSignaturesTable.userId, actor.id));
+      workflow.prepared = payrollSignature(
+        actor,
+        preparedAt,
+        signature?.image ?? null,
+      );
+    }
     const [batch] = await tx
       .insert(batches)
       .values({
         name: input.name,
+        sourceBatchId,
         records: snapshots,
         total: roundMoney(
           records.reduce((sum, record) => sum + Number(record.grandTotal), 0),
         ).toFixed(2),
-        createdBy: req.user!.id,
-        preparedBy: `${req.user!.firstName} ${req.user!.lastName}`.trim(),
-        workflow: { assigned },
+        createdBy: actor.id,
+        preparedBy: fullName(actor),
+        createdAt: preparedAt,
+        updatedAt: preparedAt,
+        workflow,
       })
       .returning();
     await tx
@@ -451,11 +528,18 @@ router.post(`${base}/batches`, async (req, res) => {
   if (!result) {
     res.status(409).json({
       error:
-        "Some entries changed, were removed, belong to a batch, or are already done. Refresh and select pending entries outside a batch.",
+        sourceBatchId === null
+          ? "Some entries changed, were removed, belong to a batch, or are already done. Refresh and select pending entries outside a batch."
+          : "The source or selected entries are no longer eligible for resubmission. Refresh the rejected report and select available entries.",
     });
     return;
   }
   res.status(201).json(presentBatch(result));
+  if (sourceBatchId !== null) {
+    notifyAfterSign(result, "prepared", appUrlFrom(req)).catch((err) =>
+      logger.error({ err, batchId: result.id }, "Payroll email failed"),
+    );
+  }
 });
 
 router.get(`${base}/batches/:id`, async (req, res) => {
@@ -472,7 +556,35 @@ router.get(`${base}/batches/:id`, async (req, res) => {
     res.status(404).json({ error: "Batch not found." });
     return;
   }
-  res.json(presentBatch(batch));
+  const presented = presentBatch(batch);
+  if (!batch.workflow.rejected) {
+    res.json(presented);
+    return;
+  }
+  const [replacements, current] = await Promise.all([
+    db
+      .select({ id: batches.id })
+      .from(batches)
+      .where(eq(batches.sourceBatchId, batch.id))
+      .orderBy(asc(batches.id)),
+    req.user!.isPayrollHr && isRecoverySource(batch)
+      ? db.select().from(payroll).where(eq(payroll.batchId, batch.id))
+      : [],
+  ]);
+  const entriesById = new Map(current.map((record) => [record.id, record]));
+  const entries = batch.records.flatMap(({ id }) => {
+    const record = entriesById.get(id);
+    return record && record.details.workbookPayment?.status !== "DONE"
+      ? [withoutLegacyPayment(record)]
+      : [];
+  });
+  res.json({
+    ...presented,
+    recovery: {
+      entries,
+      replacementBatchIds: replacements.map(({ id }) => id),
+    },
+  });
 });
 
 router.post(`${base}/batches/:id/sign`, async (req, res) => {
@@ -534,14 +646,11 @@ router.post(`${base}/batches/:id/sign`, async (req, res) => {
     const name = `${actor.firstName} ${actor.lastName}`.trim();
     const workflow = {
       ...batch.workflow,
-      [parsed.data.step]: {
-        userId: actor.id,
-        name,
-        position: actor.position?.trim() ?? "",
-        signedAt: signedAt.toISOString(),
-        image: signature?.image ?? null,
-        chopImage: PAYROLL_COMPANY_CHOP,
-      },
+      [parsed.data.step]: payrollSignature(
+        actor,
+        signedAt,
+        signature?.image ?? null,
+      ),
     };
     const [saved] = await tx
       .update(batches)
@@ -996,14 +1105,27 @@ router.put(`${base}/records/:id`, async (req, res) => {
       and(
         eq(payroll.id, id.data),
         eq(payroll.version, version.data),
-        isNull(payroll.batchId),
+        or(
+          isNull(payroll.batchId),
+          req.user!.isPayrollHr
+            ? sql`(${payroll.details}->'workbookPayment'->>'status') IS DISTINCT FROM 'DONE'
+              AND EXISTS (
+                SELECT 1 FROM ${batches}
+                WHERE ${batches.id} = ${payroll.batchId}
+                  AND ${batches.workflow}->>'rejected' IS NOT NULL
+                  AND ${batches.workflow}->>'finalised' IS NULL
+                  AND ${batches.workflow}->>'paymentConfirmed' IS NULL
+                  AND ${batches.paymentStatus} <> 'DONE'
+              )`
+            : undefined,
+        ),
       ),
     )
     .returning();
   if (!row) {
     res.status(409).json({
       error:
-        "This payroll changed, was removed, or belongs to a batch. Batched entries are locked against editing.",
+        "This payroll changed, was removed, or is locked by its batch. Refresh before editing.",
     });
     return;
   }

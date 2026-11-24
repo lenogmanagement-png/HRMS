@@ -11,7 +11,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { payrollMoney, PayrollField } from "./freelance-payroll-forms";
+import {
+  payrollMoney,
+  PayrollField,
+  payrollSelectClass,
+} from "./freelance-payroll-forms";
 import { PayrollTableScroll } from "./payroll-table-scroll";
 import { PayrollPaymentStatus } from "./payroll-payment-status";
 import {
@@ -39,27 +43,40 @@ export function PayrollBatchReports({
   onOpen: (batch: PayrollBatch) => void;
 }) {
   const [search, setSearch] = useState("");
-  const shown = batches.filter((batch) =>
-    `${payrollBatchNumber(batch.id)} ${batch.name} ${batch.preparedBy}`
-      .toLowerCase()
-      .includes(search.trim().toLowerCase()),
+  const [status, setStatus] = useState("all");
+  const shown = batches.filter(
+    (batch) =>
+      (status === "all" || Boolean(batch.workflow.rejected)) &&
+      `${payrollBatchNumber(batch.id)} ${batch.name} ${batch.preparedBy}`
+        .toLowerCase()
+        .includes(search.trim().toLowerCase()),
   );
   return (
     <Card className="overflow-hidden shadow-sm">
       <div className="p-4 border-b space-y-2">
         <h2 className="text-sm font-semibold">Payroll batch reports</h2>
         <p className="text-xs text-muted-foreground">
-          Select Show report to open Prepared by → Reviewed by (when a reviewer
-          is assigned) → Approved by → Finalisation. Each payroll entry can
-          belong to one batch only.
+          Open a report to see its approval history or select entries for
+          resubmission.
         </p>
-        <Input
-          className="max-w-md"
-          aria-label="Search batch reports"
-          placeholder="Search batch number, name or preparer…"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
+        <div className="flex flex-wrap gap-2">
+          <Input
+            className="max-w-md"
+            aria-label="Search batch reports"
+            placeholder="Search batch number, name or preparer…"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+          <select
+            className={`${payrollSelectClass} w-auto`}
+            aria-label="Batch report status"
+            value={status}
+            onChange={(event) => setStatus(event.target.value)}
+          >
+            <option value="all">All statuses</option>
+            <option value="rejected">Rejected</option>
+          </select>
+        </div>
       </div>
       <PayrollTableScroll label="Payroll batch reports table">
         <table className="w-full text-xs">
@@ -88,6 +105,11 @@ export function PayrollBatchReports({
               <tr key={batch.id}>
                 <td className="px-4 py-3 font-semibold whitespace-nowrap">
                   {payrollBatchNumber(batch.id)}
+                  {batch.sourceBatchId != null && (
+                    <p className="font-normal text-muted-foreground">
+                      From {payrollBatchNumber(batch.sourceBatchId)}
+                    </p>
+                  )}
                 </td>
                 <td className="px-4 py-3 min-w-44">{batch.name}</td>
                 <td className="px-4 py-3 whitespace-nowrap">
@@ -119,11 +141,13 @@ export function PayrollBatchReports({
                   <Button
                     size="sm"
                     variant="outline"
-                    aria-label={`Show report ${payrollBatchNumber(batch.id)}`}
+                    aria-label={`${batch.workflow.rejected ? "View rejected batch" : "Show report"} ${payrollBatchNumber(batch.id)}`}
                     onClick={() => onOpen(batch)}
                   >
                     <FileText className="w-3.5 h-3.5 mr-1.5" />
-                    Show report
+                    {batch.workflow.rejected
+                      ? "View rejected batch"
+                      : "Show report"}
                   </Button>
                 </td>
               </tr>
@@ -134,7 +158,7 @@ export function PayrollBatchReports({
       {!shown.length && (
         <p className="p-10 text-center text-sm text-muted-foreground">
           {batches.length
-            ? "No batch reports match your search."
+            ? "No batch reports match your filters."
             : "No batch reports yet. Select entries in Payroll Register, then choose Create batch report."}
         </p>
       )}
@@ -174,12 +198,16 @@ export interface PayrollBatchAssignment {
 export function PayrollBatchDialog({
   rows,
   defaultName,
+  sourceBatchId,
+  error,
   busy,
   onCreate,
   onClose,
 }: {
   rows: PayrollRecord[];
   defaultName: string;
+  sourceBatchId?: number;
+  error?: string;
   busy: boolean;
   onCreate: (name: string, assignment: PayrollBatchAssignment) => Promise<void>;
   onClose: () => void;
@@ -188,6 +216,7 @@ export function PayrollBatchDialog({
   const [approverId, setApproverId] = useState<number | null>(null);
   const [reviewerId, setReviewerId] = useState<number | null>(null);
   const [tried, setTried] = useState(false);
+  const isRecovery = sourceBatchId !== undefined;
   const { user } = useAuth();
   const users = useQuery({
     queryKey: ["payroll-assignable-users"],
@@ -226,10 +255,15 @@ export function PayrollBatchDialog({
     >
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>Create payroll batch report</DialogTitle>
+          <DialogTitle>
+            {isRecovery
+              ? "Create replacement batch"
+              : "Create payroll batch report"}
+          </DialogTitle>
           <DialogDescription>
-            Save the selected entries, then use Show report to prepare, review,
-            approve and finalise the batch. Payment is set in Finalisation.
+            {sourceBatchId !== undefined
+              ? `Submit the selected entries from ${payrollBatchNumber(sourceBatchId)}. This signs Prepared by and sends the new report to the assigned reviewer.`
+              : "Save the selected entries, then use Show report to prepare, review, approve and finalise the batch. Payment is set in Finalisation."}
           </DialogDescription>
         </DialogHeader>
         <form
@@ -237,7 +271,12 @@ export function PayrollBatchDialog({
           onSubmit={async (event) => {
             event.preventDefault();
             setTried(true);
-            if (!busy && name.trim() && approverId !== null)
+            if (
+              !busy &&
+              name.trim() &&
+              approverId !== null &&
+              (!isRecovery || reviewerId !== null)
+            )
               await onCreate(name.trim(), { approverId, reviewerId });
           }}
         >
@@ -267,15 +306,24 @@ export function PayrollBatchDialog({
                 emptyText="No Management user matches. A super admin assigns the Management approval role under Users."
               />
             </PayrollField>
-            <PayrollField label="Reviewer (optional)">
+            <PayrollField
+              label={isRecovery ? "Reviewer *" : "Reviewer (optional)"}
+            >
               <SearchSelect
                 ariaLabel="Reviewer"
                 options={reviewerOptions}
                 value={reviewerId}
                 onChange={setReviewerId}
-                clearable
+                clearable={!isRecovery}
+                invalid={tried && isRecovery && reviewerId === null}
                 disabled={busy || users.isLoading}
-                placeholder={users.isLoading ? "Loading users…" : "No reviewer"}
+                placeholder={
+                  users.isLoading
+                    ? "Loading users…"
+                    : isRecovery
+                      ? "Choose the reviewer"
+                      : "No reviewer"
+                }
                 searchPlaceholder="Search users…"
               />
             </PayrollField>
@@ -285,6 +333,16 @@ export function PayrollBatchDialog({
               Choose an approver.
             </p>
           )}
+          {tried && isRecovery && reviewerId === null && (
+            <p role="alert" className="text-sm text-destructive">
+              Choose a reviewer.
+            </p>
+          )}
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
           {users.error && (
             <p role="alert" className="text-sm text-destructive">
               Could not load the user list: {(users.error as Error).message}
@@ -292,7 +350,7 @@ export function PayrollBatchDialog({
           )}
           <p className="text-xs text-muted-foreground">
             Only the people named here can sign Reviewed by and Approved by.
-            {reviewerId === null
+            {!isRecovery && reviewerId === null
               ? " With no reviewer, the review step is left out and the batch goes straight to the approver."
               : ""}
           </p>
@@ -303,9 +361,11 @@ export function PayrollBatchDialog({
                 <p>
                   {!email.data.configured
                     ? "Email notifications are off: email isn't set up for HRMS yet, so nobody will be emailed."
-                    : reviewerId === null
-                      ? "Once you sign Prepared by, the approver is emailed. You're emailed when it's approved or rejected."
-                      : "Once you sign Prepared by, the reviewer is emailed, then the approver after review. You're emailed when it's approved or rejected."}
+                    : isRecovery
+                      ? "Submitting emails the reviewer. After review, the approver is emailed. You're emailed when it's approved or rejected."
+                      : reviewerId === null
+                        ? "Once you sign Prepared by, the approver is emailed. You're emailed when it's approved or rejected."
+                        : "Once you sign Prepared by, the reviewer is emailed, then the approver after review. You're emailed when it's approved or rejected."}
                   {user?.role === "super_admin" && email.data.configured && (
                     <>
                       {" "}
@@ -365,7 +425,11 @@ export function PayrollBatchDialog({
             <Button
               disabled={busy || !name.trim() || !rows.length || users.isLoading}
             >
-              {busy ? "Saving…" : "Save batch report"}
+              {busy
+                ? "Saving…"
+                : isRecovery
+                  ? "Create and submit for review"
+                  : "Save batch report"}
             </Button>
           </div>
         </form>

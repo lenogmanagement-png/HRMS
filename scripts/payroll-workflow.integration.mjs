@@ -82,6 +82,7 @@ try {
     "20261030_freelance_payroll_batch_payment.sql",
     "20261030_freelance_payroll_batch_approval.sql",
     "20261030_payroll_signing_workflow.sql",
+    "20261124_freelance_payroll_batch_recovery.sql",
   ])
     await pool.query(await readFile("lib/db/migrations/" + file, "utf8"));
   for (const [role, id] of Object.entries(roles))
@@ -861,6 +862,230 @@ try {
   );
   assert.equal(assignment.status, 200);
   assert.equal(assignment.body.isManagement, true);
+
+  const batchPath = (id) => `/batches/${id}`;
+  const getBatch = async (id, role = "hr") => {
+    const result = await call(batchPath(id), "GET", undefined, role);
+    assert.equal(result.status, 200);
+    return result.body;
+  };
+  const decide = async (value, step, role, reason) => {
+    const action = reason ? "reject" : "sign";
+    const result = await call(
+      `${batchPath(value.id)}/${action}`,
+      "POST",
+      {
+        version: value.version,
+        step,
+        ...(reason && { reason }),
+      },
+      role,
+    );
+    assert.equal(result.status, 200);
+    return result.body;
+  };
+  const entryRefs = (entries) =>
+    entries.map(({ id, version }) => ({ id, version }));
+  const replacement = (source, entries = source.recovery.entries) => ({
+    name: "QA Replacement",
+    sourceBatchId: source.id,
+    approverId: roles.reviewer,
+    reviewerId: roles.preparer,
+    entries: entryRefs(entries),
+  });
+  const resubmit = (payload, role = "hr") =>
+    call("/batches", "POST", payload, role);
+  const allSource = await getBatch(reviewRejected.body.id);
+  assert.equal(allSource.recovery.entries.length, 1);
+  assert.equal(allSource.recovery.entries[0].id, reviewedReject.row.id);
+  assert.equal(
+    (await getBatch(allSource.id, "reviewer")).recovery.entries.length,
+    0,
+  );
+  assert.equal(
+    (await resubmit(replacement(allSource), "reviewer")).status,
+    403,
+  );
+  assert.equal(
+    (await resubmit({ ...replacement(allSource), reviewerId: null })).status,
+    400,
+  );
+  const allResults = await Promise.all([
+    resubmit(replacement(allSource)),
+    resubmit(replacement(allSource)),
+  ]);
+  assert.deepEqual(allResults.map(({ status }) => status).sort(), [201, 409]);
+  const submitted = allResults.find(({ status }) => status === 201).body;
+  assert.notEqual(submitted.id, allSource.id);
+  assert.equal(submitted.sourceBatchId, allSource.id);
+  assert.equal(submitted.preparedBy, "QA Hr");
+  assert.equal(submitted.workflow.prepared.userId, roles.hr);
+  assert.equal(submitted.workflow.prepared.signedAt, submitted.createdAt);
+  assert.equal(submitted.workflow.assigned.reviewer.userId, roles.preparer);
+  assert.equal(submitted.workflow.assigned.approver.userId, roles.reviewer);
+  assert.equal(submitted.workflow.reviewed, undefined);
+  assert.equal(submitted.workflow.approved, undefined);
+  assert.equal(submitted.paymentStatus, "PENDING");
+  const afterAll = await getBatch(allSource.id);
+  assert.deepEqual(afterAll.recovery, {
+    entries: [],
+    replacementBatchIds: [submitted.id],
+  });
+  assert.deepEqual(afterAll.workflow, allSource.workflow);
+  assert.deepEqual(afterAll.records, allSource.records);
+  assert.equal(afterAll.version, allSource.version);
+  assert.equal(
+    (
+      await call(
+        `${batchPath(submitted.id)}/sign`,
+        "POST",
+        {
+          version: submitted.version,
+          step: "approved",
+        },
+        "reviewer",
+      )
+    ).status,
+    409,
+  );
+  assert.equal(
+    (
+      await call(
+        `${batchPath(submitted.id)}/sign`,
+        "POST",
+        {
+          version: submitted.version,
+          step: "reviewed",
+        },
+        "reviewer",
+      )
+    ).status,
+    403,
+  );
+
+  const repeated = await decide(
+    submitted,
+    "reviewed",
+    "preparer",
+    "Correct the rate.",
+  );
+  const repeatedSource = await getBatch(repeated.id);
+  const [beforeCorrection] = repeatedSource.recovery.entries;
+  const correction = await call(
+    `/records/${beforeCorrection.id}`,
+    "PUT",
+    {
+      version: beforeCorrection.version,
+      input: {
+        ...beforeCorrection.details,
+        remark: "Rate verified",
+        adjustment: 10,
+      },
+    },
+    "hr",
+  );
+  assert.equal(correction.status, 200);
+  assert.equal((await resubmit(replacement(repeatedSource))).status, 409);
+  const secondResult = await resubmit(replacement(await getBatch(repeated.id)));
+  assert.equal(secondResult.status, 201);
+  const second = secondResult.body;
+  assert.equal(second.sourceBatchId, repeated.id);
+  assert.equal(second.records[0].grandTotal, correction.body.grandTotal);
+  assert.deepEqual((await getBatch(repeated.id)).records, repeated.records);
+  const reviewedAgain = await decide(second, "reviewed", "preparer");
+  const approvedAgain = await decide(reviewedAgain, "approved", "reviewer");
+  const finalisedAgain = await call(
+    `${batchPath(second.id)}/finalise`,
+    "POST",
+    {
+      version: approvedAgain.version,
+      expectedPaymentDate: "2026-11-20",
+    },
+    "hr",
+  );
+  assert.equal(finalisedAgain.status, 200);
+  assert.equal(finalisedAgain.body.workflow.finalised.userId, roles.hr);
+  assert.equal(finalisedAgain.body.paymentStatus, "PENDING");
+  assert.equal(
+    (await resubmit(replacement(await getBatch(second.id), [correction.body])))
+      .status,
+    409,
+  );
+
+  const partialRows = [];
+  for (let index = 0; index < 3; index++) {
+    const result = await call("/records", "POST", {
+      ...input,
+      reference: `QA-PARTIAL-${index}`,
+    });
+    assert.equal(result.status, 201);
+    partialRows.push(result.body);
+  }
+  const originalResult = await call("/batches", "POST", {
+    name: "QA Selective Recovery",
+    reviewerId: roles.reviewer,
+    approverId: roles.manager,
+    entries: entryRefs(partialRows),
+  });
+  assert.equal(originalResult.status, 201);
+  const partialPrepared = await decide(
+    originalResult.body,
+    "prepared",
+    "preparer",
+  );
+  const partialReviewed = await decide(partialPrepared, "reviewed", "reviewer");
+  const partialRejected = await decide(
+    partialReviewed,
+    "approved",
+    "manager",
+    "Resubmit two corrected rows.",
+  );
+  const partialSource = await getBatch(partialRejected.id);
+  assert.equal(partialSource.recovery.entries.length, 3);
+  const chosen = partialSource.recovery.entries.slice(0, 2);
+  const untouched = partialSource.recovery.entries[2];
+  const omitted = await resubmit(
+    replacement(partialSource, [chosen[0], correction.body]),
+  );
+  assert.equal(omitted.status, 409);
+  assert.equal((await getBatch(partialSource.id)).recovery.entries.length, 3);
+  const partialResult = await resubmit(replacement(partialSource, chosen));
+  assert.equal(partialResult.status, 201);
+  assert.deepEqual(
+    partialResult.body.records.map(({ id }) => id),
+    chosen.map(({ id }) => id),
+  );
+  const afterPartial = await getBatch(partialSource.id);
+  assert.deepEqual(afterPartial.recovery.entries, [untouched]);
+  assert.deepEqual(afterPartial.records, partialSource.records);
+  assert.deepEqual(afterPartial.workflow, partialSource.workflow);
+  const register = (await call("", "GET", undefined, "hr")).body.records;
+  assert.equal(
+    register.find(({ id }) => id === untouched.id).batchId,
+    partialSource.id,
+  );
+  assert.equal(
+    register.find(({ id }) => id === chosen[0].id).batchId,
+    partialResult.body.id,
+  );
+  assert.equal(
+    register.find(({ id }) => id === correction.body.id).recoverable,
+    false,
+  );
+  assert.equal((await resubmit(replacement(afterPartial))).status, 201);
+  const migration = await readFile(
+    "lib/db/migrations/20261124_freelance_payroll_batch_recovery.sql",
+    "utf8",
+  );
+  await pool.query(migration);
+  assert.equal(
+    (await getBatch(partialResult.body.id)).sourceBatchId,
+    partialSource.id,
+  );
+  console.log(
+    "PASS: rejected entries, select-all and selective recovery, reassignment, full workflow restart, correction, repeated rejection, approval rejection, immutable history, finalisation lock and concurrent claims.",
+  );
+
   // Restore registered signature for the dedicated browser test's fresh batch.
   await call(sigPath, "PATCH", { image: png }, "admin", true);
   if (process.env.PAYROLL_WORKFLOW_BROWSER === "1") {
@@ -875,20 +1100,30 @@ try {
         entries: [{ id: r.id, version: r.version }],
       })
     ).body;
-    const rejectRow = (
-      await call("/records", "POST", {
+    const rejectedRows = [];
+    for (let index = 0; index < 3; index++) {
+      const result = await call("/records", "POST", {
         ...input,
-        reference: "QA-BROWSER-REJECT",
-      })
-    ).body;
+        reference: `QA-BROWSER-REJECT-${index + 1}`,
+      });
+      assert.equal(result.status, 201);
+      rejectedRows.push(result.body);
+    }
     const rejectBatch = (
       await call("/batches", "POST", {
         name: "QA Rejection Report",
         approverId: roles.manager,
         reviewerId: roles.reviewer,
-        entries: [{ id: rejectRow.id, version: rejectRow.version }],
+        entries: entryRefs(rejectedRows),
       })
     ).body;
+    const readyForRejection = await decide(rejectBatch, "prepared", "preparer");
+    await decide(
+      readyForRejection,
+      "reviewed",
+      "reviewer",
+      "Correct the selected timesheets.",
+    );
     const child = spawn(
       process.execPath,
       ["scripts/payroll-workflow.browser.mjs"],
@@ -900,7 +1135,6 @@ try {
           PAYROLL_QA_BATCH: String(b.id),
           PAYROLL_QA_ROW: String(r.id),
           PAYROLL_QA_REJECT_BATCH: String(rejectBatch.id),
-          PAYROLL_QA_REJECT_ROW: String(rejectRow.id),
         },
       },
     );
