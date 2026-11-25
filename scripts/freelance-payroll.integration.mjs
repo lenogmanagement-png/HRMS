@@ -80,6 +80,11 @@ try {
       "utf8",
     ),
   );
+  const projectCodeMigration = await readFile(
+    "lib/db/migrations/20261125_freelance_payroll_project_codes.sql",
+    "utf8",
+  );
+  await pool.query(projectCodeMigration);
   routePool = new (dbRequire("pg").Pool)({
     connectionString: testDatabase.url,
     max: 5,
@@ -90,7 +95,7 @@ try {
   );
   const built = await require("esbuild").build({
     stdin: {
-      contents: `export {default as router} from './artifacts/api-server/src/routes/freelancePayroll'; export {requireAuth} from './artifacts/api-server/src/middlewares/auth'; export * from './lib/db/src/freelance-payroll'; export * from './artifacts/data-app/src/lib/freelance-payroll-excel';`,
+      contents: `export {default as router} from './artifacts/api-server/src/routes/freelancePayroll'; export {requireAuth} from './artifacts/api-server/src/middlewares/auth'; export * from './lib/db/src/freelance-payroll'; export * from './artifacts/data-app/src/lib/freelance-payroll-excel'; export * from './artifacts/data-app/src/lib/freelance-payroll-register';`,
       resolveDir: root,
       loader: "ts",
     },
@@ -127,6 +132,9 @@ try {
     calculatePayroll,
     parsePayrollWorkbook,
     getPayrollStatus,
+    filterPayrollRecords,
+    overviewProjectCodes,
+    summarizePayroll,
   } = mod.exports;
   const app = require("express")();
   app.use(require("express").json({ limit: "8mb" }));
@@ -425,6 +433,21 @@ try {
   assert.equal(preview.data.records.length, 1588);
   assert.equal(preview.issues.length, 8);
   assert.equal(preview.total, 2344298.49);
+  assert.deepEqual(
+    [
+      ...new Set(
+        preview.data.records.flatMap((row) =>
+          row.projectCode ? [row.projectCode] : [],
+        ),
+      ),
+    ].sort(),
+    ["P25-005", "P25-007", "P25-014", "P26-016", "P26-021", "P26-024"],
+  );
+  assert.ok(
+    preview.data.records.every(
+      (row) => !row.projectCode || row.categoryName === "Project",
+    ),
+  );
   assert.ok(preview.warnings.some((w) => w.includes("Summary sheet")));
   assert.equal(preview.data.manpower.length, 424);
   assert.ok(
@@ -856,6 +879,329 @@ try {
     assert.equal(Number(importedTotal.rows[0].total), 2344298.49);
     console.log(
       "PASS: all 1,588 valid source rows imported into isolated QA storage, exact RM 2,344,298.49 total, and full re-import skipped without duplicating records.",
+    );
+  }
+  {
+    const contract = initial.body.categories.find((ref) =>
+      ref.name.startsWith("C24-006"),
+    );
+    const miscellaneous = initial.body.categories.find(
+      (ref) => ref.name === "Miscellaneous",
+    );
+    assert.equal(contract.department, "Project");
+    const makeProjectRow = (ref, reference, code, name, status, amount) => {
+      const row = [...workbookRows[0]];
+      row[0] = ref.name;
+      row[1] = reference;
+      row[4] = name;
+      row[5] = name;
+      row[9] = 0;
+      row[13] = row[16] = amount;
+      row[20] = status;
+      row[21] = code;
+      return row;
+    };
+    async function parseProjectRows(
+      rows,
+      dedicated = true,
+      savedCategories = [],
+    ) {
+      const book = xlsx.utils.book_new();
+      xlsx.utils.book_append_sheet(
+        book,
+        xlsx.utils.aoa_to_sheet([
+          ["2026"],
+          [],
+          dedicated ? [...headers, "Project Code"] : headers,
+          ...rows,
+        ]),
+        "Payroll Summary",
+      );
+      return parsePayrollWorkbook(
+        xlsx.write(book, { type: "array", bookType: "xlsx" }),
+        savedCategories,
+      );
+    }
+    const firstProjectRows = [
+      makeProjectRow(
+        category,
+        "QA-SRF-DONE",
+        "QA-PROJECT-1",
+        "QA Project A",
+        "Done",
+        40,
+      ),
+      makeProjectRow(
+        category,
+        "QA-SRF-PENDING",
+        "qa-project-1",
+        "QA Project B",
+        "Pending",
+        60,
+      ),
+      makeProjectRow(
+        contract,
+        "P24-901",
+        "QA-CONTRACT",
+        "QA Contract A",
+        "Done",
+        80,
+      ),
+      makeProjectRow(
+        miscellaneous,
+        "P24-902",
+        "QA-MISC",
+        "QA Misc A",
+        "Pending",
+        90,
+      ),
+    ];
+    const firstProjects = await parseProjectRows(firstProjectRows);
+    assert.deepEqual(
+      firstProjects.data.records.map((row) => row.projectCode),
+      ["QA-PROJECT-1", "qa-project-1", undefined, undefined],
+    );
+    assert.equal(
+      (await call("/import", "POST", firstProjects.data)).body.added,
+      4,
+    );
+    const secondProjects = await parseProjectRows(
+      [
+        makeProjectRow(
+          category,
+          "P24-903",
+          undefined,
+          "QA Project C",
+          "Done",
+          125,
+        ),
+      ],
+      false,
+    );
+    assert.equal(
+      (await call("/import", "POST", secondProjects.data)).body.added,
+      1,
+    );
+    const imported = (await call()).body;
+    assert.equal(
+      imported.projectCodes.filter((code) => /^qa-project-1$/i.test(code))
+        .length,
+      1,
+    );
+    assert.ok(imported.projectCodes.includes("P24-903"));
+    assert.ok(
+      !imported.projectCodes.some((code) =>
+        ["QA-MISC", "QA-CONTRACT", "P24-901", "P24-902"].includes(code),
+      ),
+    );
+    assert.deepEqual(
+      imported.categories.find((ref) => ref.id === category.id).projectCodes,
+      [],
+    );
+
+    const mapped = await call("/categories", "POST", {
+      name: "QA Named Project",
+      department: "Operation",
+      isProject: true,
+      projectCodes: [
+        "qa-project-1",
+        "QA-PROJECT-1",
+        "P24-903",
+        "QA Manual Code",
+        "qa manual code",
+      ],
+    });
+    assert.equal(mapped.status, 201);
+    assert.deepEqual(mapped.body.projectCodes, [
+      "P24-903",
+      "QA Manual Code",
+      "QA-PROJECT-1",
+    ]);
+    for (const ref of [contract, miscellaneous]) {
+      assert.equal(
+        (
+          await call(`/categories/${ref.id}`, "PUT", {
+            input: {
+              name: ref.name,
+              department: ref.department,
+              projectCodes: ["QA-PROJECT-1"],
+            },
+            version: ref.version,
+          })
+        ).status,
+        400,
+      );
+    }
+    assert.equal(
+      (
+        await call(`/categories/${mapped.body.id}`, "PUT", {
+          input: {
+            name: mapped.body.name,
+            department: mapped.body.department,
+            projectCodes: ["NA"],
+          },
+          version: mapped.body.version,
+        })
+      ).status,
+      400,
+    );
+    const { records, categories, batches, projectCodes } = (await call()).body;
+    assert.deepEqual(
+      overviewProjectCodes(
+        records,
+        categories,
+        String(mapped.body.id),
+        projectCodes,
+      ),
+      ["P24-903", "QA Manual Code", "QA-PROJECT-1"],
+    );
+    assert.deepEqual(
+      overviewProjectCodes(
+        records,
+        categories,
+        String(contract.id),
+        projectCodes,
+      ),
+      [],
+    );
+    const batchById = new Map(batches.map((batch) => [batch.id, batch]));
+    assert.ok(
+      overviewProjectCodes(records, categories, "all", projectCodes).includes(
+        "QA Manual Code",
+      ),
+    );
+    assert.ok(!projectCodes.includes("QA Manual Code"));
+    const filters = {
+      year: 2026,
+      month: "10",
+      category: String(mapped.body.id),
+      approval: "all",
+      search: "",
+    };
+    const filtered = filterPayrollRecords(records, batchById, filters, {
+      categories,
+      code: "qa-project-1",
+    });
+    assert.deepEqual(summarizePayroll(filtered, batchById), {
+      amount: 100,
+      entries: 2,
+      manpower: 2,
+      doneAmount: 40,
+      doneEntries: 1,
+      pendingAmount: 60,
+      pendingEntries: 1,
+    });
+    assert.equal(
+      summarizePayroll(
+        filterPayrollRecords(records, batchById, filters, {
+          categories,
+          code: "",
+        }),
+        batchById,
+      ).amount,
+      225,
+    );
+    assert.equal(
+      filterPayrollRecords(
+        records,
+        batchById,
+        { ...filters, month: "9" },
+        { categories, code: "qa-project-1" },
+      ).length,
+      0,
+    );
+
+    firstProjectRows[0][21] = "QA-REVISED";
+    const updatedMapping = await call(`/categories/${mapped.body.id}`, "PUT", {
+      input: {
+        name: mapped.body.name,
+        department: mapped.body.department,
+        projectCodes: [...mapped.body.projectCodes, "QA-UNKNOWN-WORKBOOK"],
+      },
+      version: mapped.body.version,
+    });
+    assert.equal(updatedMapping.status, 200);
+    const current = (await call()).body;
+    const formerlyUncoded = filterPayrollRecords(
+      current.records,
+      batchById,
+      filters,
+      {
+        categories: current.categories,
+        code: "qa-unknown-workbook",
+      },
+    );
+    assert.equal(summarizePayroll(formerlyUncoded, batchById).amount, 60);
+    assert.equal(formerlyUncoded[0].details.projectCode, undefined);
+    const knownMapping = await parseProjectRows(
+      [category, contract, miscellaneous].map((ref) =>
+        makeProjectRow(
+          ref,
+          "qa manual code",
+          undefined,
+          ref.name,
+          "Pending",
+          50,
+        ),
+      ),
+      false,
+      current.categories,
+    );
+    assert.deepEqual(
+      knownMapping.data.records.map(({ projectCode }) => projectCode),
+      ["qa manual code", undefined, undefined],
+    );
+    assert.equal(
+      (
+        await call(
+          "/import",
+          "POST",
+          (await parseProjectRows(firstProjectRows)).data,
+        )
+      ).body.added,
+      0,
+    );
+    const repeated = (await call()).body;
+    assert.equal(
+      repeated.records.find((row) => row.details.reference === "QA-SRF-DONE")
+        .details.projectCode,
+      "QA-PROJECT-1",
+    );
+    assert.ok(!repeated.projectCodes.includes("QA-REVISED"));
+    const historical = repeated.records.find(
+      (row) => row.details.reference === "P24-903",
+    );
+    await pool.query(
+      "UPDATE freelance_payroll SET details = details - 'projectCode' WHERE id = $1",
+      [historical.id],
+    );
+    await pool.query(
+      "DELETE FROM freelance_project_codes WHERE key = 'p24-903'",
+    );
+    await pool.query(projectCodeMigration);
+    await pool.query(projectCodeMigration);
+    const backfilled = (await call()).body;
+    assert.equal(
+      backfilled.records.find((row) => row.id === historical.id).details
+        .projectCode,
+      "P24-903",
+    );
+    assert.equal(
+      backfilled.projectCodes.filter((code) => code === "P24-903").length,
+      1,
+    );
+    assert.equal(
+      backfilled.records.find((row) => row.details.reference === "P24-901")
+        .details.projectCode,
+      undefined,
+    );
+    assert.equal(
+      backfilled.records.find((row) => row.details.reference === "P24-902")
+        .details.projectCode,
+      undefined,
+    );
+    console.log(
+      "PASS: category-gated Project Code import, unique catalog, multi-code Project mapping, combined Overview filters and reconciled totals, historical code retention and idempotent backfill.",
     );
   }
   console.log(

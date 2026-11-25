@@ -2,9 +2,13 @@ import * as XLSX from "xlsx";
 import {
   calculatePayroll,
   DEFAULT_PAYROLL_CATEGORIES,
+  isProjectCategory,
   PAYROLL_MONTHS,
   payrollInputSchema,
   payrollWorkbookPaymentSchema,
+  projectCodeKey,
+  readWorkbookProjectCode,
+  type PayrollCategory,
   type PayrollWorkbookPayment,
   roundMoney,
 } from "@workspace/db/freelance-payroll";
@@ -36,6 +40,10 @@ async function hashSourceRow(columns: unknown[]) {
 }
 export async function parsePayrollWorkbook(
   bytes: ArrayBuffer,
+  savedCategories: Pick<
+    PayrollCategory,
+    "name" | "isProject" | "projectCodes"
+  >[] = [],
 ): Promise<PayrollImportPreview> {
   const book = XLSX.read(bytes, { type: "array" });
   const sheet = book.Sheets["Payroll Summary"];
@@ -66,6 +74,24 @@ export async function parsePayrollWorkbook(
     (label) => label === "status" || label === "payment status",
   );
   const dateColumn = headings.indexOf("payment date");
+  let projectCodeColumn: number | undefined;
+  const savedCategoriesByName = new Map(
+    savedCategories.map((category) => [
+      category.name.trim().toLowerCase(),
+      category,
+    ]),
+  );
+  const projectMappingsByName = new Map(
+    savedCategories
+      .filter(isProjectCategory)
+      .map(({ name, projectCodes }) => [
+        name.trim().toLowerCase(),
+        new Set(projectCodes?.map(projectCodeKey)),
+      ]),
+  );
+  const allProjectMappings = new Set(
+    [...projectMappingsByName.values()].flatMap((codes) => [...codes]),
+  );
   const statusSummary: PayrollImportPreview["statusSummary"] = {
     done: { count: 0, amount: 0 },
     pending: { count: 0, amount: 0 },
@@ -162,6 +188,24 @@ export async function parsePayrollWorkbook(
       );
     }
     const categoryName = txt(r[0]);
+    const categoryKey = categoryName.toLowerCase();
+    const category = savedCategoriesByName.get(categoryKey) ?? {
+      name: categoryName,
+    };
+    let projectCode: string | undefined;
+    if (isProjectCategory(category)) {
+      projectCodeColumn ??= headings.indexOf("project code");
+      const dedicatedColumn = projectCodeColumn !== -1;
+      const code = txt(r[dedicatedColumn ? projectCodeColumn : 1]);
+      const projectMappings =
+        categoryKey === "project"
+          ? allProjectMappings
+          : projectMappingsByName.get(categoryKey);
+      projectCode = readWorkbookProjectCode(
+        code,
+        dedicatedColumn || projectMappings?.has(projectCodeKey(code)) === true,
+      );
+    }
     if (!categories.has(categoryName.toLowerCase()))
       categories.set(categoryName.toLowerCase(), {
         name: categoryName,
@@ -195,6 +239,7 @@ export async function parsePayrollWorkbook(
           legacySourceKey,
           workbookPayment,
           categoryName,
+          ...(projectCode ? { projectCode } : {}),
           name: txt(r[4]),
           nric: txt(r[5]) || "NA",
           reference: txt(r[1]),
@@ -276,6 +321,7 @@ export async function parsePayrollWorkbook(
       legacySourceKey,
       workbookPayment,
       categoryName,
+      ...(projectCode ? { projectCode } : {}),
       details,
     });
   }

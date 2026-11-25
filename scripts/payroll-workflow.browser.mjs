@@ -126,7 +126,7 @@ async function connect(target) {
   };
   const fill = async (selector, value) =>
     evaluate(
-      `(()=>{const e=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`,
+      `(()=>{const e=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e),'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`,
     );
   await cmd("Page.enable");
   await cmd("Runtime.enable");
@@ -246,10 +246,8 @@ try {
     ),
     3,
   );
-  assert.ok(
-    await popup.evaluate(
-      `[...document.querySelectorAll('button')].find(b=>b.textContent==='Send for Payment').disabled`,
-    ),
+  await popup.wait(
+    `[...document.querySelectorAll('button')].some(b=>b.textContent==='Send for Payment' && b.disabled)`,
   );
   await reloadAs("hr");
   await popup.fill('[aria-label="Expected payment date"]', "2026-11-10");
@@ -591,6 +589,106 @@ try {
   await main.click("Cancel");
   console.log(
     "PASS: actual workbook status and amount breakdown is visible before import confirmation.",
+  );
+  const filter = `document.querySelector('[aria-label="Project Code filter"]')`;
+  const contractFilter = `document.querySelector('[aria-label="Contract filter"]')`;
+  const selectProject = () =>
+    main.evaluate(
+      `(() => { const el = ${contractFilter}; el.value = [...el.options].find(option => option.text === 'Project').value; el.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    );
+  await selectProject();
+  assert.equal(await main.evaluate(`${filter}.disabled`), false);
+  assert.ok(
+    await main.evaluate(
+      `[...${filter}.options].some(option => option.text.startsWith('No Project Codes'))`,
+    ),
+  );
+  await main.click("Reference Lists");
+  const editCategory = async (name) =>
+    main.evaluate(`
+    [...document.querySelectorAll('tr')].find(row => row.cells[0]?.textContent.trim() === ${JSON.stringify(name)}).querySelector('button').click()
+  `);
+  for (const name of ["Miscellaneous", "C24-006 PCFSSB Service Rotating"]) {
+    await editCategory(name);
+    await main.wait(`!!document.querySelector('[role="dialog"]')`);
+    assert.equal(
+      await main.evaluate(
+        `!!document.querySelector('[aria-label="Add Project Codes"]')`,
+      ),
+      false,
+    );
+    await main.click("Cancel");
+  }
+  await editCategory("Project");
+  await main.wait(
+    `!!document.querySelector('[aria-label="Add Project Codes"]')`,
+  );
+  const entry = '[aria-label="Add Project Codes"]';
+  await main.fill(entry, "QA MANUAL A, QA-MANUAL-B\nqa-manual-b\nQA-REMOVE");
+  await main.click("Add codes");
+  assert.equal(
+    await main.evaluate(
+      `document.querySelectorAll('[aria-label="Assigned Project Codes"] li').length`,
+    ),
+    3,
+  );
+  await main.evaluate(
+    `document.querySelector('[aria-label="Remove QA-REMOVE"]')?.click()`,
+  );
+  await main.evaluate(
+    `document.querySelector('[aria-label="Choose detected Project Codes"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`,
+  );
+  for (const code of ["P24-081", "P24-082"]) {
+    await main.wait(
+      `[...document.querySelectorAll('[role="menuitemcheckbox"]')].some(item => item.textContent.trim() === '${code}')`,
+    );
+    await main.evaluate(
+      `[...document.querySelectorAll('[role="menuitemcheckbox"]')].find(item => item.textContent.trim() === '${code}').click()`,
+    );
+  }
+  await main.evaluate(
+    `document.querySelector('[role="menu"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`,
+  );
+  await main.fill(entry, "QA-MANUAL-C");
+  await main.click("Save category");
+  await main.wait(
+    `!document.querySelector('[role="dialog"]') && document.body.innerText.includes('P24-081, P24-082')`,
+  );
+  await main.click("Overview");
+  await selectProject();
+  assert.deepEqual(
+    await main.evaluate(`[...${filter}.options].map(option => option.text)`),
+    [
+      "All Project Codes",
+      "P24-081",
+      "P24-082",
+      "QA MANUAL A",
+      "QA-MANUAL-B",
+      "QA-MANUAL-C",
+    ],
+  );
+  await main.evaluate(
+    `(() => {const el = ${filter}; el.value = 'p24-081'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  await main.wait(
+    `document.querySelector('[aria-label="Monthly payroll summary table"]').innerText.replace(/\\s+/g, ' ').includes('Grand total 2 RM 40.00 RM 60.00 RM 100.00')`,
+  );
+  for (const [label, value] of [
+    ["Total payroll", "RM 100.00"],
+    ["Done payroll", "RM 40.00"],
+    ["Pending payroll", "RM 60.00"],
+    ["Manpower", "1"],
+  ]) {
+    assert.equal(
+      await main.evaluate(`(() => {
+      const label = [...document.querySelectorAll('span')].find(span => span.textContent === '${label}');
+      return label.parentElement.nextElementSibling.textContent.replace(/\\s+/g, ' ');
+    })()`),
+      value,
+    );
+  }
+  console.log(
+    "PASS: Project-only bulk entry, case-insensitive deduplication, removal, detected code selection, saved codes in Overview, and filtered payroll totals.",
   );
   assert.deepEqual(errors, []);
   console.log(

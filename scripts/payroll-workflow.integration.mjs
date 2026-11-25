@@ -83,6 +83,7 @@ try {
     "20261030_freelance_payroll_batch_approval.sql",
     "20261030_payroll_signing_workflow.sql",
     "20261124_freelance_payroll_batch_recovery.sql",
+    "20261125_freelance_payroll_project_codes.sql",
   ])
     await pool.query(await readFile("lib/db/migrations/" + file, "utf8"));
   for (const [role, id] of Object.entries(roles))
@@ -1089,6 +1090,33 @@ try {
   // Restore registered signature for the dedicated browser test's fresh batch.
   await call(sigPath, "PATCH", { image: png }, "admin", true);
   if (process.env.PAYROLL_WORKFLOW_BROWSER === "1") {
+    const {
+      manpowerId: _personId,
+      categoryId: _categoryId,
+      ...details
+    } = input;
+    const projectImport = await call("/import", "POST", {
+      manpower: [],
+      categories: [],
+      records: [40, 60, 125].map((lumpSum, index) => ({
+        categoryName: "Project",
+        sourceKey: `qa-browser-project-${index}`,
+        projectCode: index === 2 ? "P24-082" : "P24-081",
+        workbookPayment: {
+          status: index === 0 ? "DONE" : "PENDING",
+          paymentDate: "2026-10-25",
+        },
+        details: {
+          ...details,
+          reference: `QA-BROWSER-PROJECT-${index}`,
+          mode: "lump_sum",
+          lumpSum,
+          adjustment: 0,
+          adjustment2: 0,
+        },
+      })),
+    });
+    assert.equal(projectImport.body.added, 3);
     const r = (
       await call("/records", "POST", { ...input, reference: "QA-POPUP" })
     ).body;

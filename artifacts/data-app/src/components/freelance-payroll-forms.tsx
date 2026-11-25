@@ -3,6 +3,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -11,8 +17,12 @@ import {
 } from "@/components/ui/dialog";
 import {
   calculatePayroll,
+  isProjectCategory,
   PAYROLL_MONTHS,
   payrollInputSchema,
+  projectCodeKey,
+  projectCodeSchema,
+  uniqueProjectCodes,
 } from "@workspace/db/freelance-payroll";
 import type {
   CategoryInput,
@@ -63,31 +73,35 @@ export function PayrollEntryDialog({
 }) {
   const existing = record === "new" ? undefined : record;
   const today = new Date().toISOString().slice(0, 10);
-  const [form, setForm] = useState<PayrollInput>(
-    () =>
-      existing?.details ?? {
-        manpowerId: 0,
-        categoryId: 0,
-        reference: "",
-        pic: "",
-        name: "",
-        nric: "",
-        bankName: "",
-        bankAccount: "",
-        position: "",
-        mode: "hourly",
-        rate: 0,
-        hours1: 0,
-        hours15: 0,
-        hours2: 0,
-        lumpSum: 0,
-        adjustment: 0,
-        adjustment2: 0,
-        remark: "",
-        year,
-        month: Number(today.slice(5, 7)),
-      },
-  );
+  const [form, setForm] = useState<PayrollInput>(() => {
+    if (existing) {
+      const { projectCode: _projectCode, ...editableDetails } =
+        existing.details;
+      return editableDetails;
+    }
+    return {
+      manpowerId: 0,
+      categoryId: 0,
+      reference: "",
+      pic: "",
+      name: "",
+      nric: "",
+      bankName: "",
+      bankAccount: "",
+      position: "",
+      mode: "hourly",
+      rate: 0,
+      hours1: 0,
+      hours15: 0,
+      hours2: 0,
+      lumpSum: 0,
+      adjustment: 0,
+      adjustment2: 0,
+      remark: "",
+      year,
+      month: Number(today.slice(5, 7)),
+    };
+  });
   const [error, setError] = useState("");
   function set<K extends keyof PayrollInput>(key: K, value: PayrollInput[K]) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -475,11 +489,13 @@ export function ManpowerDialog({
 
 export function CategoryDialog({
   category,
+  detectedCodes,
   busy,
   onSave,
   onClose,
 }: {
   category: PayrollCategory | "new";
+  detectedCodes: string[];
   busy: boolean;
   onSave: (p: CategoryInput) => Promise<void>;
   onClose: () => void;
@@ -488,6 +504,39 @@ export function CategoryDialog({
     category === "new" ? { name: "", department: "" } : category,
   );
   const [error, setError] = useState("");
+  const [codeText, setCodeText] = useState("");
+  const isProject = isProjectCategory(form);
+  const selectedCodes = form.projectCodes ?? [];
+  const selectedKeys = new Set(selectedCodes.map(projectCodeKey));
+
+  function collectProjectCodes() {
+    const entries = uniqueProjectCodes(codeText.split(/[,\n]/));
+    for (const entry of entries) projectCodeSchema.parse(entry);
+    return uniqueProjectCodes([...selectedCodes, ...entries]);
+  }
+
+  function addProjectCodes() {
+    try {
+      setForm({ ...form, projectCodes: collectProjectCodes() });
+      setCodeText("");
+      setError("");
+    } catch {
+      setError(
+        "Each Project Code must be 250 characters or fewer and cannot be a placeholder.",
+      );
+    }
+  }
+
+  function toggleProjectCode(code: string, checked: boolean) {
+    setForm((f) => ({
+      ...f,
+      projectCodes: checked
+        ? uniqueProjectCodes([...(f.projectCodes ?? []), code])
+        : f.projectCodes?.filter(
+            (value) => projectCodeKey(value) !== projectCodeKey(code),
+          ),
+    }));
+  }
   return (
     <Dialog
       open
@@ -495,7 +544,7 @@ export function CategoryDialog({
         if (!open && !busy) onClose();
       }}
     >
-      <DialogContent>
+      <DialogContent className="max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
             {category === "new"
@@ -512,8 +561,23 @@ export function CategoryDialog({
           onSubmit={async (e) => {
             e.preventDefault();
             setError("");
+            let projectCodes: string[] | undefined;
+            if (isProject) {
+              try {
+                projectCodes = collectProjectCodes();
+              } catch {
+                setError(
+                  "Each Project Code must be 250 characters or fewer and cannot be a placeholder.",
+                );
+                return;
+              }
+            }
             try {
-              await onSave({ name: form.name, department: form.department });
+              await onSave({
+                name: form.name,
+                department: form.department,
+                ...(isProject ? { isProject: true, projectCodes } : {}),
+              });
             } catch (e) {
               setError(
                 e instanceof Error ? e.message : "Could not save category.",
@@ -539,6 +603,112 @@ export function CategoryDialog({
               }
             />
           </PayrollField>
+          {category === "new" && (
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={isProject}
+                disabled={["project", "miscellaneous"].includes(
+                  form.name.trim().toLowerCase(),
+                )}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, isProject: e.target.checked }))
+                }
+              />
+              Project category
+            </label>
+          )}
+          {isProject && (
+            <fieldset className="min-w-0 space-y-2">
+              <legend className="mb-1 text-xs font-medium">
+                Project Codes
+              </legend>
+              <Textarea
+                aria-label="Add Project Codes"
+                aria-describedby="project-code-entry-hint"
+                value={codeText}
+                onChange={(e) => setCodeText(e.target.value)}
+                rows={3}
+                placeholder="Enter or paste Project Codes"
+                disabled={busy}
+              />
+              <p
+                id="project-code-entry-hint"
+                className="text-xs text-muted-foreground"
+              >
+                Separate codes with a comma or put each code on its own line.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy || !codeText.trim()}
+                onClick={addProjectCodes}
+              >
+                Add codes
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="ml-2"
+                    aria-label="Choose detected Project Codes"
+                    disabled={busy}
+                  >
+                    Choose detected codes
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="start"
+                  className="max-h-64 min-w-52 overflow-y-auto"
+                >
+                  {!detectedCodes.length && (
+                    <p className="px-2 py-1.5 text-xs text-muted-foreground">
+                      No codes detected from imports yet.
+                    </p>
+                  )}
+                  {detectedCodes.map((code) => (
+                    <DropdownMenuCheckboxItem
+                      key={code}
+                      checked={selectedKeys.has(projectCodeKey(code))}
+                      onSelect={(e) => e.preventDefault()}
+                      onCheckedChange={(checked) =>
+                        toggleProjectCode(code, checked)
+                      }
+                    >
+                      {code}
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+              {selectedCodes.length > 0 && (
+                <ul
+                  aria-label="Assigned Project Codes"
+                  className="flex max-h-36 flex-wrap gap-2 overflow-y-auto"
+                >
+                  {selectedCodes.map((code) => (
+                    <li
+                      key={projectCodeKey(code)}
+                      className="inline-flex max-w-full items-center gap-2 rounded border px-2 text-xs"
+                    >
+                      <span className="break-all">{code}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 shrink-0 px-1"
+                        aria-label={`Remove ${code}`}
+                        disabled={busy}
+                        onClick={() => toggleProjectCode(code, false)}
+                      >
+                        ×
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </fieldset>
+          )}
           {error && (
             <p role="alert" className="text-sm text-destructive">
               {error}

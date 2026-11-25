@@ -30,10 +30,12 @@ import {
   PAYROLL_MONTHS,
   getPayrollStatus,
   getRecordPaymentDate,
+  projectCodeKey,
   type PayrollStatus,
 } from "@workspace/db/freelance-payroll";
 import {
   filterPayrollRecords,
+  overviewProjectCodes,
   PAYROLL_STATUS_LABELS,
   summarizePayroll,
   totalPayroll as total,
@@ -193,6 +195,20 @@ export default function IndependantContractorPayroll() {
   const [directorySearch, setDirectorySearch] = useState(""),
     [page, setPage] = useState(0),
     [peoplePage, setPeoplePage] = useState(0);
+  const [projectCode, setProjectCode] = useState("");
+  const detectedCodes = query.data?.projectCodes ?? [];
+  const projectOptions = useMemo(
+    () => overviewProjectCodes(records, categories, category, detectedCodes),
+    [records, categories, category, detectedCodes],
+  );
+  const effectiveProjectCode = projectOptions.some(
+    (code) => projectCodeKey(code) === projectCode,
+  )
+    ? projectCode
+    : "";
+  useEffect(() => {
+    if (projectCode && !effectiveProjectCode) setProjectCode("");
+  }, [projectCode, effectiveProjectCode]);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [editing, setEditing] = useState<PayrollRecord | "new" | null>(null),
     [personEditing, setPersonEditing] = useState<Manpower | "new" | null>(null),
@@ -238,6 +254,26 @@ export default function IndependantContractorPayroll() {
     );
   }, [query.data]);
   const shown = filtered.slice(page * 50, (page + 1) * 50);
+  const overview = useMemo(
+    () =>
+      filterPayrollRecords(
+        records,
+        batchById,
+        { year, month, category, approval, search },
+        { categories, code: effectiveProjectCode },
+      ),
+    [
+      records,
+      batchById,
+      year,
+      month,
+      category,
+      approval,
+      search,
+      categories,
+      effectiveProjectCode,
+    ],
+  );
   const selectedRows = filtered.filter(
     (r) => selected.has(r.id) && canAddToBatch(r),
   );
@@ -251,7 +287,7 @@ export default function IndependantContractorPayroll() {
       number,
       { name: string; records: PayrollRecord[] }
     >();
-    for (const r of filtered) {
+    for (const r of overview) {
       const group = groups.get(r.details.manpowerId) ?? {
         name: r.details.name,
         records: [],
@@ -262,16 +298,16 @@ export default function IndependantContractorPayroll() {
     return [...groups].sort(
       (a, b) => total(b[1].records) - total(a[1].records),
     );
-  }, [filtered]);
+  }, [overview]);
   const categorySummary = useMemo(() => {
     const groups = new Map<string, PayrollRecord[]>();
-    for (const r of filtered)
+    for (const r of overview)
       groups.set(r.categoryName, [...(groups.get(r.categoryName) ?? []), r]);
     return [...groups];
-  }, [filtered]);
+  }, [overview]);
   const summary = useMemo(
-    () => summarizePayroll(filtered, batchById),
-    [filtered, batchById],
+    () => summarizePayroll(overview, batchById),
+    [overview, batchById],
   );
   const years = [
     ...new Set([
@@ -429,7 +465,9 @@ export default function IndependantContractorPayroll() {
           }
           setReading(true);
           try {
-            setPreview(await parsePayrollWorkbook(await file.arrayBuffer()));
+            setPreview(
+              await parsePayrollWorkbook(await file.arrayBuffer(), categories),
+            );
           } catch (e) {
             fail(e);
           } finally {
@@ -466,7 +504,9 @@ export default function IndependantContractorPayroll() {
             </TabsList>
             {(tab === "overview" || tab === "register") && (
               <Card className="p-4 shadow-sm">
-                <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+                <div
+                  className={`grid grid-cols-2 gap-3 sm:grid-cols-3 ${tab === "overview" ? "xl:grid-cols-7" : "xl:grid-cols-6"}`}
+                >
                   <PayrollField label="Payroll year">
                     <select
                       aria-label="Payroll year filter"
@@ -511,6 +551,31 @@ export default function IndependantContractorPayroll() {
                       ))}
                     </select>
                   </PayrollField>
+                  {tab === "overview" && (
+                    <PayrollField label="Project Code">
+                      <select
+                        aria-label="Project Code filter"
+                        className={payrollSelectClass}
+                        value={effectiveProjectCode}
+                        onChange={(e) => setProjectCode(e.target.value)}
+                      >
+                        <option value="">All Project Codes</option>
+                        {!projectOptions.length && (
+                          <option value="no-project-codes" disabled>
+                            No Project Codes for this selection
+                          </option>
+                        )}
+                        {projectOptions.map((code) => (
+                          <option
+                            key={projectCodeKey(code)}
+                            value={projectCodeKey(code)}
+                          >
+                            {code}
+                          </option>
+                        ))}
+                      </select>
+                    </PayrollField>
+                  )}
                   <PayrollField label="Payroll status">
                     <select
                       aria-label="Payroll status filter"
@@ -543,14 +608,16 @@ export default function IndependantContractorPayroll() {
                 </div>
                 <div className="mt-3 flex items-center justify-between text-xs text-muted-foreground">
                   <span>
-                    Summaries and reports follow these filters. Payroll month
-                    determines the reporting period.
+                    Payroll month determines the reporting period.
+                    {tab === "overview" &&
+                      " Project Code applies to the Overview."}
                   </span>
                   <button
                     className="text-primary hover:underline ml-3 shrink-0"
                     onClick={() => {
                       setMonth("all");
                       setCategory("all");
+                      setProjectCode("");
                       setApproval("all");
                       setSearch("");
                     }}
@@ -587,7 +654,7 @@ export default function IndependantContractorPayroll() {
                   {
                     label: "Manpower",
                     value: String(summary.manpower),
-                    sub: `${summary.pendingEntries} entries awaiting payment confirmation`,
+                    sub: "Individuals in the filtered payroll",
                     icon: Users,
                     color: "text-violet-600",
                   },
@@ -608,7 +675,7 @@ export default function IndependantContractorPayroll() {
                   </Card>
                 ))}
               </div>
-              {!filtered.length && (
+              {!overview.length && (
                 <Card>
                   <Empty>
                     {records.length
@@ -633,7 +700,7 @@ export default function IndependantContractorPayroll() {
                     ]}
                   >
                     {PAYROLL_MONTHS.map((m, i) => {
-                      const rs = filtered.filter(
+                      const rs = overview.filter(
                         (r) => r.details.month === i + 1,
                       );
                       const monthSummary = summarizePayroll(rs, batchById);
@@ -1090,7 +1157,14 @@ export default function IndependantContractorPayroll() {
                 >
                   {categories.map((c) => (
                     <tr key={c.id}>
-                      <td className={td}>{c.name}</td>
+                      <td className={td}>
+                        {c.name}
+                        {!!c.projectCodes?.length && (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {c.projectCodes.join(", ")}
+                          </p>
+                        )}
+                      </td>
                       <td className={td}>{c.department}</td>
                       <td className={td}>
                         <Button
@@ -1174,6 +1248,7 @@ export default function IndependantContractorPayroll() {
         <CategoryDialog
           key={categoryEditing === "new" ? "new" : categoryEditing.id}
           category={categoryEditing}
+          detectedCodes={detectedCodes}
           busy={busy}
           onClose={() => setCategoryEditing(null)}
           onSave={async (p) => {

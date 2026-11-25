@@ -126,12 +126,13 @@ export const deletePayroll = (record: PayrollRecord) =>
   request(`/records/${record.id}?version=${record.version}`, "DELETE");
 export interface PayrollImport {
   manpower: ManpowerInput[];
-  categories: CategoryInput[];
+  categories: Pick<CategoryInput, "name" | "department">[];
   records: {
     sourceKey: string;
     legacySourceKey?: string;
     workbookPayment?: PayrollWorkbookPayment;
     categoryName: string;
+    projectCode?: string;
     details: Omit<PayrollInput, "manpowerId" | "categoryId">;
   }[];
   paymentUpdates?: {
@@ -139,6 +140,7 @@ export interface PayrollImport {
     legacySourceKey: string;
     workbookPayment: PayrollWorkbookPayment;
     categoryName: string;
+    projectCode?: string;
     name: string;
     nric: string;
     reference: string;

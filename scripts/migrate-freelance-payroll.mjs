@@ -21,6 +21,7 @@ try {
     "20261030_payroll_signing_workflow.sql",
     "20261030_payroll_signature_positions.sql",
     "20261124_freelance_payroll_batch_recovery.sql",
+    "20261125_freelance_payroll_project_codes.sql",
   ]) {
     await client.query(
       await readFile(

@@ -1,4 +1,5 @@
 import {
+  boolean,
   integer,
   jsonb,
   numeric,
@@ -32,7 +33,13 @@ export const freelanceCategoriesTable = pgTable("freelance_categories", {
   id: serial("id").primaryKey(),
   name: text("name").notNull().unique(),
   department: text("department").notNull(),
+  isProject: boolean("is_project").notNull().default(false),
+  projectCodes: text("project_codes").array().notNull().default([]),
   version: integer("version").notNull().default(1),
+});
+export const freelanceProjectCodesTable = pgTable("freelance_project_codes", {
+  key: text("key").primaryKey(),
+  code: text("code").notNull(),
 });
 export const freelancePayrollBatchesTable = pgTable(
   "freelance_payroll_batches",

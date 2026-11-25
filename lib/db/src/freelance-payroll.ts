@@ -39,9 +39,48 @@ export const manpowerInputSchema = z
     remark: z.string().trim().max(4000),
   })
   .strict();
+export const projectCodeKey = (code: string) => code.trim().toLowerCase();
+export const projectCodeSchema = text
+  .min(1)
+  .refine(
+    (code) => !/^(?:n\/?a|\*?pending\*?|tba|tbc|none|nil)$/i.test(code),
+    "Enter a Project Code instead of a placeholder.",
+  );
+export function uniqueProjectCodes(codes: string[]) {
+  const unique = new Map<string, string>();
+  for (const code of codes) {
+    const key = projectCodeKey(code);
+    if (key && !unique.has(key)) unique.set(key, code.trim());
+  }
+  return [...unique.values()];
+}
 export const categoryInputSchema = z
-  .object({ name: text.min(1), department: text.min(1) })
+  .object({
+    name: text.min(1),
+    department: text.min(1),
+    isProject: z.boolean().optional(),
+    projectCodes: z.array(projectCodeSchema).optional(),
+  })
   .strict();
+export const isProjectCategory = (category: {
+  name: string;
+  isProject?: boolean;
+}) => {
+  const name = category.name.trim().toLowerCase();
+  return (
+    name !== "miscellaneous" &&
+    (category.isProject === true || name === "project")
+  );
+};
+export function readWorkbookProjectCode(
+  value: string,
+  isProjectCodeColumnOrKnownMapping: boolean,
+) {
+  if (!isProjectCodeColumnOrKnownMapping && !/^p\d{2}-\d+$/i.test(value))
+    return undefined;
+  const code = projectCodeSchema.safeParse(value);
+  return code.success ? code.data : undefined;
+}
 export const payrollInputSchema = z
   .object({
     manpowerId: z.number().int().positive(),
@@ -123,7 +162,7 @@ export interface PayrollRecord {
   batchId?: number | null;
   recoverable?: boolean;
   workbookPayment?: PayrollWorkbookPayment;
-  details: PayrollInput;
+  details: PayrollInput & { projectCode?: string };
   categoryName: string;
   subtotal: string;
   grandTotal: string;
@@ -243,6 +282,7 @@ export type PayrollWorkbookPayment = z.infer<
   typeof payrollWorkbookPaymentSchema
 >;
 export type PayrollStoredDetails = PayrollInput & {
+  projectCode?: string;
   workbookPayment?: PayrollWorkbookPayment & { sourceKey?: string };
 };
 type PaymentBatch = Pick<PayrollBatch, "id" | "paymentStatus" | "paymentDate"> &
@@ -361,4 +401,5 @@ export interface PayrollData {
   categories: PayrollCategory[];
   records: PayrollRecord[];
   batches: PayrollBatch[];
+  projectCodes: string[];
 }

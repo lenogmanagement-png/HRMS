@@ -6,6 +6,7 @@ import {
   db,
   freelanceManpowerTable as manpower,
   freelanceCategoriesTable as categories,
+  freelanceProjectCodesTable as projectCodes,
   freelancePayrollTable as payroll,
   freelancePayrollBatchesTable as batches,
   usersTable,
@@ -15,6 +16,11 @@ import {
   calculatePayroll,
   manpowerInputSchema,
   categoryInputSchema,
+  isProjectCategory,
+  projectCodeKey,
+  projectCodeSchema,
+  uniqueProjectCodes,
+  type CategoryInput,
   payrollInputSchema,
   roundMoney,
   type PayrollRecord,
@@ -61,6 +67,7 @@ router.use(
     const ready = await db.execute(
       sql`SELECT to_regclass('freelance_payroll') IS NOT NULL
         AND to_regclass('freelance_payroll_batches') IS NOT NULL
+        AND to_regclass('freelance_project_codes') IS NOT NULL
         AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('freelance_payroll_batches') AND attname = 'payment_status' AND NOT attisdropped)
         AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('freelance_payroll_batches') AND attname = 'source_batch_id' AND NOT attisdropped)
         AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('freelance_payroll') AND attname = 'batch_id' AND NOT attisdropped) AS ready`,
@@ -75,17 +82,31 @@ router.use(
     next();
   },
 );
+function publicCategory({
+  projectCodes: codes,
+  ...category
+}: typeof categories.$inferSelect) {
+  return isProjectCategory(category)
+    ? { ...category, projectCodes: codes }
+    : category;
+}
+
 router.get(base, async (req, res) => {
-  const [people, refs, records, reports] = await Promise.all([
+  const [people, refs, records, reports, detectedCodes] = await Promise.all([
     db.select().from(manpower).orderBy(manpower.name),
     db.select().from(categories).orderBy(categories.name),
     db.select().from(payroll).orderBy(desc(payroll.id)),
     db.select().from(batches).orderBy(desc(batches.id)),
+    db
+      .select({ code: projectCodes.code })
+      .from(projectCodes)
+      .orderBy(projectCodes.key),
   ]);
   const reportById = new Map(reports.map((batch) => [batch.id, batch]));
   res.json({
     manpower: people,
-    categories: refs,
+    categories: refs.map(publicCategory),
+    projectCodes: detectedCodes.map(({ code }) => code),
     records: records.map((record) => {
       const batch =
         record.batchId === null ? undefined : reportById.get(record.batchId);
@@ -937,6 +958,38 @@ router.patch(`${base}/batches/:id/payment`, (_req, res) => {
   });
 });
 
+async function categoryValues(
+  input: CategoryInput,
+  current?: typeof categories.$inferSelect,
+) {
+  const isProject = isProjectCategory({
+    ...input,
+    isProject: current?.isProject ?? input.isProject,
+  });
+  const codes = uniqueProjectCodes(
+    input.projectCodes ?? current?.projectCodes ?? [],
+  );
+  const keys = codes.map(projectCodeKey);
+  if (!isProject && (keys.length || current?.isProject || input.isProject))
+    return undefined;
+  const detected = keys.length
+    ? await db
+        .select()
+        .from(projectCodes)
+        .where(inArray(projectCodes.key, keys))
+        .orderBy(projectCodes.key)
+    : [];
+  const detectedByKey = new Map(detected.map(({ key, code }) => [key, code]));
+  return {
+    name: input.name,
+    department: input.department,
+    isProject,
+    projectCodes: codes
+      .map((code) => detectedByKey.get(projectCodeKey(code)) ?? code)
+      .sort((a, b) => a.localeCompare(b)),
+  };
+}
+
 for (const [path, schema] of [
   ["manpower", manpowerInputSchema],
   ["categories", categoryInputSchema],
@@ -948,6 +1001,16 @@ for (const [path, schema] of [
       return;
     }
     try {
+      const category =
+        path === "categories"
+          ? await categoryValues(categoryInputSchema.parse(parsed.data))
+          : undefined;
+      if (path === "categories" && !category) {
+        res.status(400).json({
+          error: "Project Codes can only be assigned to a Project category.",
+        });
+        return;
+      }
       // Both tables have independent, validated payloads; this union only shares the HTTP flow.
       const rows =
         path === "manpower"
@@ -955,11 +1018,9 @@ for (const [path, schema] of [
               .insert(manpower)
               .values(manpowerInputSchema.parse(parsed.data))
               .returning()
-          : await db
-              .insert(categories)
-              .values(categoryInputSchema.parse(parsed.data))
-              .returning();
-      res.status(201).json(rows[0]);
+          : await db.insert(categories).values(category!).returning();
+      const row = rows[0];
+      res.status(201).json("isProject" in row ? publicCategory(row) : row);
     } catch (error) {
       if ((error as { cause?: { code?: string } }).cause?.code === "23505") {
         res.status(409).json({ error: "This category already exists." });
@@ -977,6 +1038,35 @@ for (const [path, schema] of [
       return;
     }
     try {
+      const current =
+        path === "categories"
+          ? (
+              await db
+                .select()
+                .from(categories)
+                .where(
+                  and(
+                    eq(categories.id, id.data),
+                    eq(categories.version, version.data),
+                  ),
+                )
+            )[0]
+          : undefined;
+      if (path === "categories" && !current) {
+        res.status(409).json({
+          error: "This record changed or was removed. Refresh and try again.",
+        });
+        return;
+      }
+      const category = current
+        ? await categoryValues(categoryInputSchema.parse(parsed.data), current)
+        : undefined;
+      if (current && !category) {
+        res.status(400).json({
+          error: "Project Codes can only be assigned to a Project category.",
+        });
+        return;
+      }
       const rows =
         path === "manpower"
           ? await db
@@ -995,7 +1085,7 @@ for (const [path, schema] of [
           : await db
               .update(categories)
               .set({
-                ...categoryInputSchema.parse(parsed.data),
+                ...category!,
                 version: version.data + 1,
               })
               .where(
@@ -1011,7 +1101,8 @@ for (const [path, schema] of [
         });
         return;
       }
-      res.json(rows[0]);
+      const row = rows[0];
+      res.json("isProject" in row ? publicCategory(row) : row);
     } catch (error) {
       if ((error as { cause?: { code?: string } }).cause?.code === "23505") {
         res.status(409).json({ error: "This category already exists." });
@@ -1179,7 +1270,9 @@ const importDetailSchema = z
 const importSchema = z
   .object({
     manpower: z.array(manpowerInputSchema).max(5000),
-    categories: z.array(categoryInputSchema).max(500),
+    categories: z
+      .array(categoryInputSchema.pick({ name: true, department: true }))
+      .max(500),
     records: z
       .array(
         z
@@ -1188,6 +1281,7 @@ const importSchema = z
             legacySourceKey: z.string().min(1).max(200).optional(),
             workbookPayment: payrollWorkbookPaymentSchema.optional(),
             categoryName: z.string().trim().min(1).max(250),
+            projectCode: projectCodeSchema.optional(),
             details: importDetailSchema,
           })
           .strict(),
@@ -1201,6 +1295,7 @@ const importSchema = z
             legacySourceKey: z.string().min(1).max(200),
             workbookPayment: payrollWorkbookPaymentSchema,
             categoryName: z.string().trim().min(1).max(250),
+            projectCode: projectCodeSchema.optional(),
             ...importDetailSchema.shape,
           })
           .pick({
@@ -1208,6 +1303,7 @@ const importSchema = z
             legacySourceKey: true,
             workbookPayment: true,
             categoryName: true,
+            projectCode: true,
             name: true,
             nric: true,
             reference: true,
@@ -1349,7 +1445,10 @@ router.post(`${base}/import`, async (req, res) => {
     }
     for (const c of data.categories) {
       if (!refs.has(c.name.toLowerCase())) {
-        const [row] = await tx.insert(categories).values(c).returning();
+        const [row] = await tx
+          .insert(categories)
+          .values({ ...c, isProject: isProjectCategory(c) })
+          .returning();
         refs.set(c.name.toLowerCase(), row);
         categoriesAdded++;
       }
@@ -1373,8 +1472,16 @@ router.post(`${base}/import`, async (req, res) => {
         peopleAdded++;
       }
     }
+    const detectedCodes = new Map<string, { key: string; code: string }>();
+    const rememberCode = (code: string) => {
+      const key = projectCodeKey(code);
+      if (!detectedCodes.has(key)) detectedCodes.set(key, { key, code });
+    };
     for (const [index, r] of lines.entries()) {
       const sourceKey = storedSourceKey(r.sourceKey);
+      const category = refs.get(r.categoryName.toLowerCase());
+      const projectCode =
+        category && isProjectCategory(category) ? r.projectCode : undefined;
       const candidates =
         !exact[index] && r.legacySourceKey
           ? (legacyByIdentity.get(r.matchKey) ?? []).filter(
@@ -1395,6 +1502,13 @@ router.post(`${base}/import`, async (req, res) => {
         reserved.add(matched.id);
         const input = r.workbookPayment;
         const previous = matched.details.workbookPayment;
+        const backfillCode =
+          projectCode &&
+          matched.categoryId === category?.id &&
+          !matched.details.projectCode
+            ? projectCode
+            : undefined;
+        let paymentUpdate: typeof previous;
         if (
           input &&
           (!previous?.sourceKey || previous.sourceKey === sourceKey)
@@ -1418,30 +1532,37 @@ router.post(`${base}/import`, async (req, res) => {
             previous?.paymentDate !== payment.paymentDate ||
             previous?.sourceKey !== sourceKey
           ) {
-            await tx
-              .update(payroll)
-              .set({
-                details: { ...matched.details, workbookPayment: payment },
-                updatedBy: req.user!.id,
-                updatedAt: new Date(),
-                version: sql`${payroll.version} + 1`,
-              })
-              .where(eq(payroll.id, matched.id));
-            matched.details = { ...matched.details, workbookPayment: payment };
-            byKey.set(sourceKey, matched);
-            paymentsUpdated++;
-            continue;
+            paymentUpdate = payment;
           }
         }
-        skipped++;
+        if (paymentUpdate || backfillCode) {
+          const details = {
+            ...matched.details,
+            ...(paymentUpdate ? { workbookPayment: paymentUpdate } : {}),
+            ...(backfillCode ? { projectCode: backfillCode } : {}),
+          };
+          await tx
+            .update(payroll)
+            .set({
+              details,
+              updatedBy: req.user!.id,
+              updatedAt: new Date(),
+              version: sql`${payroll.version} + 1`,
+            })
+            .where(eq(payroll.id, matched.id));
+          matched.details = details;
+          if (paymentUpdate) byKey.set(sourceKey, matched);
+          if (backfillCode) rememberCode(backfillCode);
+        }
+        if (paymentUpdate) paymentsUpdated++;
+        else skipped++;
         continue;
       }
       if (!("details" in r)) {
         needsReview++;
         continue;
       }
-      const person = people.get(identity(r.details)),
-        category = refs.get(r.categoryName.toLowerCase());
+      const person = people.get(identity(r.details));
       if (!person || !category)
         throw new Error("Import category or manpower is missing.");
       const details = payrollInputSchema.parse({
@@ -1456,12 +1577,13 @@ router.post(`${base}/import`, async (req, res) => {
           manpowerId: person.id,
           categoryId: category.id,
           categoryName: category.name,
-          details: r.workbookPayment
-            ? {
-                ...details,
-                workbookPayment: { ...r.workbookPayment, sourceKey },
-              }
-            : details,
+          details: {
+            ...details,
+            ...(r.workbookPayment
+              ? { workbookPayment: { ...r.workbookPayment, sourceKey } }
+              : {}),
+            ...(projectCode ? { projectCode } : {}),
+          },
           year: details.year,
           subtotal: amounts.subtotal.toFixed(2),
           grandTotal: amounts.grandTotal.toFixed(2),
@@ -1471,9 +1593,16 @@ router.post(`${base}/import`, async (req, res) => {
         })
         .onConflictDoNothing({ target: payroll.sourceKey })
         .returning({ id: payroll.id });
-      if (inserted.length) added++;
-      else skipped++;
+      if (inserted.length) {
+        added++;
+        if (projectCode) rememberCode(projectCode);
+      } else skipped++;
     }
+    if (detectedCodes.size)
+      await tx
+        .insert(projectCodes)
+        .values([...detectedCodes.values()])
+        .onConflictDoNothing();
     return {
       added,
       skipped,
