@@ -8,6 +8,16 @@ import {
 } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
+
+export const USER_DEPARTMENTS = [
+  "Operation",
+  "Finance",
+  "Project",
+  "Sales",
+  "Technical",
+  "Human Resource",
+] as const;
+
 // companyType: "lenog" | "other"
 // department (lenog only): "Operation" | "Finance" | "Project" | "Sales" | "Technical" | "Human Resource"
 // role: "super_admin" | "hr_super_admin" | "hse_super_admin" | "dc_super_admin" | "user"
@@ -24,6 +34,10 @@ export const usersTable = pgTable("users", {
   // grouped user directory card. Free text, admin-editable, separate from
   // department/sub-department which drive access control and grouping.
   position: text("position"),
+  nameEditedByAdmin: boolean("name_edited_by_admin").notNull().default(false),
+  departmentEditedByAdmin: boolean("department_edited_by_admin")
+    .notNull()
+    .default(false),
   isManagement: boolean("is_management").notNull().default(false),
   isPayrollHr: boolean("is_payroll_hr").notNull().default(false),
   email: text("email").notNull().unique(),
@@ -123,6 +137,8 @@ export const insertUserSchema = createInsertSchema(usersTable)
     // Profile detail fields are filled in by a super admin after the account
     // exists, never supplied by the person registering.
     alternativeEmail: true,
+    nameEditedByAdmin: true,
+    departmentEditedByAdmin: true,
     reportingManagerId: true,
     createdBy: true,
     updatedBy: true,

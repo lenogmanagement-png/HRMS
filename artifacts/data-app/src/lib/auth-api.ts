@@ -182,10 +182,14 @@ export function adminSetRole(id: number, role: UserRole) {
   });
 }
 
-export function adminSetPosition(id: number, position: string) {
-  return request<PublicUser>(`/api/admin/users/${id}/position`, {
+export type UserProfileUpdate = Partial<
+  Pick<PublicUser, "firstName" | "lastName" | "position" | "department">
+>;
+
+export function adminUpdateUserProfile(id: number, profile: UserProfileUpdate) {
+  return request<PublicUser>(`/api/admin/users/${id}/profile`, {
     method: "PATCH",
-    body: JSON.stringify({ position }),
+    body: JSON.stringify(profile),
   });
 }
 

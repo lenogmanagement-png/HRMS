@@ -1,6 +1,11 @@
 import { Router, type IRouter } from "express";
-import { eq, desc } from "drizzle-orm";
-import { db, usersTable, userSignaturesTable } from "@workspace/db";
+import { and, eq, desc, sql } from "drizzle-orm";
+import {
+  db,
+  usersTable,
+  userSignaturesTable,
+  USER_DEPARTMENTS,
+} from "@workspace/db";
 import { z } from "zod/v4";
 import { validSignatureImage } from "../lib/signature-image";
 import {
@@ -306,6 +311,72 @@ router.patch("/admin/users/:id/role", async (req, res): Promise<void> => {
     .returning();
 
   res.json(toPublicUser(updated));
+});
+
+const profileUpdate = z
+  .strictObject({
+    firstName: z.string().trim().min(1, "Enter a first name.").optional(),
+    lastName: z.string().trim().optional(),
+    position: z.string().trim().nullable().optional(),
+    department: z.enum(USER_DEPARTMENTS).nullable().optional(),
+  })
+  .refine((profile) => Object.keys(profile).length > 0, "Choose a field to update.");
+
+router.patch("/admin/users/:id/profile", async (req, res): Promise<void> => {
+  const id = z.coerce.number().int().positive().safeParse(req.params.id);
+  if (!id.success) {
+    res.status(400).json({ error: "Invalid user ID." });
+    return;
+  }
+  const parsed = profileUpdate.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0].message });
+    return;
+  }
+
+  const { firstName, lastName, position, department } = parsed.data;
+  const [user] = await db
+    .update(usersTable)
+    .set({
+      firstName,
+      lastName,
+      position: position === undefined ? undefined : position || null,
+      nameEditedByAdmin:
+        firstName !== undefined || lastName !== undefined ? true : undefined,
+      department,
+      departmentEditedByAdmin: department === undefined ? undefined : true,
+      subDepartment:
+        department === undefined
+          ? undefined
+          : sql`case when ${usersTable.department} is distinct from ${department}
+                then null else ${usersTable.subDepartment} end`,
+      updatedBy: req.user!.id,
+    })
+    .where(
+      and(
+        eq(usersTable.id, id.data),
+        department === undefined
+          ? undefined
+          : eq(usersTable.companyType, "lenog"),
+      ),
+    )
+    .returning();
+
+  if (!user) {
+    const [existing] = await db
+      .select({ id: usersTable.id })
+      .from(usersTable)
+      .where(eq(usersTable.id, id.data));
+    if (existing) {
+      res
+        .status(400)
+        .json({ error: "Departments are available for Lenog users." });
+      return;
+    }
+    res.status(404).json({ error: "User not found." });
+    return;
+  }
+  res.json(toPublicUser(user));
 });
 
 // Set a user's Position/Title — free text, shown on the grouped directory card.

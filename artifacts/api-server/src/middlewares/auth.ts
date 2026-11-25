@@ -105,6 +105,8 @@ const PREVIEW_GUEST: PublicUser = {
   subDepartment: null,
   companyName: null,
   position: null,
+  nameEditedByAdmin: false,
+  departmentEditedByAdmin: false,
   isManagement: false,
   isPayrollHr: false,
   email: "preview-guest@localhost",

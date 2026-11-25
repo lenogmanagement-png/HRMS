@@ -11,11 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  payrollMoney,
-  PayrollField,
-  payrollSelectClass,
-} from "./freelance-payroll-forms";
+import { payrollMoney, PayrollField } from "./freelance-payroll-forms";
 import { PayrollTableScroll } from "./payroll-table-scroll";
 import { PayrollPaymentStatus } from "./payroll-payment-status";
 import {
@@ -43,23 +39,40 @@ export function PayrollBatchReports({
   onOpen: (batch: PayrollBatch) => void;
 }) {
   const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("all");
-  const shown = batches.filter(
-    (batch) =>
-      (status === "all" || Boolean(batch.workflow.rejected)) &&
-      `${payrollBatchNumber(batch.id)} ${batch.name} ${batch.preparedBy}`
-        .toLowerCase()
-        .includes(search.trim().toLowerCase()),
+  const [rejectedOnly, setRejectedOnly] = useState(false);
+  const rejectedBatches = batches.filter((batch) => batch.workflow.rejected);
+  const shown = (rejectedOnly ? rejectedBatches : batches).filter((batch) =>
+    `${payrollBatchNumber(batch.id)} ${batch.name} ${batch.preparedBy}`
+      .toLowerCase()
+      .includes(search.trim().toLowerCase()),
   );
   return (
     <Card className="overflow-hidden shadow-sm">
       <div className="p-4 border-b space-y-2">
         <h2 className="text-sm font-semibold">Payroll batch reports</h2>
-        <p className="text-xs text-muted-foreground">
-          Open a report to see its approval history or select entries for
-          resubmission.
-        </p>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="Batch report status"
+            className="flex flex-wrap gap-2"
+          >
+            <Button
+              size="sm"
+              variant={rejectedOnly ? "outline" : "default"}
+              aria-pressed={!rejectedOnly}
+              onClick={() => setRejectedOnly(false)}
+            >
+              All batches
+            </Button>
+            <Button
+              size="sm"
+              variant={rejectedOnly ? "default" : "outline"}
+              aria-pressed={rejectedOnly}
+              onClick={() => setRejectedOnly(true)}
+            >
+              Rejected batches ({rejectedBatches.length})
+            </Button>
+          </div>
           <Input
             className="max-w-md"
             aria-label="Search batch reports"
@@ -67,15 +80,6 @@ export function PayrollBatchReports({
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />
-          <select
-            className={`${payrollSelectClass} w-auto`}
-            aria-label="Batch report status"
-            value={status}
-            onChange={(event) => setStatus(event.target.value)}
-          >
-            <option value="all">All statuses</option>
-            <option value="rejected">Rejected</option>
-          </select>
         </div>
       </div>
       <PayrollTableScroll label="Payroll batch reports table">
@@ -157,9 +161,11 @@ export function PayrollBatchReports({
       </PayrollTableScroll>
       {!shown.length && (
         <p className="p-10 text-center text-sm text-muted-foreground">
-          {batches.length
-            ? "No batch reports match your filters."
-            : "No batch reports yet. Select entries in Payroll Register, then choose Create batch report."}
+          {rejectedOnly && !rejectedBatches.length
+            ? "No rejected batches. Reports appear here when a batch is rejected and can be opened to check which entries are available for resubmission."
+            : batches.length
+              ? "No batch reports match your search."
+              : "No batch reports yet. Select entries in Payroll Register, then choose Create batch report."}
         </p>
       )}
     </Card>

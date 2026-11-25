@@ -344,18 +344,31 @@ try {
   );
   if (rejectedId) {
     const rejectedNumber = "IC-" + String(rejectedId).padStart(6, "0");
-    await main.click("Payroll Batch Reports");
-    await main.evaluate(`(() => {
-      const filter = document.querySelector('[aria-label="Batch report status"]');
-      filter.value = 'rejected';
-      filter.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
+    const openRejected = async (role) => {
+      await reloadAs(role);
+      await main.click("Close report");
+      await main.wait(`!document.querySelector('[role="dialog"]')`);
+      const filter = `[...document.querySelectorAll('[aria-label="Batch report status"] button')].find(b=>b.textContent.trim().startsWith('Rejected batches ('))`;
+      await main.wait(`Boolean(${filter})`);
+      await main.evaluate(`(${filter}).click()`);
+      await main.wait(
+        `(${filter}).getAttribute('aria-pressed') === 'true' && !document.querySelector('[aria-label="Show report ${number}"]')`,
+      );
+      await main.evaluate(
+        `document.querySelector('[aria-label="View rejected batch ${rejectedNumber}"]').click()`,
+      );
+    };
+    await openRejected("reviewer");
     await main.wait(
-      `!document.querySelector('[aria-label="Show report ${number}"]')`,
+      `document.body.innerText.includes('Resubmission requires the HR payroll finalisation role')`,
     );
-    await main.evaluate(
-      `document.querySelector('[aria-label="View rejected batch ${rejectedNumber}"]').click()`,
+    assert.equal(
+      await main.evaluate(
+        `[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Select manpower for resubmission')`,
+      ),
+      false,
     );
+    await openRejected("hr");
     await main.wait(
       `document.body.innerText.includes('Correct the selected timesheets.')`,
     );

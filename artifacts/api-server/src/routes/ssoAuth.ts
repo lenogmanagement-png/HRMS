@@ -1,12 +1,13 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import * as oidc from "openid-client";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import {
   db,
   usersTable,
   ssoIdentitiesTable,
   createSession,
   destroySession,
+  USER_DEPARTMENTS,
   type User,
 } from "@workspace/db";
 import { SESSION_COOKIE_NAME } from "../middlewares/auth";
@@ -51,9 +52,9 @@ import { logger } from "../lib/logger";
    Lenog grant says "may enter", not "may change records". A super admin gives
    edit access on the Users page. Rejected accounts stay blocked.
 
-   Profile: name, phone, company and department follow Lenog on every
-   sign-in, and so does the email. Role, module access, position and status
-   are never changed by Lenog.
+   Profile: name, phone, company, department and email follow Lenog on every
+   sign-in. Name and department edits made by a super admin take precedence.
+   Role, module access, position and status are managed locally.
 
    Sessions started here last at most 1 day, so removing someone's access in
    Lenog takes effect within a day.
@@ -90,15 +91,6 @@ const SSO_ONLY_PASSWORD_HASH = "sso-only";
 // change it.
 const NEW_USER_MODULE_ACCESS = ["hrms"];
 const NEW_USER_VIEW_ONLY = ["hrms"];
-
-const DEPARTMENTS = [
-  "Operation",
-  "Finance",
-  "Project",
-  "Sales",
-  "Technical",
-  "Human Resource",
-];
 
 interface SsoSettings {
   issuer: URL;
@@ -262,7 +254,9 @@ function profileFromClaims(
   if (claimedType) profile.companyType = claimedType;
   if ((claimedType ?? currentCompanyType) === "lenog") {
     const department = claimString(claims.department);
-    if (department && DEPARTMENTS.includes(department)) profile.department = department;
+    if (USER_DEPARTMENTS.some((name) => name === department)) {
+      profile.department = department;
+    }
     if (claimedType) profile.companyName = null;
   } else {
     const companyName = claimString(claims.company_name);
@@ -305,6 +299,12 @@ async function syncProfile(
     delete profile.firstName;
     delete profile.lastName;
   }
+  if (user.nameEditedByAdmin) {
+    delete profile.firstName;
+    delete profile.lastName;
+  }
+  if (user.departmentEditedByAdmin) delete profile.department;
+
   const changes: Partial<ProfileFields & { email: string }> = {};
   for (const key of Object.keys(profile) as (keyof ProfileFields)[]) {
     if (profile[key] !== user[key]) Object.assign(changes, { [key]: profile[key] });
@@ -328,7 +328,26 @@ async function syncProfile(
   try {
     const [updated] = await db
       .update(usersTable)
-      .set(changes)
+      .set({
+        ...changes,
+        // Check the flags again in the update in case an admin saved after
+        // sign-in loaded the user.
+        firstName:
+          changes.firstName === undefined
+            ? undefined
+            : sql`case when ${usersTable.nameEditedByAdmin}
+                  then ${usersTable.firstName} else ${changes.firstName} end`,
+        lastName:
+          changes.lastName === undefined
+            ? undefined
+            : sql`case when ${usersTable.nameEditedByAdmin}
+                  then ${usersTable.lastName} else ${changes.lastName} end`,
+        department:
+          changes.department === undefined
+            ? undefined
+            : sql`case when ${usersTable.departmentEditedByAdmin}
+                  then ${usersTable.department} else ${changes.department} end`,
+      })
       .where(eq(usersTable.id, user.id))
       .returning();
     return updated ?? user;

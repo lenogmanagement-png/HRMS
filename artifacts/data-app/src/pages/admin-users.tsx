@@ -50,12 +50,13 @@ import {
   adminDeleteUser,
   adminSetModuleAccess,
   adminSetRole,
-  adminSetPosition,
+  adminUpdateUserProfile,
   adminListSubDepartments,
   adminAddSubDepartment,
   adminDeleteSubDepartment,
   adminTestLenogConnection,
   type PublicUser,
+  type UserProfileUpdate,
   type UserStatus,
   type ModuleKey,
   type UserRole,
@@ -80,7 +81,7 @@ const MODULES: { key: ModuleKey; label: string }[] = [
   { key: "hr-administration", label: "HR Administration" },
 ];
 
-const DEPARTMENTS = [
+const DEPARTMENTS: readonly NonNullable<PublicUser["department"]>[] = [
   "Operation",
   "Finance",
   "Project",
@@ -108,12 +109,169 @@ function initialsOf(user: PublicUser): string {
   return `${user.firstName?.[0] ?? ""}${user.lastName?.[0] ?? ""}`.toUpperCase();
 }
 
-// ─── Shared management panel content — role, module access, position.
+function UserProfileForm({ user }: { user: PublicUser }) {
+  const [draft, setDraft] = useState<UserProfileUpdate>({});
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+  const { user: currentUser, refresh } = useAuth();
+  const firstName = draft.firstName ?? user.firstName;
+  const lastName = draft.lastName ?? user.lastName;
+  const position = draft.position ?? user.position ?? "";
+  const department =
+    draft.department === undefined ? user.department : draft.department;
+
+  const changes: UserProfileUpdate = {};
+  if (draft.firstName !== undefined && firstName.trim() !== user.firstName) {
+    changes.firstName = firstName.trim();
+  }
+  if (draft.lastName !== undefined && lastName.trim() !== user.lastName) {
+    changes.lastName = lastName.trim();
+  }
+  if (
+    draft.position !== undefined &&
+    (position.trim() || null) !== user.position
+  ) {
+    changes.position = position.trim() || null;
+  }
+  if (user.companyType === "lenog" && department !== user.department) {
+    changes.department = department;
+  }
+
+  const saveProfile = useMutation({
+    mutationFn: (profile: UserProfileUpdate) =>
+      adminUpdateUserProfile(user.id, profile),
+    onSuccess: (updated) => {
+      queryClient.setQueriesData<PublicUser[]>(
+        { queryKey: ["admin-users"] },
+        (users) =>
+          users?.map((row) =>
+            row.id === updated.id
+              ? {
+                  ...row,
+                  firstName: updated.firstName,
+                  lastName: updated.lastName,
+                  position: updated.position,
+                  department: updated.department,
+                  subDepartment: updated.subDepartment,
+                  updatedBy: updated.updatedBy,
+                  updatedAt: updated.updatedAt,
+                }
+              : row,
+          ),
+      );
+      setDraft({});
+      void queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      if (currentUser?.id === user.id) void refresh();
+      toast({ title: "User details updated" });
+    },
+    onError: (err: Error) => {
+      toast({
+        title: "Failed to update user details",
+        description: err.message,
+        variant: "destructive",
+      });
+    },
+  });
+  const canSave = Object.keys(changes).length > 0 && changes.firstName !== "";
+  const fieldId = `user-profile-${user.id}`;
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (canSave && !saveProfile.isPending) saveProfile.mutate(changes);
+      }}
+    >
+      <fieldset className="space-y-3" disabled={saveProfile.isPending}>
+        <legend className="text-sm font-medium mb-2">User details</legend>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor={`${fieldId}-first-name`}>First name</Label>
+            <Input
+              id={`${fieldId}-first-name`}
+              value={firstName}
+              onChange={(event) =>
+                setDraft({ ...draft, firstName: event.target.value })
+              }
+              className="h-8"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor={`${fieldId}-last-name`}>Last name</Label>
+            <Input
+              id={`${fieldId}-last-name`}
+              value={lastName}
+              onChange={(event) =>
+                setDraft({ ...draft, lastName: event.target.value })
+              }
+              className="h-8"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor={`${fieldId}-position`}>Position / Title</Label>
+            <Input
+              id={`${fieldId}-position`}
+              value={position}
+              onChange={(event) =>
+                setDraft({ ...draft, position: event.target.value })
+              }
+              placeholder="e.g. Project Engineer"
+              className="h-8"
+            />
+          </div>
+          {user.companyType === "lenog" && (
+            <div className="space-y-1.5">
+              <Label htmlFor={`${fieldId}-department`}>Department</Label>
+              <Select
+                value={department ?? "unassigned"}
+                disabled={saveProfile.isPending}
+                onValueChange={(value) =>
+                  setDraft({
+                    ...draft,
+                    department:
+                      value === "unassigned"
+                        ? null
+                        : (DEPARTMENTS.find((option) => option === value) ??
+                          user.department),
+                  })
+                }
+              >
+                <SelectTrigger id={`${fieldId}-department`} className="h-8">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="unassigned">No Department</SelectItem>
+                  {user.department && !DEPARTMENTS.includes(user.department) && (
+                    <SelectItem value={user.department}>
+                      {user.department}
+                    </SelectItem>
+                  )}
+                  {DEPARTMENTS.map((name) => (
+                    <SelectItem key={name} value={name}>
+                      {name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+        </div>
+        {changes.firstName === "" && (
+          <p className="text-sm text-destructive">Enter a first name.</p>
+        )}
+        <Button size="sm" variant="outline" type="submit" disabled={!canSave}>
+          {saveProfile.isPending ? "Saving…" : "Save user details"}
+        </Button>
+      </fieldset>
+    </form>
+  );
+}
+
+// ─── Shared management panel content — profile, role, module access.
 // Used both inside UserCard's inline expand (Pending/Rejected/All tabs) and
 // inside the directory Dialog (Approved tab), so the same actions and logic
 // exist in exactly one place. No password tools: sign-in is only via Lenog.
 function ManagementPanel({ user }: { user: PublicUser }) {
-  const [positionDraft, setPositionDraft] = useState(user.position ?? "");
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const { user: currentUser } = useAuth();
@@ -130,21 +288,6 @@ function ManagementPanel({ user }: { user: PublicUser }) {
     onError: (err: unknown) => {
       toast({
         title: "Failed to update role",
-        description: String(err),
-        variant: "destructive",
-      });
-    },
-  });
-
-  const savePosition = useMutation({
-    mutationFn: (position: string) => adminSetPosition(user.id, position),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["admin-users"] });
-      toast({ title: "Position updated" });
-    },
-    onError: (err: unknown) => {
-      toast({
-        title: "Failed to update position",
         description: String(err),
         variant: "destructive",
       });
@@ -205,29 +348,9 @@ function ManagementPanel({ user }: { user: PublicUser }) {
 
   return (
     <div className="space-y-3">
-      <UserSignatureSettings user={user} />
-      <div className="space-y-2">
-        <p className="text-sm font-medium flex items-center gap-1.5">
-          <Briefcase className="h-3.5 w-3.5" /> Position / Title
-        </p>
-        <div className="flex items-center gap-2">
-          <Input
-            value={positionDraft}
-            onChange={(e) => setPositionDraft(e.target.value)}
-            placeholder="e.g. Project Engineer"
-            className="h-8 text-sm"
-          />
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={
-              savePosition.isPending || positionDraft === (user.position ?? "")
-            }
-            onClick={() => savePosition.mutate(positionDraft)}
-          >
-            Save
-          </Button>
-        </div>
+      <UserProfileForm key={user.id} user={user} />
+      <div className="pt-3 border-t">
+        <UserSignatureSettings user={user} />
       </div>
 
       <div className="pt-3 border-t space-y-2">
@@ -425,7 +548,7 @@ function UserCard({ user }: { user: PublicUser }) {
 
   const affiliation =
     user.companyType === "lenog"
-      ? `Lenog Sdn Bhd — ${user.department}`
+      ? `Lenog Sdn Bhd — ${user.department ?? "No Department"}`
       : user.companyName;
 
   return (
@@ -614,7 +737,9 @@ function DirectoryGroup({
 // Approved tab. Lenog users are grouped by Department; anyone registered
 // with a company other than Lenog is grouped separately as External Contacts.
 function ApprovedUsersDirectory({ users }: { users: PublicUser[] }) {
-  const [selected, setSelected] = useState<PublicUser | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const selected = users.find((user) => user.id === selectedId);
+  const selectUser = (user: PublicUser) => setSelectedId(user.id);
 
   const lenogUsers = users.filter((u) => u.companyType === "lenog");
   const externalUsers = users.filter((u) => u.companyType !== "lenog");
@@ -632,29 +757,29 @@ function ApprovedUsersDirectory({ users }: { users: PublicUser[] }) {
           icon={Users2}
           label={`${g.department} Users`}
           users={g.users}
-          onSelectUser={setSelected}
+          onSelectUser={selectUser}
         />
       ))}
       <DirectoryGroup
         icon={Users2}
         label="No Department"
         users={lenogUsers.filter(
-          (user) => !DEPARTMENTS.includes(user.department ?? ""),
+          (user) => !DEPARTMENTS.some((name) => name === user.department),
         )}
-        onSelectUser={setSelected}
+        onSelectUser={selectUser}
       />
       <DirectoryGroup
         icon={Building2}
         label="External Contacts"
         users={externalUsers}
         external
-        onSelectUser={setSelected}
+        onSelectUser={selectUser}
       />
       {users.length === 0 && (
         <p className="text-muted-foreground">No approved users.</p>
       )}
 
-      <Dialog open={!!selected} onOpenChange={(v) => !v && setSelected(null)}>
+      <Dialog open={!!selected} onOpenChange={(v) => !v && setSelectedId(null)}>
         <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
           {selected && (
             <>
@@ -664,7 +789,7 @@ function ApprovedUsersDirectory({ users }: { users: PublicUser[] }) {
                 </DialogTitle>
                 <DialogDescription>
                   {selected.companyType === "lenog"
-                    ? `Lenog Sdn Bhd — ${selected.department}`
+                    ? `Lenog Sdn Bhd — ${selected.department ?? "No Department"}`
                     : selected.companyName}
                   {" · "}
                   {selected.email}
@@ -737,7 +862,7 @@ function AllUsersDirectory({ users }: { users: PublicUser[] }) {
     users: lenogUsers.filter((u) => u.department === d),
   })).filter((g) => g.users.length > 0);
   const unassigned = lenogUsers.filter(
-    (u) => !DEPARTMENTS.includes(u.department ?? ""),
+    (u) => !DEPARTMENTS.some((name) => name === u.department),
   );
 
   return (
@@ -781,7 +906,7 @@ function AllUsersDirectory({ users }: { users: PublicUser[] }) {
                 </DialogTitle>
                 <DialogDescription>
                   {current.companyType === "lenog"
-                    ? `Lenog Sdn Bhd — ${current.department}`
+                    ? `Lenog Sdn Bhd — ${current.department ?? "No Department"}`
                     : current.companyName}
                   {" · "}
                   {current.email}

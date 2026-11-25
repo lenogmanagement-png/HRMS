@@ -11,7 +11,7 @@ one link is the external manpower table, which HRMS sends to ODOS (see
 - **HRMS:** Dashboard, Employee Directory, Resigned & Attrition, End of Contract,
   Reference Lists (companies, departments, sub-departments, grades), Training &
   Competency, Recruitment Requests, Employee Satisfaction.
-- **Admin:** Users (role, and HRMS edit or view-only), for super admins.
+- **Admin:** Users (profile details, role, and HRMS edit or view-only), for super admins.
 - **Sign-in:** only through Lenog (OpenID Connect). No passwords.
 
 Recruitment-specific offer letters are now supported by the additive Recruitment &
@@ -62,7 +62,9 @@ linking to manpower/HSE.
   sign-in; phone, company and department too if Lenog sends them (it doesn't
   advertise them today). An email already used by another account is left
   alone and logged, and a name that already matches keeps its first/last split.
-  Role, access, position and approval status change only on the Users page.
+  Name and department edits saved on the Users page take precedence over
+  Lenog's profile values. Role, access, position and approval status are
+  managed on the Users page.
 - **Signing out** ends the HRMS session. It will also end the Lenog session
   once Lenog publishes an `end_session_endpoint`; as of September 2026 it
   doesn't, so Lenog stays signed in and the next "Sign in with Lenog" is
@@ -183,7 +185,7 @@ signing use transactions and version checks to prevent duplicate actions.
 
 When a batch is rejected, users with **HR payroll finalisation** and HR
 Administration edit access can correct available entries in **Payroll Register**.
-In **Payroll Batch Reports**, filter by **Rejected**, choose **View rejected
+In **Payroll Batch Reports**, select **Rejected batches**, choose **View rejected
 batch**, and select the entries to resubmit. Assign a reviewer and a Management
 approver, then choose **Create and submit for review**. The replacement gets a
 new batch number and a Prepared by signature and starts at Reviewed by. Follow

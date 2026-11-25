@@ -595,7 +595,7 @@ function RejectedBatchRecovery({
           ))}
         </div>
       )}
-      {canRecover && (
+      {canRecover ? (
         <>
           <Button
             variant="outline"
@@ -607,8 +607,9 @@ function RejectedBatchRecovery({
           {showSelection && (
             <>
               <p className="text-sm text-muted-foreground">
-                Make any corrections in Payroll Register before creating a
-                replacement batch.
+                {entries.length
+                  ? "Make any corrections in Payroll Register before creating a replacement batch."
+                  : "This report has no entries available for resubmission."}
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button
@@ -712,6 +713,11 @@ function RejectedBatchRecovery({
             </>
           )}
         </>
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          Resubmission requires the HR payroll finalisation role and HR
+          Administration edit access.
+        </p>
       )}
       {creating && (
         <PayrollBatchDialog
