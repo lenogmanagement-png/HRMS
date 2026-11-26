@@ -1,12 +1,17 @@
 import { jsPDF } from "jspdf";
 import { autoTable, type Table } from "jspdf-autotable";
 import {
-  PAYROLL_MONTHS,
   roundMoney,
   PAYROLL_COMPANY_CHOP,
   payrollReviewRequired,
   type PayrollWorkflow,
 } from "@workspace/db/freelance-payroll";
+import {
+  payrollBatchContext,
+  payrollSummaryCells,
+  payrollSummaryColumnStyles,
+  payrollSummaryHeaders,
+} from "./freelance-payroll-summary";
 import type { PayrollRecord, BatchPayment } from "./freelance-payroll-api";
 
 /** Build a searchable, paginated table from exactly the report's selected rows. */
@@ -18,7 +23,7 @@ export function createPayrollPdf(
   payment?: BatchPayment,
   workflow: PayrollWorkflow = {},
 ) {
-  const doc = new jsPDF({ orientation: "landscape", format: "a4" });
+  const doc = new jsPDF({ orientation: "landscape", format: "a3" });
   const margin = 10;
   const width = doc.internal.pageSize.getWidth() - margin * 2;
   const money = (value: number | string) => Number(value).toFixed(2);
@@ -26,6 +31,12 @@ export function createPayrollPdf(
     roundMoney(rows.reduce((sum, r) => sum + Number(r.grandTotal), 0)),
   );
   const date = new Date(preparedOn ?? Date.now()).toLocaleDateString("en-GB");
+  const context = payrollBatchContext(rows);
+  const approval = workflow.rejected
+    ? "Rejected"
+    : workflow.approved
+      ? `Approved by ${workflow.approved.name}`
+      : "Awaiting approval";
   const endY = () =>
     (doc as jsPDF & { lastAutoTable: Table }).lastAutoTable.finalY ?? margin;
   doc.setProperties({
@@ -51,7 +62,18 @@ export function createPayrollPdf(
           styles: { fontSize: 12, fontStyle: "bold" },
         },
       ],
-      [title],
+      [
+        {
+          content: title,
+          styles: {
+            fontSize: 10,
+            fontStyle: "bold",
+            cellPadding: { top: 4, right: 1, bottom: 1, left: 1 },
+          },
+        },
+      ],
+      [`Payroll period: ${context.period}`],
+      [`Contract / project and reference: ${context.contract}`],
       ...(workflow.rejected
         ? [
             [
@@ -80,6 +102,7 @@ export function createPayrollPdf(
           },
         },
       ],
+      [`Approval: ${approval}`],
       [
         `Prepared on ${date} | ${rows.length} payroll entries | Currency: MYR (RM)`,
       ],
@@ -95,8 +118,9 @@ export function createPayrollPdf(
     showFoot: "lastPage",
     rowPageBreak: "avoid",
     styles: {
-      fontSize: 8,
-      cellPadding: 1.8,
+      fontSize: 9,
+      valign: "top",
+      cellPadding: 2,
       overflow: "linebreak",
       textColor: [15, 23, 42],
       lineColor: [180, 190, 200],
@@ -112,58 +136,20 @@ export function createPayrollPdf(
       textColor: [15, 23, 42],
       fontStyle: "bold",
     },
-    columnStyles: {
-      0: { cellWidth: width * 0.03 },
-      1: { cellWidth: width * 0.12 },
-      2: { cellWidth: width * 0.14 },
-      3: { cellWidth: width * 0.105 },
-      4: { cellWidth: width * 0.075 },
-      5: { cellWidth: width * 0.075 },
-      6: { cellWidth: width * 0.09 },
-      7: { cellWidth: width * 0.065, halign: "right" },
-      8: { cellWidth: width * 0.075, halign: "right" },
-      9: { cellWidth: width * 0.08, halign: "right", fontStyle: "bold" },
-      10: { cellWidth: width * 0.145 },
-    },
-    head: [
-      [
-        "No.",
-        "Name / NRIC",
-        "Contract / Reference / Period",
-        "Bank / Account No.",
-        "Position",
-        "PIC",
-        "Rate (RM) / Hours\n1x / 1.5x / 2x",
-        "Subtotal (RM)",
-        "Adjustments\n(RM)\n1 / 2",
-        "Grand Total (RM)",
-        "Remark / Approval",
-      ],
-    ],
-    body: rows.map((r, i) => [
-      String(i + 1),
-      `${r.details.name}\n${r.details.nric}`,
-      `${r.categoryName}\n${r.details.reference}\n${PAYROLL_MONTHS[r.details.month - 1]} ${r.details.year}`,
-      `${r.details.bankName}\n${r.details.bankAccount}`,
-      r.details.position,
-      r.details.pic,
-      r.details.mode === "hourly"
-        ? `${money(r.details.rate)}\n${r.details.hours1} / ${r.details.hours15} / ${r.details.hours2}`
-        : "Lump sum",
-      money(r.subtotal),
-      `${money(r.details.adjustment)}\n${money(r.details.adjustment2)}`,
-      money(r.grandTotal),
-      `${r.details.remark || "-"}\n${r.approvedAt ? `Approved: ${r.approvedByName}, ${r.approvedAt.slice(0, 10)}` : "Awaiting approval"}`,
-    ]),
+    columnStyles: payrollSummaryColumnStyles(width),
+    head: [payrollSummaryHeaders],
+    body: rows.map((record, index) =>
+      payrollSummaryCells(record, index + 1, context.entryContext(record)),
+    ),
     foot: [
       [
         {
           content: "Batch total (RM)",
-          colSpan: 9,
+          colSpan: 11,
           styles: { halign: "right" },
         },
         { content: total, styles: { halign: "right" } },
-        { content: "", colSpan: 1 },
+        "",
       ],
     ],
   });

@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -20,6 +21,10 @@ import {
   isProjectCategory,
   PAYROLL_MONTHS,
   payrollInputSchema,
+  payrollGroupScopeSchema,
+  type PayrollGroup,
+  type PayrollGroupInput,
+  type PayrollGroupScope,
   projectCodeKey,
   projectCodeSchema,
   uniqueProjectCodes,
@@ -54,57 +59,113 @@ export function PayrollField({
     </label>
   );
 }
-export function PayrollEntryDialog({
-  record,
-  people,
-  categories,
-  year,
-  busy,
-  onSave,
-  onClose,
-}: {
-  record: PayrollRecord | "new";
-  people: Manpower[];
-  categories: PayrollCategory[];
-  year: number;
-  busy: boolean;
-  onSave: (input: PayrollInput) => Promise<void>;
-  onClose: () => void;
-}) {
-  const existing = record === "new" ? undefined : record;
+function payrollForm(year: number, existing?: PayrollRecord): PayrollInput {
   const today = new Date().toISOString().slice(0, 10);
-  const [form, setForm] = useState<PayrollInput>(() => {
-    if (existing) {
-      const { projectCode: _projectCode, ...editableDetails } =
-        existing.details;
-      return editableDetails;
-    }
-    return {
-      manpowerId: 0,
-      categoryId: 0,
-      reference: "",
-      pic: "",
-      name: "",
-      nric: "",
-      bankName: "",
-      bankAccount: "",
-      position: "",
-      mode: "hourly",
-      rate: 0,
-      hours1: 0,
-      hours15: 0,
-      hours2: 0,
-      lumpSum: 0,
-      adjustment: 0,
-      adjustment2: 0,
-      remark: "",
-      year,
-      month: Number(today.slice(5, 7)),
-    };
-  });
-  const [error, setError] = useState("");
+
+  if (existing) {
+    const { projectCode: _projectCode, ...editableDetails } = existing.details;
+    return editableDetails;
+  }
+  return {
+    manpowerId: 0,
+    categoryId: 0,
+    reference: "",
+    pic: "",
+    name: "",
+    nric: "",
+    bankName: "",
+    bankAccount: "",
+    position: "",
+    mode: "hourly",
+    rate: 0,
+    hours1: 0,
+    hours15: 0,
+    hours2: 0,
+    lumpSum: 0,
+    adjustment: 0,
+    adjustment2: 0,
+    remark: "",
+    year,
+    month: Number(today.slice(5, 7)),
+  };
+}
+
+function PayrollScopeFields({
+  scope,
+  categories,
+  onChange,
+}: {
+  scope: PayrollGroupScope;
+  categories: PayrollCategory[];
+  onChange: (scope: PayrollGroupScope) => void;
+}) {
+  return (
+    <div className="grid sm:grid-cols-2 gap-3">
+      <PayrollField label="Contract / Project *">
+        <select
+          required
+          className={payrollSelectClass}
+          value={scope.categoryId || ""}
+          onChange={(e) =>
+            onChange({ ...scope, categoryId: Number(e.target.value) })
+          }
+        >
+          <option value="">Select category</option>
+          {categories.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      </PayrollField>
+      <PayrollField label="SRF / Project Code / Ref No. *">
+        <Input
+          required
+          maxLength={250}
+          value={scope.reference}
+          onChange={(e) => onChange({ ...scope, reference: e.target.value })}
+        />
+      </PayrollField>
+      <PayrollField label="Payroll year *">
+        <Input
+          required
+          type="number"
+          min={2000}
+          max={2100}
+          value={scope.year}
+          onChange={(e) => onChange({ ...scope, year: Number(e.target.value) })}
+        />
+      </PayrollField>
+      <PayrollField label="Payroll month *">
+        <select
+          className={payrollSelectClass}
+          value={scope.month}
+          onChange={(e) =>
+            onChange({ ...scope, month: Number(e.target.value) })
+          }
+        >
+          {PAYROLL_MONTHS.map((m, i) => (
+            <option key={m} value={i + 1}>
+              {m}
+            </option>
+          ))}
+        </select>
+      </PayrollField>
+    </div>
+  );
+}
+
+function ManpowerPayFields({
+  form,
+  people,
+  onChange,
+}: {
+  form: PayrollInput;
+  people: Manpower[];
+  onChange: (input: PayrollInput) => void;
+}) {
   function set<K extends keyof PayrollInput>(key: K, value: PayrollInput[K]) {
-    setForm((f) => ({ ...f, [key]: value }));
+    onChange({ ...form, [key]: value });
   }
   const numeric = (
     label: string,
@@ -130,14 +191,7 @@ export function PayrollEntryDialog({
   );
   const text = (
     label: string,
-    key:
-      | "reference"
-      | "pic"
-      | "name"
-      | "nric"
-      | "bankName"
-      | "bankAccount"
-      | "position",
+    key: "pic" | "name" | "nric" | "bankName" | "bankAccount" | "position",
   ) => (
     <PayrollField label={label}>
       <Input
@@ -149,6 +203,152 @@ export function PayrollEntryDialog({
     </PayrollField>
   );
   const amounts = calculatePayroll(form);
+  return (
+    <div className="space-y-4">
+      <div className="grid sm:grid-cols-2 gap-3">
+        <PayrollField label="Manpower *">
+          <SearchSelect
+            ariaLabel="Manpower"
+            options={people.map((p) => ({
+              value: p.id,
+              label: p.name,
+              detail: [p.nric, p.position].filter(Boolean).join(" · "),
+            }))}
+            value={form.manpowerId || null}
+            onChange={(id) => {
+              const p = people.find((p) => p.id === id);
+              if (p)
+                onChange({
+                  ...form,
+                  manpowerId: p.id,
+                  name: p.name,
+                  nric: p.nric,
+                  bankName: p.bankName,
+                  bankAccount: p.bankAccount,
+                  position: p.position,
+                });
+            }}
+            placeholder="Select manpower"
+            searchPlaceholder="Search name, NRIC or position…"
+            emptyText="No manpower matches."
+          />
+        </PayrollField>
+        {text("PIC *", "pic")}
+        <PayrollField label="Scheduled payment date">
+          <Input
+            aria-label="Scheduled payment date"
+            type="date"
+            value={form.scheduledPaymentDate ?? ""}
+            onChange={(event) =>
+              set("scheduledPaymentDate", event.target.value || null)
+            }
+          />
+        </PayrollField>
+      </div>
+      <div className="rounded-lg border bg-muted/20 p-3 space-y-3">
+        <p className="text-xs text-muted-foreground">
+          These details are saved with this payroll entry. Later directory
+          changes do not alter past payrolls.
+        </p>
+        <div className="grid sm:grid-cols-3 gap-3">
+          {text("Name *", "name")}
+          {text("NRIC *", "nric")}
+          {text("Position *", "position")}
+          {text("Bank Name *", "bankName")}
+          {text("Bank Account No. *", "bankAccount")}
+        </div>
+      </div>
+      <PayrollField label="Pay basis">
+        <select
+          className={payrollSelectClass}
+          value={form.mode}
+          onChange={(e) => set("mode", e.target.value as PayrollInput["mode"])}
+        >
+          <option value="hourly">Hourly</option>
+          <option value="lump_sum">Lump sum</option>
+        </select>
+      </PayrollField>
+      <div className="grid sm:grid-cols-4 gap-3">
+        {form.mode === "hourly" ? (
+          <>
+            {numeric("Hourly rate (RM)", "rate")}
+            {numeric("1.0× hours", "hours1")}
+            {numeric("1.5× hours", "hours15")}
+            {numeric("2.0× hours", "hours2")}
+          </>
+        ) : (
+          numeric("Lump sum (RM)", "lumpSum")
+        )}
+      </div>
+      <div className="grid sm:grid-cols-2 gap-3">
+        {numeric("Adjustment 1 (RM)", "adjustment")}
+        {numeric("Adjustment 2 (RM)", "adjustment2")}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Enter deductions as negative amounts and additions as positive amounts.
+        Hourly subtotal = rate × (1.0× hours + 1.5 × 1.5× hours + 2 × 2.0×
+        hours).
+      </p>
+      <div className="flex flex-wrap justify-between gap-3 rounded-lg bg-primary/5 border border-primary/15 p-4 text-sm">
+        <span>
+          Subtotal{" "}
+          <strong className="ml-2">{payrollMoney(amounts.subtotal)}</strong>
+        </span>
+        <span>
+          Grand total{" "}
+          <strong className="ml-2 text-primary text-lg">
+            {payrollMoney(amounts.grandTotal)}
+          </strong>
+        </span>
+      </div>
+      <PayrollField label="Remark">
+        <Textarea
+          maxLength={4000}
+          value={form.remark}
+          onChange={(e) => set("remark", e.target.value)}
+        />
+      </PayrollField>
+    </div>
+  );
+}
+
+function PayrollSaveActions({
+  busy,
+  onClose,
+}: {
+  busy: boolean;
+  onClose: () => void;
+}) {
+  return (
+    <div className="flex justify-end gap-2">
+      <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+        Cancel
+      </Button>
+      <Button disabled={busy}>{busy ? "Saving…" : "Save payroll"}</Button>
+    </div>
+  );
+}
+
+export function PayrollEntryDialog({
+  record,
+  people,
+  categories,
+  year,
+  busy,
+  onSave,
+  onClose,
+}: {
+  record: PayrollRecord | "new";
+  people: Manpower[];
+  categories: PayrollCategory[];
+  year: number;
+  busy: boolean;
+  onSave: (input: PayrollInput) => Promise<void>;
+  onClose: () => void;
+}) {
+  const existing = record === "new" ? undefined : record;
+  const [form, setForm] = useState(() => payrollForm(year, existing));
+  const [error, setError] = useState("");
   return (
     <Dialog
       open
@@ -194,154 +394,12 @@ export function PayrollEntryDialog({
           }}
         >
           <fieldset disabled={busy} className="space-y-5 disabled:opacity-60">
-            <div className="grid sm:grid-cols-2 gap-3">
-              <PayrollField label="Manpower *">
-                <SearchSelect
-                  ariaLabel="Manpower"
-                  options={people.map((p) => ({
-                    value: p.id,
-                    label: p.name,
-                    detail: [p.nric, p.position].filter(Boolean).join(" · "),
-                  }))}
-                  value={form.manpowerId || null}
-                  onChange={(id) => {
-                    const p = people.find((p) => p.id === id);
-                    if (p)
-                      setForm((f) => ({
-                        ...f,
-                        manpowerId: p.id,
-                        name: p.name,
-                        nric: p.nric,
-                        bankName: p.bankName,
-                        bankAccount: p.bankAccount,
-                        position: p.position,
-                      }));
-                  }}
-                  placeholder="Select manpower"
-                  searchPlaceholder="Search name, NRIC or position…"
-                  emptyText="No manpower matches."
-                />
-              </PayrollField>
-              <PayrollField label="Contract / Project *">
-                <select
-                  required
-                  className={payrollSelectClass}
-                  value={form.categoryId || ""}
-                  onChange={(e) => set("categoryId", Number(e.target.value))}
-                >
-                  <option value="">Select category</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </PayrollField>
-              {text("SRF / Project Code / Ref No. *", "reference")}
-              {text("PIC *", "pic")}
-              <PayrollField label="Scheduled payment date">
-                <Input
-                  aria-label="Scheduled payment date"
-                  type="date"
-                  value={form.scheduledPaymentDate ?? ""}
-                  onChange={(event) =>
-                    set("scheduledPaymentDate", event.target.value || null)
-                  }
-                />
-              </PayrollField>
-            </div>
-            <div className="rounded-lg border bg-muted/20 p-3 space-y-3">
-              <p className="text-xs text-muted-foreground">
-                These details are saved with this payroll entry. Later directory
-                changes do not alter past payrolls.
-              </p>
-              <div className="grid sm:grid-cols-3 gap-3">
-                {text("Name *", "name")}
-                {text("NRIC *", "nric")}
-                {text("Position *", "position")}
-                {text("Bank Name *", "bankName")}
-                {text("Bank Account No. *", "bankAccount")}
-              </div>
-            </div>
-            <PayrollField label="Pay basis">
-              <select
-                className={payrollSelectClass}
-                value={form.mode}
-                onChange={(e) =>
-                  set("mode", e.target.value as PayrollInput["mode"])
-                }
-              >
-                <option value="hourly">Hourly</option>
-                <option value="lump_sum">Lump sum</option>
-              </select>
-            </PayrollField>
-            <div className="grid sm:grid-cols-4 gap-3">
-              {form.mode === "hourly" ? (
-                <>
-                  {numeric("Hourly rate (RM)", "rate")}
-                  {numeric("1.0× hours", "hours1")}
-                  {numeric("1.5× hours", "hours15")}
-                  {numeric("2.0× hours", "hours2")}
-                </>
-              ) : (
-                numeric("Lump sum (RM)", "lumpSum")
-              )}
-            </div>
-            <div className="grid sm:grid-cols-2 gap-3">
-              {numeric("Adjustment 1 (RM)", "adjustment")}
-              {numeric("Adjustment 2 (RM)", "adjustment2")}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Enter deductions as negative amounts and additions as positive
-              amounts. Hourly subtotal = rate × (1.0× hours + 1.5 × 1.5× hours +
-              2 × 2.0× hours).
-            </p>
-            <div className="flex flex-wrap justify-between gap-3 rounded-lg bg-primary/5 border border-primary/15 p-4 text-sm">
-              <span>
-                Subtotal{" "}
-                <strong className="ml-2">
-                  {payrollMoney(amounts.subtotal)}
-                </strong>
-              </span>
-              <span>
-                Grand total{" "}
-                <strong className="ml-2 text-primary text-lg">
-                  {payrollMoney(amounts.grandTotal)}
-                </strong>
-              </span>
-            </div>
-            <div className="grid sm:grid-cols-2 gap-3">
-              <PayrollField label="Payroll year *">
-                <Input
-                  required
-                  type="number"
-                  min={2000}
-                  max={2100}
-                  value={form.year}
-                  onChange={(e) => set("year", Number(e.target.value))}
-                />
-              </PayrollField>
-              <PayrollField label="Payroll month *">
-                <select
-                  className={payrollSelectClass}
-                  value={form.month}
-                  onChange={(e) => set("month", Number(e.target.value))}
-                >
-                  {PAYROLL_MONTHS.map((m, i) => (
-                    <option key={m} value={i + 1}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              </PayrollField>
-            </div>
-            <PayrollField label="Remark">
-              <Textarea
-                maxLength={4000}
-                value={form.remark}
-                onChange={(e) => set("remark", e.target.value)}
-              />
-            </PayrollField>
+            <PayrollScopeFields
+              scope={form}
+              categories={categories}
+              onChange={(scope) => setForm((form) => ({ ...form, ...scope }))}
+            />
+            <ManpowerPayFields form={form} people={people} onChange={setForm} />
           </fieldset>
           {error && (
             <p
@@ -351,17 +409,290 @@ export function PayrollEntryDialog({
               {error}
             </p>
           )}
-          <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={onClose}
+          <PayrollSaveActions busy={busy} onClose={onClose} />
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function PayrollGroupDialog({
+  group,
+  groups,
+  records,
+  people,
+  categories,
+  year,
+  busy,
+  onOpenGroup,
+  onSave,
+  onClose,
+}: {
+  group?: PayrollGroup;
+  groups: PayrollGroup[];
+  records: PayrollRecord[];
+  people: Manpower[];
+  categories: PayrollCategory[];
+  year: number;
+  busy: boolean;
+  onOpenGroup: (group: PayrollGroup) => void;
+  onSave: (payload: PayrollGroupInput) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [scope, setScope] = useState<PayrollGroupScope>(() => ({
+    categoryId: group?.categoryId ?? 0,
+    reference: group?.reference ?? "",
+    year: group?.year ?? year,
+    month: group?.month ?? new Date().getMonth() + 1,
+  }));
+  const [original] = useState(records);
+  const [rows, setRows] = useState(() =>
+    records.length
+      ? records.map((record, index) => ({
+          key: index,
+          record: record as PayrollRecord | undefined,
+          form: payrollForm(year, record),
+          expanded: false,
+          removed: false,
+        }))
+      : [
+          {
+            key: 0,
+            record: undefined,
+            form: payrollForm(year),
+            expanded: true,
+            removed: false,
+          },
+        ],
+  );
+  const nextKey = useRef(rows.length);
+  const [error, setError] = useState("");
+  const matchingGroup =
+    !group &&
+    groups.find(
+      (candidate) =>
+        candidate.categoryId === scope.categoryId &&
+        candidate.year === scope.year &&
+        candidate.month === scope.month &&
+        projectCodeKey(candidate.reference) === projectCodeKey(scope.reference),
+    );
+  const removedCount = rows.filter((row) => row.record && row.removed).length;
+  const activeRows = rows.filter((row) => !row.removed);
+  function updateRow(key: number, change: Partial<(typeof rows)[number]>) {
+    setRows((rows) =>
+      rows.map((row) => (row.key === key ? { ...row, ...change } : row)),
+    );
+  }
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    const shared = payrollGroupScopeSchema.safeParse(scope);
+    if (!shared.success) {
+      setError(
+        "Select a contract or project and enter a valid reference and payroll period.",
+      );
+      return;
+    }
+    const entries: PayrollGroupInput["entries"] = [];
+    for (const [index, row] of activeRows.entries()) {
+      const parsed = payrollInputSchema.safeParse({
+        ...row.form,
+        ...shared.data,
+      });
+      if (!parsed.success) {
+        updateRow(row.key, { expanded: true });
+        setError(
+          `Manpower ${index + 1}${row.form.name ? ` (${row.form.name})` : ""}. Check the required details and amounts. ${parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join(" ")}`,
+        );
+        return;
+      }
+      entries.push({ id: row.record?.id, input: parsed.data });
+    }
+    try {
+      await onSave({
+        scope: shared.data,
+        entries,
+        ...(group
+          ? { base: original.map(({ id, version }) => ({ id, version })) }
+          : {}),
+      });
+    } catch (error) {
+      setError(
+        error instanceof Error
+          ? error.message
+          : "Could not save the payroll group.",
+      );
+    }
+  }
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) onClose();
+      }}
+    >
+      <DialogContent className="sm:max-w-4xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>
+            {group ? "Edit payroll group" : "New payroll group"}
+          </DialogTitle>
+          <DialogDescription>
+            Save individual payroll entries for manpower who share a contract,
+            reference and period.
+          </DialogDescription>
+        </DialogHeader>
+        <form className="space-y-4" noValidate onSubmit={submit}>
+          {group ? (
+            <div className="rounded-lg border p-3 text-sm">
+              <p className="font-semibold">{scope.reference}</p>
+              <p className="text-muted-foreground">
+                {categories.find(({ id }) => id === scope.categoryId)?.name} ·{" "}
+                {PAYROLL_MONTHS[scope.month - 1]} {scope.year}
+              </p>
+            </div>
+          ) : (
+            <fieldset disabled={busy}>
+              <PayrollScopeFields
+                scope={scope}
+                categories={categories}
+                onChange={setScope}
+              />
+            </fieldset>
+          )}
+          {matchingGroup ? (
+            <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm">
+              <p>
+                A payroll group already exists for this contract, reference and
+                period.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => onOpenGroup(matchingGroup)}
+              >
+                Open existing group
+              </Button>
+            </div>
+          ) : (
+            <fieldset className="space-y-3" disabled={busy}>
+              {rows.map((row, index) => {
+                const { record, form } = row;
+                const paid = record?.workbookPayment?.status === "DONE";
+                const locked =
+                  paid || Boolean(record?.batchId && !record.recoverable);
+                const removable = !paid && !record?.batchId;
+                const label = form.name || `Manpower ${index + 1}`;
+                return (
+                  <section key={row.key} className="rounded-lg border">
+                    <div className="flex items-center gap-2 p-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        disabled={row.removed}
+                        aria-expanded={row.expanded && !row.removed}
+                        onClick={() =>
+                          updateRow(row.key, { expanded: !row.expanded })
+                        }
+                        className="min-w-0 flex-1 justify-start"
+                      >
+                        <ChevronDown
+                          className={row.expanded ? "" : "-rotate-90"}
+                        />
+                        <span className="truncate">{label}</span>
+                      </Button>
+                      {row.removed ? (
+                        <span className="text-sm text-destructive">
+                          Pending removal
+                        </span>
+                      ) : (
+                        <span className="text-sm tabular-nums">
+                          {payrollMoney(calculatePayroll(form).grandTotal)}
+                        </span>
+                      )}
+                      {removable && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`${row.removed ? "Undo removal of" : "Remove"} ${label}`}
+                          onClick={() => {
+                            if (record)
+                              updateRow(row.key, { removed: !row.removed });
+                            else
+                              setRows((rows) =>
+                                rows.filter(({ key }) => key !== row.key),
+                              );
+                          }}
+                        >
+                          {row.removed ? "Undo" : "Remove"}
+                        </Button>
+                      )}
+                    </div>
+                    {!row.removed && (locked || record?.recoverable) && (
+                      <p className="px-3 pb-2 text-xs text-muted-foreground">
+                        {locked
+                          ? "Locked by a payment batch or recorded payment."
+                          : "The rejected report keeps its snapshot. Resubmit it through the existing correction workflow after editing."}
+                      </p>
+                    )}
+                    {!row.removed && row.expanded && (
+                      <fieldset disabled={locked} className="border-t p-3">
+                        <ManpowerPayFields
+                          form={form}
+                          people={people}
+                          onChange={(form) => updateRow(row.key, { form })}
+                        />
+                      </fieldset>
+                    )}
+                  </section>
+                );
+              })}
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  const key = nextKey.current++;
+                  setRows((rows) => [
+                    ...rows.map((row) => ({ ...row, expanded: false })),
+                    {
+                      key,
+                      record: undefined,
+                      form: payrollForm(year),
+                      expanded: true,
+                      removed: false,
+                    },
+                  ]);
+                }}
+              >
+                Add manpower
+              </Button>
+            </fieldset>
+          )}
+          {removedCount > 0 && (
+            <p className="text-sm text-destructive">
+              Saving will delete {removedCount}{" "}
+              {removedCount === 1 ? "entry" : "entries"} from the Payroll
+              Register.
+              {!activeRows.length && " This will also remove the group."}
+            </p>
+          )}
+          {error && (
+            <p
+              role="alert"
+              className="text-sm text-destructive whitespace-pre-wrap"
             >
-              Cancel
-            </Button>
-            <Button disabled={busy}>{busy ? "Saving…" : "Save payroll"}</Button>
-          </div>
+              {error}
+            </p>
+          )}
+          {!matchingGroup && (group || activeRows.length > 0) ? (
+            <PayrollSaveActions busy={busy} onClose={onClose} />
+          ) : (
+            <div className="flex justify-end">
+              <Button type="button" variant="outline" onClick={onClose}>
+                Cancel
+              </Button>
+            </div>
+          )}
         </form>
       </DialogContent>
     </Dialog>

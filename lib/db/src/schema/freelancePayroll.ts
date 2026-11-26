@@ -1,5 +1,7 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
+  check,
   integer,
   jsonb,
   numeric,
@@ -8,6 +10,7 @@ import {
   text,
   timestamp,
   uniqueIndex,
+  unique,
   index,
   date,
   type AnyPgColumn,
@@ -74,10 +77,43 @@ export const freelancePayrollBatchesTable = pgTable(
   (t) => [index("freelance_payroll_batch_source_idx").on(t.sourceBatchId)],
 );
 
+export const freelancePayrollGroupsTable = pgTable(
+  "freelance_payroll_groups",
+  {
+    id: serial("id").primaryKey(),
+    categoryId: integer("category_id")
+      .notNull()
+      .references(() => freelanceCategoriesTable.id),
+    reference: text("reference").notNull(),
+    referenceKey: text("reference_key").notNull(),
+    year: integer("year").notNull(),
+    month: integer("month").notNull(),
+  },
+  (t) => [
+    check(
+      "freelance_payroll_groups_year_check",
+      sql`${t.year} BETWEEN 2000 AND 2100`,
+    ),
+    check(
+      "freelance_payroll_groups_month_check",
+      sql`${t.month} BETWEEN 1 AND 12`,
+    ),
+    unique("freelance_payroll_group_scope_key").on(
+      t.categoryId,
+      t.referenceKey,
+      t.year,
+      t.month,
+    ),
+  ],
+);
+
 export const freelancePayrollTable = pgTable(
   "freelance_payroll",
   {
     id: serial("id").primaryKey(),
+    groupId: integer("group_id").references(
+      () => freelancePayrollGroupsTable.id,
+    ),
     batchId: integer("batch_id").references(
       () => freelancePayrollBatchesTable.id,
     ),
@@ -110,5 +146,6 @@ export const freelancePayrollTable = pgTable(
     uniqueIndex("freelance_payroll_source_key_idx").on(t.sourceKey),
     index("freelance_payroll_year_idx").on(t.year),
     index("freelance_payroll_batch_idx").on(t.batchId),
+    index("freelance_payroll_group_idx").on(t.groupId),
   ],
 );

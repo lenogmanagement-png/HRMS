@@ -13,6 +13,13 @@ import {
   type PayrollRegisterFilters,
 } from "./freelance-payroll-register";
 
+import {
+  payrollPeriod,
+  payrollSummaryCells,
+  payrollSummaryColumnStyles,
+  payrollSummaryHeaders,
+} from "./freelance-payroll-summary";
+
 const title = "Independent Contractor Payroll Report";
 const margin = { top: 12, right: 12, bottom: 15, left: 12 };
 const headingColor: [number, number, number] = [15, 36, 60];
@@ -53,7 +60,7 @@ export function createPayrollRegisterPdf(
 ) {
   const doc = new jsPDF({
     orientation: "landscape",
-    format: "a4",
+    format: "a3",
     compress: true,
   });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -82,7 +89,7 @@ export function createPayrollRegisterPdf(
   const brandX = margin.left + (logo ? 18 : 0);
   doc
     .setFont("helvetica", "bold")
-    .setFontSize(10)
+    .setFontSize(13)
     .setTextColor(...mutedColor);
   doc.text("LENOG SDN BHD  |  LENOG HRMS", brandX, 14);
   doc.setFontSize(18).setTextColor(...headingColor);
@@ -178,19 +185,15 @@ export function createPayrollRegisterPdf(
   for (const [month, group] of [...months].sort(([a], [b]) => a - b)) {
     const monthName = PAYROLL_MONTHS[month - 1];
     for (const record of group) {
-      const { details } = record;
       const batch = record.batchId ? batchById.get(record.batchId) : undefined;
-      body.push([
-        ++rowNumber,
-        details.name,
-        details.nric,
-        record.categoryName,
-        monthName,
-        details.remark,
-        details.reference,
-        PAYROLL_STATUS_LABELS[getPayrollStatus(record, batch)],
-        money(record.grandTotal),
-      ]);
+      body.push(
+        payrollSummaryCells(record, ++rowNumber, [
+          record.categoryName,
+          record.details.reference,
+          payrollPeriod(record),
+          PAYROLL_STATUS_LABELS[getPayrollStatus(record, batch)],
+        ]),
+      );
     }
     if (months.size > 1) {
       const styles = {
@@ -199,14 +202,18 @@ export function createPayrollRegisterPdf(
         fontStyle: "bold" as const,
       };
       body.push([
-        { content: `${monthName} subtotal`, colSpan: 8, styles },
+        { content: `${monthName} subtotal`, colSpan: 11, styles },
         { content: money(totalPayroll(group)), styles },
+        { content: "", styles },
       ]);
     }
   }
   if (!body.length) {
     body.push([
-      { content: "No payroll entries match the selected filters.", colSpan: 9 },
+      {
+        content: "No payroll entries match the selected filters.",
+        colSpan: 13,
+      },
     ]);
   }
   autoTable(doc, {
@@ -217,8 +224,8 @@ export function createPayrollRegisterPdf(
     showHead: "everyPage",
     showFoot: "lastPage",
     styles: {
-      fontSize: 8,
-      cellPadding: 1.6,
+      fontSize: 9,
+      cellPadding: 1.8,
       overflow: "linebreak",
       valign: "top",
       textColor,
@@ -229,36 +236,17 @@ export function createPayrollRegisterPdf(
       textColor: headingColor,
       fontStyle: "bold",
     },
-    columnStyles: {
-      0: { cellWidth: 10, ...rightAligned },
-      1: { cellWidth: 36 },
-      2: { cellWidth: 29 },
-      3: { cellWidth: 37 },
-      4: { cellWidth: 22 },
-      5: { cellWidth: width - 219 },
-      6: { cellWidth: 33 },
-      7: { cellWidth: 23 },
-      8: { cellWidth: 29, ...rightAligned },
-    },
+    columnStyles: payrollSummaryColumnStyles(width),
     head: [
-      [{ content: "C. Individual payroll details", colSpan: 9 }],
-      [
-        "No.",
-        "Contractor / manpower",
-        "NRIC / ID",
-        "Contract / project",
-        "Payroll month",
-        "Work description / remarks",
-        "Reference",
-        "Payroll status",
-        { content: "Payroll amount", styles: rightAligned },
-      ],
+      [{ content: "C. Individual payroll details", colSpan: 13 }],
+      payrollSummaryHeaders,
     ],
     body,
     foot: [
       [
-        { content: "Grand total", colSpan: 8, styles: rightAligned },
+        { content: "Grand total", colSpan: 11, styles: rightAligned },
         { content: money(summary.amount), styles: rightAligned },
+        "",
       ],
     ],
   });

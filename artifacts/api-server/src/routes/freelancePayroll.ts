@@ -8,6 +8,7 @@ import {
   freelanceCategoriesTable as categories,
   freelanceProjectCodesTable as projectCodes,
   freelancePayrollTable as payroll,
+  freelancePayrollGroupsTable as groups,
   freelancePayrollBatchesTable as batches,
   usersTable,
   userSignaturesTable,
@@ -23,6 +24,10 @@ import {
   uniqueProjectCodes,
   type CategoryInput,
   payrollInputSchema,
+  payrollGroupScopeSchema,
+  PAYROLL_MONTHS,
+  type PayrollInput,
+  type PayrollGroupScope,
   roundMoney,
   type PayrollRecord,
   type PayrollWorkflow,
@@ -106,16 +111,28 @@ function publicCategory({
 }
 
 router.get(base, async (req, res) => {
-  const [people, refs, records, reports, detectedCodes] = await Promise.all([
+  const [people, refs, entries, reports, detectedCodes] = await Promise.all([
     db.select().from(manpower).orderBy(manpower.name),
     db.select().from(categories).orderBy(categories.name),
-    db.select().from(payroll).orderBy(desc(payroll.id)),
+    db
+      .select({ record: payroll, group: groups })
+      .from(payroll)
+      .leftJoin(groups, eq(payroll.groupId, groups.id))
+      .orderBy(desc(payroll.id)),
     db.select().from(batches).where(openBatch).orderBy(desc(batches.id)),
     db
       .select({ code: projectCodes.code })
       .from(projectCodes)
       .orderBy(projectCodes.key),
   ]);
+  const entryGroups = new Map(
+    entries.flatMap(({ group }) => {
+      if (!group) return [];
+      const { referenceKey: _key, ...scope } = group;
+      return [[group.id, scope] as const];
+    }),
+  );
+  const records = entries.map(({ record }) => record);
   const reportById = new Map(reports.map((batch) => [batch.id, batch]));
   const batchesWithPaidEntries = new Set(
     records.flatMap((record) =>
@@ -127,6 +144,7 @@ router.get(base, async (req, res) => {
   );
   res.json({
     manpower: people,
+    groups: [...entryGroups.values()],
     categories: refs.map(publicCategory),
     projectCodes: detectedCodes.map(({ code }) => code),
     records: records.map((record) => {
@@ -1321,116 +1339,423 @@ for (const [path, schema] of [
   });
 }
 
-async function categoryExists(categoryId: number, manpowerId: number) {
-  const [category, person] = await Promise.all([
-    db.select().from(categories).where(eq(categories.id, categoryId)),
-    db
-      .select({ id: manpower.id })
-      .from(manpower)
-      .where(eq(manpower.id, manpowerId)),
-  ]);
-  return person[0] ? category[0] : undefined;
+type PayrollTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type StoredPayroll = typeof payroll.$inferSelect;
+const lockEntryWrites = sql`SELECT pg_advisory_xact_lock(20261029, 1)`;
+const staleGroup =
+  "This payroll group changed. Close the editor, refresh the register, and reopen the group.";
+const lockedEntry =
+  "This payroll entry is locked by a payment batch or recorded payment. Use the existing batch correction process before changing it.";
+
+function payrollScopeKey(
+  p: Pick<PayrollInput, "reference" | "year" | "month">,
+) {
+  return JSON.stringify([projectCodeKey(p.reference), p.year, p.month]);
 }
-router.post(`${base}/records`, async (req, res) => {
-  const parsed = payrollInputSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: z.prettifyError(parsed.error) });
-    return;
-  }
-  const p = parsed.data,
-    category = await categoryExists(p.categoryId, p.manpowerId);
-  if (!category) {
-    res
-      .status(400)
-      .json({ error: "Select an existing manpower record and category." });
-    return;
-  }
+
+function payrollNric(nric: string) {
+  const key = nric.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  return /^(na|none|nil|pending|tba|tbc)$/.test(key) ? "" : key;
+}
+
+function samePayrollPerson(
+  a: Pick<PayrollInput, "manpowerId" | "nric">,
+  b: Pick<PayrollInput, "manpowerId" | "nric">,
+) {
+  return (
+    a.manpowerId === b.manpowerId ||
+    Boolean(payrollNric(a.nric) && payrollNric(a.nric) === payrollNric(b.nric))
+  );
+}
+
+async function matchingPeriod(
+  tx: PayrollTransaction,
+  scope: PayrollGroupScope,
+) {
+  const candidates = await tx
+    .select({ id: payroll.id, details: payroll.details })
+    .from(payroll)
+    .where(
+      and(
+        eq(payroll.year, scope.year),
+        sql`${payroll.details}->>'month' = ${String(scope.month)}`,
+      ),
+    );
+  const key = payrollScopeKey(scope);
+  return candidates.filter(({ details }) => payrollScopeKey(details) === key);
+}
+
+const duplicateEntry = (p: PayrollInput, id?: number) =>
+  `Potential duplicate payroll for ${p.name} in ${PAYROLL_MONTHS[p.month - 1]} ${p.year} under reference "${p.reference}". ${id ? `Review register entry #${id} before saving.` : "Select each manpower only once."}`;
+
+function entryValues(p: PayrollInput, categoryName: string, actor: number) {
   const amounts = calculatePayroll(p);
-  const [row] = await db
-    .insert(payroll)
-    .values({
-      manpowerId: p.manpowerId,
-      categoryId: p.categoryId,
-      categoryName: category.name,
-      details: p,
-      year: p.year,
-      subtotal: amounts.subtotal.toFixed(2),
-      grandTotal: amounts.grandTotal.toFixed(2),
-      createdBy: req.user!.id,
-      updatedBy: req.user!.id,
-    })
-    .returning();
-  res.status(201).json(row);
-});
-router.put(`${base}/records/:id`, async (req, res) => {
-  const id = idSchema.safeParse(req.params.id),
-    version = versionSchema.safeParse(req.body?.version),
-    parsed = payrollInputSchema.safeParse(req.body?.input);
-  if (!id.success || !version.success || !parsed.success) {
-    res.status(400).json({
-      error: parsed.success
-        ? "Invalid record or version."
-        : z.prettifyError(parsed.error),
-    });
-    return;
-  }
-  const p = parsed.data,
-    category = await categoryExists(p.categoryId, p.manpowerId);
-  if (!category) {
-    res
-      .status(400)
-      .json({ error: "Select an existing manpower record and category." });
-    return;
-  }
-  const amounts = calculatePayroll(p);
-  const [row] = await db
+  return {
+    manpowerId: p.manpowerId,
+    categoryId: p.categoryId,
+    categoryName,
+    year: p.year,
+    subtotal: amounts.subtotal.toFixed(2),
+    grandTotal: amounts.grandTotal.toFixed(2),
+    updatedBy: actor,
+  };
+}
+
+async function updateEntry(
+  tx: PayrollTransaction,
+  record: StoredPayroll,
+  input: PayrollInput,
+  categoryName: string,
+  actor: number,
+) {
+  const [row] = await tx
     .update(payroll)
     .set({
-      manpowerId: p.manpowerId,
-      categoryId: p.categoryId,
-      categoryName: category.name,
-      details: sql`${payroll.details} || ${JSON.stringify(p)}::jsonb`,
-      year: p.year,
-      subtotal: amounts.subtotal.toFixed(2),
-      grandTotal: amounts.grandTotal.toFixed(2),
-      version: version.data + 1,
-      updatedBy: req.user!.id,
+      ...entryValues(input, categoryName, actor),
+      details: { ...record.details, ...input },
+      version: record.version + 1,
       updatedAt: new Date(),
       approvedBy: null,
       approvedByName: null,
       approvedAt: null,
     })
-    .where(
-      and(
-        eq(payroll.id, id.data),
-        eq(payroll.version, version.data),
-        or(
-          isNull(payroll.batchId),
-          req.user!.isPayrollHr
-            ? sql`(${payroll.details}->'workbookPayment'->>'status') IS DISTINCT FROM 'DONE'
-              AND EXISTS (
-                SELECT 1 FROM ${batches}
-                WHERE ${batches.id} = ${payroll.batchId}
-                  AND ${openBatch}
-                  AND ${batches.workflow}->>'rejected' IS NOT NULL
-                  AND ${batches.workflow}->>'finalised' IS NULL
-                  AND ${batches.workflow}->>'paymentConfirmed' IS NULL
-                  AND ${batches.paymentStatus} <> 'DONE'
-              )`
-            : undefined,
-        ),
-      ),
-    )
+    .where(eq(payroll.id, record.id))
     .returning();
-  if (!row) {
-    res.status(409).json({
-      error:
-        "This payroll changed, was removed, or is locked by its batch. Refresh before editing.",
-    });
-    return;
-  }
-  res.json(withoutLegacyPayment(row));
-});
+  return withoutLegacyPayment(row);
+}
+
+async function mayEditEntry(
+  tx: PayrollTransaction,
+  record: StoredPayroll,
+  isHr: boolean,
+) {
+  if (record.details.workbookPayment?.status === "DONE") return false;
+  if (record.batchId === null) return true;
+  if (!isHr) return false;
+  const [batch] = await tx
+    .select()
+    .from(batches)
+    .where(eq(batches.id, record.batchId));
+  return isRecoverySource(batch);
+}
+
+function canRemoveEntry(record: StoredPayroll) {
+  return (
+    record.batchId === null && record.details.workbookPayment?.status !== "DONE"
+  );
+}
+
+const groupPayload = z
+  .object({
+    scope: payrollGroupScopeSchema,
+    base: z
+      .array(z.object({ id: idSchema, version: versionSchema }).strict())
+      .max(1000)
+      .optional(),
+    entries: z
+      .array(
+        z
+          .object({ id: idSchema.optional(), input: payrollInputSchema })
+          .strict(),
+      )
+      .max(1000),
+  })
+  .strict();
+
+for (const method of ["post", "put"] as const) {
+  router[method](
+    `${base}/groups${method === "put" ? "/:id" : ""}`,
+    async (req, res) => {
+      const parsed = groupPayload.safeParse(req.body);
+      const id = idSchema.safeParse(
+        "id" in req.params ? req.params.id : undefined,
+      );
+      if (!parsed.success) {
+        res.status(400).json({ error: z.prettifyError(parsed.error) });
+        return;
+      }
+      const { scope, entries, base: original } = parsed.data;
+      const updating = method === "put";
+      if (
+        updating
+          ? !id.success || !original
+          : original ||
+            !entries.length ||
+            entries.some((row) => row.id !== undefined)
+      ) {
+        res.status(400).json({
+          error: "Provide a valid group and its current register entries.",
+        });
+        return;
+      }
+      if (
+        entries.some(
+          ({ input }) =>
+            input.categoryId !== scope.categoryId ||
+            payrollScopeKey(input) !== payrollScopeKey(scope),
+        )
+      ) {
+        res.status(400).json({
+          error:
+            "All manpower must share the group's contract, reference and payroll period.",
+        });
+        return;
+      }
+      const actor = req.user!;
+      const result = await db.transaction(async (tx) => {
+        await tx.execute(lockEntryWrites);
+        await tx.execute(lockBatchDecisions);
+        const [category] = await tx
+          .select()
+          .from(categories)
+          .where(eq(categories.id, scope.categoryId));
+        if (!category)
+          return {
+            status: 400,
+            error: "Select an existing contract or project.",
+          };
+        const [group] = await tx
+          .select()
+          .from(groups)
+          .where(
+            and(
+              eq(groups.categoryId, scope.categoryId),
+              eq(groups.referenceKey, projectCodeKey(scope.reference)),
+              eq(groups.year, scope.year),
+              eq(groups.month, scope.month),
+            ),
+          );
+        if (!updating && group)
+          return {
+            status: 409,
+            error:
+              "A payroll group already exists for this contract, reference and period. Open the existing group to add manpower.",
+          };
+        if (updating && group?.id !== id.data)
+          return { status: 409, error: staleGroup };
+        const current = group
+          ? await tx
+              .select()
+              .from(payroll)
+              .where(eq(payroll.groupId, group.id))
+              .orderBy(asc(payroll.id))
+              .for("update")
+          : [];
+        const byId = new Map(current.map((row) => [row.id, row]));
+        const versions = new Map(original?.map((row) => [row.id, row.version]));
+        const kept = new Set(
+          entries.flatMap((entry) =>
+            entry.id === undefined ? [] : [entry.id],
+          ),
+        );
+        if (
+          versions.size !== current.length ||
+          versions.size !== (original?.length ?? 0) ||
+          current.some((row) => versions.get(row.id) !== row.version) ||
+          kept.size !==
+            entries.filter((entry) => entry.id !== undefined).length ||
+          [...kept].some((entryId) => !byId.has(entryId))
+        ) {
+          return { status: 409, error: staleGroup };
+        }
+        const removed = current.filter((row) => !kept.has(row.id));
+        if (removed.some((row) => !canRemoveEntry(row)))
+          return { status: 409, error: lockedEntry };
+        const reference = group?.reference ?? scope.reference;
+        const changes = entries.map(({ id: entryId, input }) => {
+          const row = entryId === undefined ? undefined : byId.get(entryId);
+          const normalized = { ...input, reference };
+          return {
+            row,
+            input: normalized,
+            changed:
+              !row ||
+              Object.entries(normalized).some(
+                ([key, value]) =>
+                  row.details[key as keyof PayrollInput] !== value,
+              ),
+          };
+        });
+        for (const { row, changed } of changes) {
+          if (
+            row &&
+            changed &&
+            !(await mayEditEntry(tx, row, actor.isPayrollHr))
+          ) {
+            return { status: 409, error: lockedEntry };
+          }
+        }
+        const ids = [...new Set(entries.map(({ input }) => input.manpowerId))];
+        const people = ids.length
+          ? await tx.select().from(manpower).where(inArray(manpower.id, ids))
+          : [];
+        if (people.length !== ids.length)
+          return {
+            status: 400,
+            error: "Select existing manpower for each payroll entry.",
+          };
+        const others = (await matchingPeriod(tx, scope)).filter(
+          (row) => !kept.has(row.id),
+        );
+        for (const [index, change] of changes.entries()) {
+          const input = change.input;
+          const other = changes.find(
+            (candidate, i) =>
+              index !== i && samePayrollPerson(input, candidate.input),
+          );
+          if (other)
+            return { status: 409, error: duplicateEntry(input, other.row?.id) };
+          if (
+            !change.row ||
+            change.row.manpowerId !== input.manpowerId ||
+            payrollNric(change.row.details.nric) !== payrollNric(input.nric)
+          ) {
+            const duplicate = others.find((candidate) =>
+              samePayrollPerson(input, candidate.details),
+            );
+            if (duplicate)
+              return {
+                status: 409,
+                error: duplicateEntry(input, duplicate.id),
+              };
+          }
+        }
+        const [savedGroup] = group
+          ? [group]
+          : await tx
+              .insert(groups)
+              .values({
+                ...scope,
+                referenceKey: projectCodeKey(scope.reference),
+              })
+              .returning();
+        if (removed.length)
+          await tx.delete(payroll).where(
+            inArray(
+              payroll.id,
+              removed.map((row) => row.id),
+            ),
+          );
+        for (const { row, input, changed } of changes) {
+          if (row) {
+            if (changed)
+              await updateEntry(tx, row, input, row.categoryName, actor.id);
+          } else {
+            await tx.insert(payroll).values({
+              ...entryValues(input, category.name, actor.id),
+              groupId: savedGroup.id,
+              details: input,
+              createdBy: actor.id,
+            });
+          }
+        }
+        if (!entries.length)
+          await tx.delete(groups).where(eq(groups.id, savedGroup.id));
+        return { id: savedGroup.id };
+      });
+      if ("error" in result) {
+        res.status(result.status ?? 409).json({ error: result.error });
+        return;
+      }
+      res.status(updating ? 200 : 201).json(result);
+    },
+  );
+}
+
+for (const method of ["post", "put"] as const) {
+  router[method](
+    `${base}/records${method === "put" ? "/:id" : ""}`,
+    async (req, res) => {
+      const updating = method === "put";
+      const id = idSchema.safeParse(
+        "id" in req.params ? req.params.id : undefined,
+      );
+      const version = versionSchema.safeParse(req.body?.version);
+      const parsed = payrollInputSchema.safeParse(
+        updating ? req.body?.input : req.body,
+      );
+      if (!parsed.success || (updating && (!id.success || !version.success))) {
+        res.status(400).json({
+          error: parsed.success
+            ? "Invalid record or version."
+            : z.prettifyError(parsed.error),
+        });
+        return;
+      }
+      const input = parsed.data;
+      const actor = req.user!;
+      const result = await db.transaction(async (tx) => {
+        await tx.execute(lockEntryWrites);
+        if (updating) await tx.execute(lockBatchDecisions);
+        const [record] = updating
+          ? await tx
+              .select()
+              .from(payroll)
+              .where(eq(payroll.id, id.data!))
+              .for("update")
+          : [];
+        if (updating && (!record || record.version !== version.data)) {
+          return {
+            status: 409,
+            error:
+              "This payroll changed or was removed. Refresh before editing.",
+          };
+        }
+        if (record?.groupId)
+          return {
+            status: 409,
+            error: "Open the payroll group to edit this entry.",
+          };
+        if (record && !(await mayEditEntry(tx, record, actor.isPayrollHr)))
+          return { status: 409, error: lockedEntry };
+        const [category] = await tx
+          .select()
+          .from(categories)
+          .where(eq(categories.id, input.categoryId));
+        const [person] = await tx
+          .select({ id: manpower.id })
+          .from(manpower)
+          .where(eq(manpower.id, input.manpowerId));
+        if (!category || !person)
+          return {
+            status: 400,
+            error: "Select an existing manpower record and category.",
+          };
+        if (
+          !record ||
+          payrollScopeKey(record.details) !== payrollScopeKey(input) ||
+          record.manpowerId !== input.manpowerId ||
+          payrollNric(record.details.nric) !== payrollNric(input.nric)
+        ) {
+          const duplicate = (await matchingPeriod(tx, input)).find(
+            (row) =>
+              row.id !== record?.id && samePayrollPerson(row.details, input),
+          );
+          if (duplicate)
+            return { status: 409, error: duplicateEntry(input, duplicate.id) };
+        }
+        if (record)
+          return {
+            row: await updateEntry(tx, record, input, category.name, actor.id),
+          };
+        const [row] = await tx
+          .insert(payroll)
+          .values({
+            ...entryValues(input, category.name, actor.id),
+            details: input,
+            createdBy: actor.id,
+          })
+          .returning();
+        return { row };
+      });
+      if ("error" in result) {
+        res.status(result.status ?? 409).json({ error: result.error });
+        return;
+      }
+      res.status(updating ? 200 : 201).json(result.row);
+    },
+  );
+}
 // Retire the old action explicitly so stale clients cannot approve register lines.
 router.post(`${base}/records/:id/approve`, (_req, res) => {
   res.status(410).json({
@@ -1452,13 +1777,15 @@ router.delete(`${base}/records/:id`, async (req, res) => {
         eq(payroll.id, id.data),
         eq(payroll.version, version.data),
         isNull(payroll.batchId),
+        isNull(payroll.groupId),
+        sql`(${payroll.details}->'workbookPayment'->>'status') IS DISTINCT FROM 'DONE'`,
       ),
     )
     .returning({ id: payroll.id });
   if (!removed.length) {
     res.status(409).json({
       error:
-        "This payroll changed, was removed, or belongs to a batch. Batched entries are locked against deletion.",
+        "This payroll changed, was removed, is locked by payment, or belongs to a payroll group. Use the group editor to remove grouped entries.",
     });
     return;
   }
@@ -1556,7 +1883,7 @@ router.post(`${base}/import`, async (req, res) => {
   const data = parsed.data;
   const result = await db.transaction(async (tx) => {
     // Serialize imports to prevent duplicate directory entries under simultaneous uploads.
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(20261029, 1)`);
+    await tx.execute(lockEntryWrites);
     const people = new Map(
       (await tx.select().from(manpower)).map((p) => [identity(p), p]),
     );
@@ -1615,6 +1942,26 @@ router.post(`${base}/import`, async (req, res) => {
           .orderBy(asc(payroll.id))
           .for("update")
       : [];
+    // Keep source-key import reconciliation independent of manual payroll, but
+    // flag overlapping grouped lines for review instead of inserting a duplicate.
+    const groupedByPeriod = new Map<string, StoredLine[]>();
+    if (years.length) {
+      const grouped = await tx
+        .select()
+        .from(payroll)
+        .where(
+          and(
+            inArray(payroll.year, years),
+            sql`${payroll.groupId} IS NOT NULL`,
+          ),
+        );
+      for (const row of grouped) {
+        const key = payrollScopeKey(row.details);
+        const matching = groupedByPeriod.get(key) ?? [];
+        matching.push(row);
+        groupedByPeriod.set(key, matching);
+      }
+    }
     const byKey = new Map<string, StoredLine>();
     for (const row of existing) {
       if (row.sourceKey) byKey.set(row.sourceKey, row);
@@ -1779,6 +2126,14 @@ router.post(`${base}/import`, async (req, res) => {
         manpowerId: person.id,
         categoryId: category.id,
       });
+      if (
+        groupedByPeriod
+          .get(payrollScopeKey(details))
+          ?.some((row) => samePayrollPerson(row.details, details))
+      ) {
+        needsReview++;
+        continue;
+      }
       const amounts = calculatePayroll(details);
       const inserted = await tx
         .insert(payroll)

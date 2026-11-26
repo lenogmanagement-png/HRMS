@@ -5,7 +5,8 @@ export const payrollStorageCheckSql = `
     VALUES
       ('freelance_manpower', ARRAY['id']),
       ('freelance_categories', ARRAY['id', 'is_project', 'project_codes']),
-      ('freelance_payroll', ARRAY['id', 'batch_id']),
+      ('freelance_payroll', ARRAY['id', 'batch_id', 'group_id']),
+      ('freelance_payroll_groups', ARRAY['id', 'category_id', 'reference', 'reference_key', 'year', 'month']),
       ('freelance_payroll_batches', ARRAY[
         'id', 'payment_status', 'payment_date', 'version', 'updated_by',
         'updated_at', 'approved_by', 'approved_by_name', 'approved_at',

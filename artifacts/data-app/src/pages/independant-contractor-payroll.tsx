@@ -28,6 +28,8 @@ import { useCanWrite } from "@/components/module-scope";
 import { useToast } from "@/hooks/use-toast";
 import {
   PAYROLL_MONTHS,
+  payrollHours,
+  type PayrollGroup,
   getPayrollStatus,
   getRecordPaymentDate,
   projectCodeKey,
@@ -45,6 +47,7 @@ import {
   saveManpower,
   saveCategory,
   savePayroll,
+  savePayrollGroup,
   deletePayroll,
   importPayroll,
   type PayrollRecord,
@@ -58,6 +61,7 @@ import {
 } from "@/lib/freelance-payroll-excel";
 import {
   PayrollEntryDialog,
+  PayrollGroupDialog,
   ManpowerDialog,
   CategoryDialog,
   payrollMoney as money,
@@ -75,8 +79,19 @@ import {
 } from "@/components/freelance-payroll-batches";
 
 const th =
-  "px-3 py-2.5 text-left text-[11px] font-semibold text-muted-foreground whitespace-nowrap";
+  "px-3 py-2.5 text-[11px] font-semibold text-muted-foreground whitespace-nowrap";
 const td = "px-3 py-2.5 text-xs align-top";
+const numericCell = `${td} text-right tabular-nums whitespace-nowrap`;
+const payrollRegisterNumericHeaders = [
+  "Rate per Hour / Lump Sum (RM)",
+  "Total 1.0x Hours",
+  "Total 1.5x Hours",
+  "Total 2.0x Hours",
+  "Subtotal (RM)",
+  "Adjustment 1 (RM)",
+  "Adjustment 2 (RM)",
+  "Grand Total (RM)",
+];
 const canAddToBatch = (row: PayrollRecord) =>
   !row.batchId && getPayrollStatus(row) === "PENDING";
 function Empty({ children }: { children: ReactNode }) {
@@ -88,10 +103,12 @@ function Empty({ children }: { children: ReactNode }) {
 }
 function SummaryTable({
   headers,
+  numericHeaders = [],
   children,
   label = "Payroll table",
 }: {
   headers: string[];
+  numericHeaders?: string[];
   children: ReactNode;
   label?: string;
 }) {
@@ -105,7 +122,7 @@ function SummaryTable({
                 className={
                   h === "Select"
                     ? "w-12 min-w-12 max-w-12 px-2 py-2.5 text-center text-[11px] font-semibold text-muted-foreground"
-                    : th
+                    : `${th} ${numericHeaders.includes(h) ? "text-right" : "text-left"}`
                 }
                 key={h}
               >
@@ -172,6 +189,8 @@ export default function IndependantContractorPayroll() {
     categories = query.data?.categories ?? [],
     records = query.data?.records ?? [];
   const batches = query.data?.batches ?? [];
+  const groups = query.data?.groups ?? [];
+  const groupById = new Map(groups.map((group) => [group.id, group]));
   const batchById = useMemo(
     () => new Map(batches.map((batch) => [batch.id, batch])),
     [query.data],
@@ -209,6 +228,10 @@ export default function IndependantContractorPayroll() {
     if (projectCode && !effectiveProjectCode) setProjectCode("");
   }, [projectCode, effectiveProjectCode]);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [entryChoice, setEntryChoice] = useState(false);
+  const [groupEditing, setGroupEditing] = useState<PayrollGroup | "new" | null>(
+    null,
+  );
   const [editing, setEditing] = useState<PayrollRecord | "new" | null>(null),
     [personEditing, setPersonEditing] = useState<Manpower | "new" | null>(null),
     [categoryEditing, setCategoryEditing] = useState<
@@ -440,7 +463,7 @@ export default function IndependantContractorPayroll() {
                   description:
                     "Save their details, then create a payroll entry.",
                 });
-              } else setEditing("new");
+              } else setEntryChoice(true);
             }}
           >
             <Plus className="w-4 h-4 mr-1.5" />
@@ -822,160 +845,187 @@ export default function IndependantContractorPayroll() {
                 </p>
                 <SummaryTable
                   label="Payroll register table"
+                  numericHeaders={payrollRegisterNumericHeaders}
                   headers={[
                     "Select",
                     "Manpower",
                     "Contract / Reference",
-                    "Pay details",
-                    "Grand total",
-                    "Payroll period",
-                    "Payroll status",
+                    ...payrollRegisterNumericHeaders,
+                    "Remark",
+                    "Pay Period",
+                    "Payroll Status",
                     "Actions",
                   ]}
                 >
-                  {shown.map((r) => (
-                    <tr key={r.id} className="hover:bg-muted/20">
-                      <td className="w-12 min-w-12 max-w-12 px-2 py-2.5 text-center align-top">
-                        <input
-                          type="checkbox"
-                          aria-label={`Select payroll ${r.id}`}
-                          checked={selected.has(r.id)}
-                          disabled={!canWrite || busy || !canAddToBatch(r)}
-                          title={
-                            r.batchId
-                              ? `Included in batch ${payrollBatchNumber(r.batchId)}`
-                              : getPayrollStatus(r) === "DONE"
-                                ? "Payment is already done"
-                                : "Select for a batch report"
-                          }
-                          onChange={(e) =>
-                            setSelected((s) => {
-                              const n = new Set(s);
-                              if (e.target.checked) n.add(r.id);
-                              else n.delete(r.id);
-                              return n;
-                            })
-                          }
-                        />
-                        {r.batchId && (
-                          <button
-                            className="mx-auto mt-1 flex h-4 w-4 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-                            aria-label={`View payroll batch ${payrollBatchNumber(r.batchId)}`}
-                            title={`Included in ${payrollBatchNumber(r.batchId)}`}
-                            onClick={() => {
-                              setTab("batches");
-                              const batch = batches.find(
-                                (batch) => batch.id === r.batchId,
-                              );
-                              if (batch) openBatch(batch.id);
-                            }}
-                          >
-                            <span
-                              aria-hidden="true"
-                              className="h-2.5 w-2.5 rounded-full bg-emerald-500 dark:bg-emerald-400"
-                            />
-                          </button>
-                        )}
-                      </td>
-                      <td className={`${td} min-w-44`}>
-                        <p className="font-medium">{r.details.name}</p>
-                        <p className="text-muted-foreground mt-1">
-                          {r.details.position}
-                        </p>
-                        <p className="text-muted-foreground">
-                          {r.details.bankName} · {r.details.bankAccount}
-                        </p>
-                      </td>
-                      <td className={`${td} min-w-44`}>
-                        <p>{r.categoryName}</p>
-                        <p className="font-medium mt-1">
-                          {r.details.reference}
-                        </p>
-                        <p className="text-muted-foreground">
-                          PIC: {r.details.pic}
-                        </p>
-                      </td>
-                      <td className={`${td} min-w-36`}>
-                        <p>
-                          {r.details.mode === "hourly"
-                            ? `${money(r.details.rate)} / hour`
-                            : "Lump sum"}
-                        </p>
-                        {r.details.mode === "hourly" && (
-                          <p className="text-muted-foreground">
-                            1× {r.details.hours1} · 1.5× {r.details.hours15} ·
-                            2× {r.details.hours2}
-                          </p>
-                        )}
-                        <p className="text-muted-foreground">
-                          Subtotal: {money(r.subtotal)}
-                        </p>
-                        {(r.details.adjustment !== 0 ||
-                          r.details.adjustment2 !== 0) && (
-                          <p className="text-muted-foreground">
-                            Adjustments:{" "}
-                            {money(
-                              r.details.adjustment + r.details.adjustment2,
-                            )}
-                          </p>
-                        )}
-                      </td>
-                      <td className={`${td} font-semibold whitespace-nowrap`}>
-                        {money(r.grandTotal)}
-                      </td>
-                      <td className={`${td} whitespace-nowrap`}>
-                        <p className="text-muted-foreground">
-                          {PAYROLL_MONTHS[r.details.month - 1]} {r.details.year}
-                        </p>
-                      </td>
-                      <td className={`${td} min-w-36`}>
-                        <Status
-                          record={r}
-                          batch={
-                            r.batchId ? batchById.get(r.batchId) : undefined
-                          }
-                        />
-                      </td>
-                      <td className={td}>
-                        <div className="flex gap-1">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7"
-                            title={
-                              r.batchId && !r.recoverable
-                                ? "This batch locks the payroll entry"
-                                : "Edit payroll"
-                            }
-                            aria-label={`Edit payroll ${r.id}`}
-                            disabled={
-                              !canWrite ||
-                              busy ||
-                              Boolean(r.batchId && !r.recoverable)
-                            }
-                            onClick={() => setEditing(r)}
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7 text-destructive"
+                  {shown.map((r) => {
+                    const group = r.groupId
+                      ? groupById.get(r.groupId)
+                      : undefined;
+                    const paid = r.workbookPayment?.status === "DONE";
+                    return (
+                      <tr key={r.id} className="hover:bg-muted/20">
+                        <td className="w-12 min-w-12 max-w-12 px-2 py-2.5 text-center align-top">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select payroll ${r.id}`}
+                            checked={selected.has(r.id)}
+                            disabled={!canWrite || busy || !canAddToBatch(r)}
                             title={
                               r.batchId
-                                ? "Done payroll cannot be deleted"
-                                : "Delete payroll"
+                                ? `Included in batch ${payrollBatchNumber(r.batchId)}`
+                                : getPayrollStatus(r) === "DONE"
+                                  ? "Payment is already done"
+                                  : "Select for a batch report"
                             }
-                            aria-label={`Delete payroll ${r.id}`}
-                            disabled={!canWrite || busy || Boolean(r.batchId)}
-                            onClick={() => setConfirmation({ rows: [r] })}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
+                            onChange={(e) =>
+                              setSelected((s) => {
+                                const n = new Set(s);
+                                if (e.target.checked) n.add(r.id);
+                                else n.delete(r.id);
+                                return n;
+                              })
+                            }
+                          />
+                          {r.batchId && (
+                            <button
+                              className="mx-auto mt-1 flex h-4 w-4 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                              aria-label={`View payroll batch ${payrollBatchNumber(r.batchId)}`}
+                              title={`Included in ${payrollBatchNumber(r.batchId)}`}
+                              onClick={() => {
+                                setTab("batches");
+                                const batch = batches.find(
+                                  (batch) => batch.id === r.batchId,
+                                );
+                                if (batch) openBatch(batch.id);
+                              }}
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="h-2.5 w-2.5 rounded-full bg-emerald-500 dark:bg-emerald-400"
+                              />
+                            </button>
+                          )}
+                        </td>
+                        <td className={`${td} min-w-44`}>
+                          <p className="font-medium">{r.details.name}</p>
+                          <p className="text-muted-foreground mt-1">
+                            {r.details.position}
+                          </p>
+                          <p className="text-muted-foreground">
+                            {r.details.bankName} · {r.details.bankAccount}
+                          </p>
+                        </td>
+                        <td className={`${td} min-w-44`}>
+                          <p>{r.categoryName}</p>
+                          <p className="font-medium mt-1">
+                            {r.details.reference}
+                          </p>
+                          <p className="text-muted-foreground">
+                            PIC: {r.details.pic}
+                          </p>
+                          {group && (
+                            <Button
+                              type="button"
+                              variant="link"
+                              className="h-auto p-0 mt-1 text-xs"
+                              aria-label={`Edit payroll group ${group.id} for ${r.details.name}`}
+                              disabled={!canWrite || busy}
+                              onClick={() => setGroupEditing(group)}
+                            >
+                              Payroll group #{group.id}
+                            </Button>
+                          )}
+                        </td>
+                        <td className={numericCell}>
+                          {r.details.mode === "hourly"
+                            ? `${money(r.details.rate)}/hour`
+                            : money(r.details.lumpSum)}
+                        </td>
+                        {payrollHours(r.details).map((hours, index) => (
+                          <td key={index} className={numericCell}>
+                            {hours}
+                          </td>
+                        ))}
+                        <td className={numericCell}>{money(r.subtotal)}</td>
+                        <td className={numericCell}>
+                          {money(r.details.adjustment ?? 0)}
+                        </td>
+                        <td className={numericCell}>
+                          {money(r.details.adjustment2 ?? 0)}
+                        </td>
+                        <td className={`${numericCell} font-semibold`}>
+                          {money(r.grandTotal)}
+                        </td>
+                        <td
+                          className={`${td} min-w-48 max-w-72 whitespace-pre-wrap text-left [overflow-wrap:anywhere]`}
+                        >
+                          {r.details.remark || "-"}
+                        </td>
+                        <td className={`${td} whitespace-nowrap`}>
+                          <p className="text-muted-foreground">
+                            {PAYROLL_MONTHS[r.details.month - 1]}{" "}
+                            {r.details.year}
+                          </p>
+                        </td>
+                        <td className={`${td} min-w-36`}>
+                          <Status
+                            record={r}
+                            batch={
+                              r.batchId ? batchById.get(r.batchId) : undefined
+                            }
+                          />
+                        </td>
+                        <td className={td}>
+                          <div className="flex gap-1">
+                            {!group && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7"
+                                title={
+                                  paid || (r.batchId && !r.recoverable)
+                                    ? "This batch locks the payroll entry"
+                                    : "Edit payroll"
+                                }
+                                aria-label={`Edit payroll ${r.id}`}
+                                disabled={
+                                  !canWrite ||
+                                  busy ||
+                                  paid ||
+                                  Boolean(r.batchId && !r.recoverable)
+                                }
+                                onClick={() => setEditing(r)}
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </Button>
+                            )}
+                            {!group && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-destructive"
+                                title={
+                                  r.batchId
+                                    ? "Done payroll cannot be deleted"
+                                    : "Delete payroll"
+                                }
+                                aria-label={`Delete payroll ${r.id}`}
+                                disabled={
+                                  !canWrite ||
+                                  busy ||
+                                  paid ||
+                                  Boolean(r.batchId)
+                                }
+                                onClick={() => setConfirmation({ rows: [r] })}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </SummaryTable>
                 {!filtered.length && (
                   <Empty>
@@ -1210,6 +1260,74 @@ export default function IndependantContractorPayroll() {
             </TabsContent>
           </Tabs>
         </>
+      )}
+      {entryChoice && (
+        <Dialog open onOpenChange={setEntryChoice}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>New payroll</DialogTitle>
+              <DialogDescription>
+                Choose how many manpower to enter.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                onClick={() => {
+                  setEntryChoice(false);
+                  setEditing("new");
+                }}
+              >
+                Single manpower
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setEntryChoice(false);
+                  setGroupEditing("new");
+                }}
+              >
+                Multiple manpower
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+      {groupEditing && (
+        <PayrollGroupDialog
+          key={groupEditing === "new" ? "new" : groupEditing.id}
+          group={groupEditing === "new" ? undefined : groupEditing}
+          groups={groups}
+          records={
+            groupEditing === "new"
+              ? []
+              : records
+                  .filter((row) => row.groupId === groupEditing.id)
+                  .sort((a, b) => a.id - b.id)
+          }
+          people={people}
+          categories={categories}
+          year={year}
+          busy={busy}
+          onOpenGroup={setGroupEditing}
+          onClose={() => setGroupEditing(null)}
+          onSave={async (payload) => {
+            await mutate(async () => {
+              try {
+                await savePayrollGroup(
+                  payload,
+                  groupEditing === "new" ? undefined : groupEditing.id,
+                );
+              } catch (error) {
+                // Refresh group matches and register versions after a rejected save.
+                await qc.invalidateQueries({ queryKey: ["freelance-payroll"] });
+                throw error;
+              }
+            }, "Payroll group saved");
+            setYear(payload.scope.year);
+            setTab("register");
+            setGroupEditing(null);
+          }}
+        />
       )}
       {editing && (
         <PayrollEntryDialog
@@ -1486,7 +1604,7 @@ export default function IndependantContractorPayroll() {
                       const result = await importPayroll(preview.data);
                       toast({
                         title: `${result.added} payroll entries imported`,
-                        description: `${result.paymentsUpdated} existing payments updated; ${result.skipped} unchanged rows; ${result.needsReview} unmatched or ambiguous rows to review.`,
+                        description: `${result.paymentsUpdated} existing payments updated; ${result.skipped} unchanged rows; ${result.needsReview} rows to review for missing, ambiguous, or overlapping payroll entries.`,
                       });
                     }, "Workbook import complete");
                     setPreview(null);

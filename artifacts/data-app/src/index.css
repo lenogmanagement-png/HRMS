@@ -733,27 +733,18 @@
     size: A4 landscape;
     margin: 5mm;
   }
-  /* The Payroll Summary is a wide grid of a variable number of workers, so it
-     prints like the MCS rather than like the one-sheet forms above: normal
-     flow (an absolutely positioned box is never fragmented, and everything
-     past page one would be dropped), landscape, and siblings taken out of the
-     layout by isolateForPrint so the browser doesn't shrink the whole app
-     page to fit the paper. No forced width or zoom — the table's own column
-     minimums fit inside a landscape page box, and letting the browser lay it
-     out avoids a magic scale that would need recalibrating whenever a column
-     is added or removed. */
   .payroll-summary-print-area {
-    page: payroll-a4;
+    page: payroll-a3;
     position: static !important;
     overflow: visible !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
-  /* Keep one worker's block on one sheet wherever it will fit. */
-  .payroll-summary-print-area tbody { break-inside: avoid; }
-  @page payroll-a4 {
-    size: A4 landscape;
-    margin: 5mm;
+  .payroll-summary-print-area tr,
+  .payroll-report-signatures { break-inside: avoid; }
+  @page payroll-a3 {
+    size: A3 landscape;
+    margin: 10mm;
   }
   .print\:hidden { display: none !important; }
   .print-only { display: block !important; }

@@ -91,6 +91,12 @@ try {
     "utf8",
   );
   await pool.query(projectCodeMigration);
+  await pool.query(
+    await readFile(
+      "lib/db/migrations/20261126_freelance_payroll_groups.sql",
+      "utf8",
+    ),
+  );
   routePool = new (dbRequire("pg").Pool)({
     connectionString: testDatabase.url,
     max: 5,
@@ -381,6 +387,7 @@ try {
     assert.equal((await call("/records", "POST", bad)).status, 400);
   const correction = await call("/records", "POST", {
     ...input,
+    reference: "QA-SRF-2026-CORRECTION",
     rate: 17,
     hours1: 103,
     hours15: 0,

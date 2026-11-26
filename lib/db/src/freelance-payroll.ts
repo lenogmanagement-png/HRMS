@@ -81,7 +81,7 @@ export function readWorkbookProjectCode(
   const code = projectCodeSchema.safeParse(value);
   return code.success ? code.data : undefined;
 }
-export const payrollInputSchema = z
+const payrollInputFields = z
   .object({
     manpowerId: z.number().int().positive(),
     categoryId: z.number().int().positive(),
@@ -105,8 +105,9 @@ export const payrollInputSchema = z
     month: z.number().int().min(1).max(12),
     scheduledPaymentDate: z.iso.date().nullable().optional(),
   })
-  .strict()
-  .superRefine((input, ctx) => {
+  .strict();
+export const payrollInputSchema = payrollInputFields.superRefine(
+  (input, ctx) => {
     if (input.mode === "hourly" && input.rate <= 0)
       ctx.addIssue({
         code: "custom",
@@ -121,10 +122,34 @@ export const payrollInputSchema = z
         message:
           "Grand total must be between RM -100,000,000 and RM 100,000,000.",
       });
-  });
+  },
+);
 export type ManpowerInput = z.infer<typeof manpowerInputSchema>;
 export type CategoryInput = z.infer<typeof categoryInputSchema>;
 export type PayrollInput = z.infer<typeof payrollInputSchema>;
+export const payrollGroupScopeSchema = payrollInputFields.pick({
+  categoryId: true,
+  reference: true,
+  year: true,
+  month: true,
+});
+export type PayrollGroupScope = z.infer<typeof payrollGroupScopeSchema>;
+export interface PayrollGroup extends PayrollGroupScope {
+  id: number;
+}
+export interface PayrollGroupInput {
+  scope: PayrollGroupScope;
+  entries: { id?: number; input: PayrollInput }[];
+  base?: { id: number; version: number }[];
+}
+
+export const payrollHourFields = ["hours1", "hours15", "hours2"] as const;
+export function payrollHours(details: PayrollInput) {
+  return payrollHourFields.map((key) =>
+    details.mode === "hourly" ? String(details[key] ?? 0) : "-",
+  );
+}
+
 export const roundMoney = (n: number) =>
   Math.round((n + Number.EPSILON) * 100) / 100;
 export function calculatePayroll(
@@ -160,6 +185,7 @@ export interface PayrollCategory extends CategoryInput {
 export interface PayrollRecord {
   id: number;
   batchId?: number | null;
+  groupId?: number | null;
   recoverable?: boolean;
   workbookPayment?: PayrollWorkbookPayment;
   details: PayrollInput & { projectCode?: string };
@@ -472,5 +498,6 @@ export interface PayrollData {
   categories: PayrollCategory[];
   records: PayrollRecord[];
   batches: PayrollBatch[];
+  groups: PayrollGroup[];
   projectCodes: string[];
 }

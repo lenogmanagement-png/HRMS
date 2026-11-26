@@ -3,6 +3,7 @@ import type {
   ManpowerInput,
   PayrollData,
   PayrollInput,
+  PayrollGroupInput,
   PayrollRecord,
   PayrollBatch,
   BatchPayment,
@@ -152,6 +153,12 @@ export const savePayroll = (input: PayrollInput, record?: PayrollRecord) =>
     "/records" + (record ? `/${record.id}` : ""),
     record ? "PUT" : "POST",
     record ? { input, version: record.version } : input,
+  );
+export const savePayrollGroup = (input: PayrollGroupInput, id?: number) =>
+  request<{ id: number }>(
+    id ? `/groups/${id}` : "/groups",
+    id ? "PUT" : "POST",
+    input,
   );
 export const deletePayroll = (record: PayrollRecord) =>
   request(`/records/${record.id}?version=${record.version}`, "DELETE");

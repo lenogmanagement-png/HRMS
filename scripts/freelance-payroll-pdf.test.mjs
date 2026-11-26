@@ -74,13 +74,16 @@ function record(id) {
   };
 }
 await mkdir("tmp", { recursive: true });
-async function checkPdf(name, records) {
+async function checkPdf(name, records, workflow) {
   const doc = createPayrollPdf(
     records,
     "QA Preparer",
     "2026 - October - Selected entries",
     "2026-01-02T09:00:00Z",
-    { paymentStatus: "DONE", paymentDate: "2026-11-02" },
+    workflow?.rejected
+      ? { paymentStatus: "PENDING", paymentDate: null }
+      : { paymentStatus: "DONE", paymentDate: "2026-11-02" },
+    workflow,
   );
   const file = `tmp/${name}.pdf`;
   await writeFile(file, Buffer.from(doc.output("arraybuffer")));
@@ -89,8 +92,18 @@ async function checkPdf(name, records) {
   });
   for (const expected of [
     "LENOG SDN BHD",
-    "Name / NRIC",
-    "Bank / Account",
+    "Name",
+    "NRIC",
+    "Bank Details",
+    "Rate (RM)",
+    "1.0x Hours",
+    "1.5x Hours",
+    "2.0x Hours",
+    "Subtotal (RM)",
+    "Adjustment 1 (RM)",
+    "Adjustment 2 (RM)",
+    "Grand Total (RM)",
+    "Remark",
     "QA-REF-01",
     "00005550123",
     "255.00",
@@ -98,16 +111,46 @@ async function checkPdf(name, records) {
     "Prepared by",
     "Approved by",
     "QA Preparer",
-    "Awaiting approval",
+    workflow?.rejected ? "Approval: Rejected" : "Awaiting approval",
     "Batch total (RM)",
-    "Payment status: Done",
-    "Payment date: 2026-11-02",
+    workflow?.rejected ? "Payment status: Pending" : "Payment status: Done",
+    workflow?.rejected ? "Payment date: Not set" : "Payment date: 2026-11-02",
   ]) {
     assert.ok(text.includes(expected), `Missing ${expected}`);
   }
   assert.match(
     execFileSync("pdfinfo", [file], { encoding: "utf8" }),
-    /Page size:\s+841\.89 x 595\.28 pts \(A4\)/,
+    /Page size:\s+1190\.55 x 841\.89 pts \(A3\)/,
+  );
+  assert.ok(
+    text.indexOf("LENOG SDN BHD") <
+      text.indexOf("INDEPENDENT CONTRACTOR PAYROLL REPORT"),
+  );
+  const headings = text.split("\n").find((line) => line.includes("1.0x Hours"));
+  const ordered = [
+    "No.",
+    "Name",
+    "NRIC",
+    "Bank Details",
+    "Rate (RM)",
+    "1.0x Hours",
+    "1.5x Hours",
+    "2.0x Hours",
+    "Subtotal (RM)",
+    "Adjustment 1 (RM)",
+    "Adjustment 2 (RM)",
+    "Grand Total (RM)",
+    "Remark",
+  ];
+  let previous = -1;
+  for (const column of ordered) {
+    const current = headings.indexOf(column);
+    assert.ok(current > previous, `Column out of order or missing: ${column}`);
+    previous = current;
+  }
+  assert.match(
+    text,
+    /20\.00\s+8\s+2\s+1\s+260\.00\s+-10\.00\s+5\.00\s+255\.00/,
   );
   return { doc, text };
 }
@@ -121,6 +164,28 @@ assert.ok(
   !single.text.includes("ROW-002"),
   "Selection includes an unselected record",
 );
+const rejected = await checkPdf("ic-payroll-rejected-qa", [record(1)], {
+  approved: {
+    userId: 1,
+    name: "QA Approver",
+    signedAt: "2026-10-30T12:00:00Z",
+    image: null,
+  },
+  rejected: {
+    userId: 2,
+    name: "QA Finaliser",
+    position: "HR",
+    rejectedAt: "2026-10-31T12:00:00Z",
+    step: "finalisation",
+    reason: "Check the payment details.",
+  },
+});
+assert.ok(rejected.text.includes("Check the payment details."));
+assert.ok(
+  rejected.text.includes("QA Approver"),
+  "Retain the approval signature",
+);
+assert.ok(!rejected.text.includes("Approval: Approved by"));
 
 // Different contracts, references and periods must share one table and sequence.
 const mixedRows = [record(1), record(2), record(3)];
@@ -131,7 +196,7 @@ mixedRows[2].details.year = 2025;
 const mixed = await checkPdf("ic-payroll-combined-qa", mixedRows);
 assert.equal(mixed.doc.getNumberOfPages(), 1);
 assert.equal(
-  (mixed.text.match(/Name \/ NRIC/g) || []).length,
+  (mixed.text.match(/Bank Details/g) || []).length,
   1,
   "Mixed entries should have one table header",
 );
@@ -145,8 +210,8 @@ for (const expected of [
 ])
   assert.ok(mixed.text.includes(expected), `Missing ${expected}`);
 assert.deepEqual(
-  [...mixed.text.matchAll(/^\s*(\d+)\s+Synthetic\b/gm)].map((match) =>
-    Number(match[1]),
+  [...mixed.text.matchAll(/^\s*(\d+)\s+Synthetic Contractor\b/gm)].map(
+    (match) => Number(match[1]),
   ),
   [1, 2, 3],
   "Row numbering should continue across contracts and periods",
@@ -165,7 +230,6 @@ for (const row of records)
     `Missing row ${row.id}`,
   );
 for (const expected of [
-  "QA Approver",
   "QA-LUMP-SUM",
   "Lump sum",
   "22950.00",
@@ -173,8 +237,8 @@ for (const expected of [
 ])
   assert.ok(multi.text.includes(expected), `Missing ${expected}`);
 assert.deepEqual(
-  [...multi.text.matchAll(/^\s*(\d+)\s+Synthetic\b/gm)].map((match) =>
-    Number(match[1]),
+  [...multi.text.matchAll(/^\s*(\d+)\s+Synthetic Contractor\b/gm)].map(
+    (match) => Number(match[1]),
   ),
   Array.from({ length: 90 }, (_, index) => index + 1),
 );
@@ -183,11 +247,11 @@ const pages = multi.text.split("\f").filter((page) => page.trim());
 pages.forEach((page, i) => {
   assert.ok(page.includes(`Page ${i + 1} of ${pages.length}`));
   if (/ROW-\d/.test(page))
-    assert.ok(page.includes("Name / NRIC"), "Missing repeated table header");
+    assert.ok(page.includes("Bank Details"), "Missing repeated table header");
 });
 assert.ok(!payrollPdfFileName("2026 / October: Selected").match(/[/:]/));
 console.log(
-  "PASS: one combined table across contracts/references/periods, continuous numbering, one batch total, selected PDF, A4 landscape, original preparation date, bank accounts, adjustments, approvals, 90-row pagination, repeated headers and page numbers.",
+  "PASS: one combined table across contracts/references/periods, continuous numbering, one batch total, selected PDF, A3 landscape, original preparation date, bank accounts, adjustments, approvals, 90-row pagination, repeated headers and page numbers.",
 );
 
 const logo =
@@ -250,7 +314,7 @@ async function registerPdf(name, rows, activeFilters) {
   await writeFile(file, Buffer.from(doc.output("arraybuffer")));
   assert.match(
     execFileSync("pdfinfo", [file], { encoding: "utf8" }),
-    /Page size:\s+841\.89 x 595\.28 pts \(A4\)/,
+    /Page size:\s+1190\.55 x 841\.89 pts \(A3\)/,
   );
   return execFileSync("pdftotext", ["-layout", file, "-"], {
     encoding: "utf8",
@@ -270,6 +334,8 @@ for (const value of [
   "RM 37,036.80",
   "Total manpower involved",
   "QA-NRIC-60",
+  "00005550123",
+  "Synthetic Bank",
 ])
   assert.ok(
     filteredRegister.includes(value),
@@ -278,7 +344,7 @@ for (const value of [
 assert.match(filteredRegister, /Payroll status\s+Done/);
 assert.doesNotMatch(
   filteredRegister,
-  /QA-NRIC-61|Excluded project|Outside search|00005550123|Demo Bank/,
+  /QA-NRIC-61|Excluded project|Outside search/,
 );
 assert.match(payrollRegisterPdfFileName(filters), /2026-11\.pdf$/);
 assert.match(payrollRegisterPdfFileName(allMonths), /2026\.pdf$/);
@@ -305,7 +371,7 @@ assert.match(annualRegister, /November subtotal\s+RM 74,073\.60/);
 const registerPages = annualRegister.split("\f").filter((page) => page.trim());
 assert.ok(registerPages.length > 1);
 for (const [i, page] of registerPages.entries()) {
-  assert.ok(page.includes("NRIC / ID"), "Detail table header should repeat");
+  assert.ok(page.includes("Bank Details"), "Detail table header should repeat");
   assert.ok(page.includes("Internal Use Only") && page.includes("01 Dec 2026"));
   assert.ok(page.includes(`Page ${i + 1} of ${registerPages.length}`));
 }
@@ -314,7 +380,7 @@ assert.match(
   /No payroll entries match the selected filters/,
 );
 console.log(
-  "PASS: filtered register totals, unique manpower, annual and monthly reports, long remarks, A4 landscape, repeated headers, footers and empty results.",
+  "PASS: filtered register totals, unique manpower, annual and monthly reports, long remarks, A3 landscape, repeated headers, footers and empty results.",
 );
 
 const date = "2026-11-10";

@@ -70,6 +70,7 @@ try {
     requireAuth,
     usersTable,
     getPayrollStatus,
+    payrollHours,
     PAYROLL_COMPANY_CHOP,
   } = mod.exports;
   const config = dbRequire("drizzle-orm/pg-core").getTableConfig(usersTable);
@@ -1112,11 +1113,12 @@ try {
     "PASS: rejected entries, select-all and selective recovery, reassignment, full workflow restart, correction, repeated rejection, approval rejection, immutable history, finalisation lock and concurrent claims.",
   );
 
-  async function addAuditPerson(name, nric) {
+  async function addAuditPerson(name, nric, bank = {}) {
     const result = await call("/manpower", "POST", {
       ...person,
       name,
       nric,
+      ...bank,
       id: undefined,
       version: undefined,
     });
@@ -1158,6 +1160,270 @@ try {
       },
       role,
     );
+  const scope = {
+    categoryId: input.categoryId,
+    reference: "QA-GROUP-C26-016",
+    year: 2026,
+    month: 7,
+  };
+  {
+    // A group owns individual register records while payment batches retain snapshots.
+    const groupPeople = await Promise.all(
+      Array.from({ length: 7 }, (_, i) =>
+        addAuditPerson(`QA Group Contractor ${i + 1}`, `QA-GROUP-ID-${i + 1}`, {
+          bankName: `Synthetic Bank ${i + 1}`,
+          bankAccount: `0000000000${i + 1}`,
+        }),
+      ),
+    );
+    const inputs = groupPeople.map((person, i) => ({
+      ...input,
+      ...scope,
+      manpowerId: person.id,
+      name: person.name,
+      nric: person.nric,
+      bankName: `Synthetic Bank ${i + 1}`,
+      bankAccount: `0000000000${i + 1}`,
+      mode: i < 2 ? "lump_sum" : "hourly",
+      lumpSum: i === 0 ? 2000 : 1500,
+      rate: 20 + i,
+      hours1: 10 + i,
+      hours15: 2.5,
+      hours2: 1,
+      adjustment: i + 1,
+      adjustment2: -3,
+      remark: `Group payment note ${i + 1}`,
+    }));
+    const payload = {
+      scope,
+      entries: inputs.slice(0, 5).map((input) => ({ input })),
+    };
+    assert.equal(
+      (await call("/groups", "POST", payload, "viewer")).status,
+      403,
+    );
+    assert.equal(
+      (await call("/groups", "POST", payload, "blocked")).status,
+      403,
+    );
+    const duplicate = await call("/groups", "POST", {
+      ...payload,
+      entries: [...payload.entries, payload.entries[0]],
+    });
+    assert.equal(duplicate.status, 409);
+    assert.match(
+      duplicate.body.error,
+      /Potential duplicate payroll.*July 2026/,
+    );
+    assert.ok(
+      !(await getRegister()).groups.some(
+        (group) => group.reference === scope.reference,
+      ),
+    );
+    const races = await Promise.all([
+      call("/groups", "POST", payload),
+      call("/groups", "POST", payload),
+    ]);
+    assert.deepEqual(races.map(({ status }) => status).sort(), [201, 409]);
+    assert.match(
+      races.find(({ status }) => status === 409).body.error,
+      /Open the existing group/,
+    );
+    const groupId = races.find(({ status }) => status === 201).body.id;
+    const groupPath = `/groups/${groupId}`;
+    const groupRows = async () =>
+      (await getRegister()).records
+        .filter((record) => record.groupId === groupId)
+        .sort((a, b) => a.id - b.id);
+    const originals = await groupRows();
+    assert.equal(originals.length, 5);
+    assert.deepEqual(
+      originals.map((row) => row.details),
+      inputs.slice(0, 5),
+    );
+    assert.deepEqual(
+      originals.map((row) => row.grandTotal),
+      ["1998.00", "1499.00", "390.50", "432.25", "476.00"],
+    );
+    assert.deepEqual(
+      originals.map((row) => payrollHours(row.details)),
+      [
+        ["-", "-", "-"],
+        ["-", "-", "-"],
+        ["12", "2.5", "1"],
+        ["13", "2.5", "1"],
+        ["14", "2.5", "1"],
+      ],
+    );
+    const alias = await addAuditPerson("QA Group Alias", "QA GROUP ID 1");
+    const manualDuplicate = await call("/records", "POST", {
+      ...inputs[0],
+      reference: scope.reference.toLowerCase(),
+      manpowerId: alias.id,
+      nric: alias.nric,
+    });
+    assert.equal(manualDuplicate.status, 409);
+    assert.match(manualDuplicate.body.error, new RegExp(`#${originals[0].id}`));
+    const {
+      categoryId: _category,
+      manpowerId: _person,
+      ...importDetails
+    } = inputs[0];
+    const importedDuplicate = await call("/import", "POST", {
+      manpower: [],
+      categories: [],
+      records: [
+        {
+          sourceKey: "qa-existing-group-overlap",
+          categoryName: originals[0].categoryName,
+          details: importDetails,
+        },
+      ],
+    });
+    assert.equal(importedDuplicate.body.added, 0);
+    assert.equal(importedDuplicate.body.needsReview, 1);
+    const legacy = await addAuditRow(groupPeople[6], scope.reference, {
+      month: scope.month,
+    });
+    const existingEntry = ({ id, details }) => ({ id, input: details });
+    const groupUpdate = (rows, entries = rows.map(existingEntry)) =>
+      call(groupPath, "PUT", { scope, base: entryRefs(rows), entries }, "hr");
+    const legacyDuplicate = await groupUpdate(originals, [
+      ...originals.map(existingEntry),
+      { input: inputs[6] },
+    ]);
+    assert.equal(legacyDuplicate.status, 409);
+    assert.match(legacyDuplicate.body.error, new RegExp(`#${legacy.id}`));
+    const newer = [...originals.map(existingEntry), { input: inputs[5] }];
+    assert.equal((await groupUpdate(originals, newer)).status, 200);
+    assert.equal((await groupUpdate(originals, newer)).status, 409);
+    const six = await groupRows();
+    assert.equal(six.length, 6);
+    assert.deepEqual(six.slice(0, 5), originals);
+    const editedInputs = six.map(existingEntry);
+    editedInputs[2].input = {
+      ...editedInputs[2].input,
+      bankAccount: "000999",
+      rate: 32,
+      hours15: 3.5,
+      adjustment: 10,
+      remark: "Corrected timesheet",
+    };
+    editedInputs.splice(1, 1);
+    assert.equal((await groupUpdate(six, editedInputs)).status, 200);
+    const editedGroup = await groupRows();
+    assert.equal(editedGroup.length, 5);
+    const revisedGroupRow = editedGroup[1];
+    assert.equal(revisedGroupRow.id, originals[2].id);
+    assert.equal(revisedGroupRow.details.bankAccount, "000999");
+    assert.equal(revisedGroupRow.details.remark, "Corrected timesheet");
+    assert.deepEqual(payrollHours(revisedGroupRow.details), ["12", "3.5", "1"]);
+    assert.equal(revisedGroupRow.grandTotal, "623.00");
+    assert.deepEqual(
+      [editedGroup[0], ...editedGroup.slice(2)],
+      [six[0], ...six.slice(3)],
+    );
+    const savedPaymentGroup = await requestBatch(
+      payloadFor("QA Group Payment", [revisedGroupRow]),
+    );
+    assert.equal(savedPaymentGroup.status, 201);
+    const groupedBatch = savedPaymentGroup.body;
+    const pendingGroup = await groupRows();
+    assert.equal(pendingGroup[1].batchId, groupedBatch.id);
+    assert.equal(
+      (
+        await groupUpdate(
+          pendingGroup,
+          pendingGroup.filter((_, i) => i !== 1).map(existingEntry),
+        )
+      ).status,
+      409,
+    );
+    const lockedEdits = pendingGroup.map(existingEntry);
+    lockedEdits[1].input = { ...lockedEdits[1].input, adjustment: 0 };
+    assert.equal((await groupUpdate(pendingGroup, lockedEdits)).status, 409);
+    assert.equal(
+      (
+        await groupUpdate(pendingGroup, [
+          ...pendingGroup.map(existingEntry),
+          { input: inputs[1] },
+        ])
+      ).status,
+      200,
+    );
+    const preparedGroup = await decide(groupedBatch, "prepared", "hr");
+    const rejectedGroup = await decide(
+      preparedGroup,
+      "approved",
+      "manager",
+      "Validate the grouped payment remarks.",
+    );
+    const recoverable = await groupRows();
+    assert.equal(recoverable[1].recoverable, true);
+    const revised = recoverable.map(existingEntry);
+    revised[1].input = {
+      ...revised[1].input,
+      remark: "Reviewed group revision",
+    };
+    assert.equal((await groupUpdate(recoverable, revised)).status, 200);
+    assert.deepEqual(
+      (await getBatch(rejectedGroup.id)).records,
+      groupedBatch.records,
+    );
+    const correctedGroupRows = await groupRows();
+    const replacementGroup = await requestBatch({
+      ...payloadFor("QA Group Payment Revision", [correctedGroupRows[1]]),
+      sourceBatchId: rejectedGroup.id,
+      reviewerId: roles.reviewer,
+    });
+    // The existing batch duplicate check also applies to a rejected group's revision.
+    assert.equal(replacementGroup.status, 409);
+    assert.ok(replacementGroup.body.duplicateWarning?.canProceed);
+    const acceptedGroup = await requestBatch({
+      ...payloadFor("QA Group Payment Revision", [correctedGroupRows[1]]),
+      sourceBatchId: rejectedGroup.id,
+      reviewerId: roles.reviewer,
+      duplicateOverride: {
+        token: replacementGroup.body.duplicateWarning.token,
+        reason: "Confirmed revision of rejection",
+      },
+    });
+    assert.equal(acceptedGroup.status, 201);
+    assert.equal(
+      acceptedGroup.body.records[0].details.remark,
+      "Reviewed group revision",
+    );
+    const reviewedGroup = await decide(
+      acceptedGroup.body,
+      "reviewed",
+      "reviewer",
+    );
+    const approvedGroup = await decide(reviewedGroup, "approved", "manager");
+    const finalisedGroup = await call(
+      `${batchPath(approvedGroup.id)}/finalise`,
+      "POST",
+      {
+        version: approvedGroup.version,
+        expectedPaymentDate: "2026-07-30",
+      },
+      "hr",
+    );
+    assert.equal(finalisedGroup.status, 200);
+    const paidGroup = await call(
+      `${batchPath(approvedGroup.id)}/confirm-payment`,
+      "POST",
+      {
+        version: finalisedGroup.body.version,
+        paymentDate: "2026-07-30",
+      },
+      "hr",
+    );
+    assert.equal(paidGroup.status, 200);
+    assert.equal((await groupRows())[1].batchId, approvedGroup.id);
+    console.log(
+      "PASS: five-person group, independent amounts and banking, sixth entry, edits/removal, stale writes, duplicate prevention, locked payments and rejected group revision through payment confirmation.",
+    );
+  }
   {
     const deletionPerson = await addAuditPerson(
       "QA Deletion Contractor",
@@ -1540,6 +1806,7 @@ try {
           PAYROLL_QA_REJECT_BATCH: String(rejectBatch.id),
           PAYROLL_QA_DELETE_BATCH: String(deletionFixtureBatch.body.id),
           PAYROLL_QA_DELETE_ROW: String(deletionFixtureRow.id),
+          PAYROLL_QA_GROUP_CATEGORY: String(scope.categoryId),
         },
       },
     );

@@ -11,7 +11,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { printArea } from "@/lib/print-utils";
-import { PAYROLL_MONTHS, roundMoney } from "@workspace/db/freelance-payroll";
+import { roundMoney } from "@workspace/db/freelance-payroll";
+import {
+  payrollBatchContext,
+  payrollSummaryCells,
+  payrollSummaryColumnPercents,
+  payrollSummaryHeaders,
+} from "@/lib/freelance-payroll-summary";
 import type { PayrollRecord, BatchPayment } from "@/lib/freelance-payroll-api";
 import { PayrollTableScroll } from "./payroll-table-scroll";
 import { PayrollSignatures } from "./payroll-signatures";
@@ -40,28 +46,22 @@ export function PayrollReportContent({
   const total = roundMoney(
     rows.reduce((sum, r) => sum + Number(r.grandTotal), 0),
   );
+  const context = payrollBatchContext(rows);
   const table = (
     <table
-      className={`w-full border-collapse text-[10px]${preview ? " min-w-[1100px]" : ""}`}
+      className={`w-full table-fixed border-collapse text-xs${preview ? " min-w-[1100px]" : ""}`}
     >
+      <colgroup>
+        {payrollSummaryColumnPercents.map((percent, index) => (
+          <col key={index} style={{ width: `${percent}%` }} />
+        ))}
+      </colgroup>
       <thead className={preview ? "sticky top-0 z-10 bg-sky-100" : undefined}>
         <tr>
-          {[
-            "No.",
-            "Name / NRIC",
-            "Contract / Reference / Period",
-            "Bank / Account No.",
-            "Position",
-            "PIC",
-            "Rate / Hours 1× · 1.5× · 2×",
-            "Subtotal (RM)",
-            "Adjustments (RM)",
-            "Grand Total (RM)",
-            "Remark / Approval",
-          ].map((h) => (
+          {payrollSummaryHeaders.map((h) => (
             <th
               key={h}
-              className="border border-slate-300 bg-sky-100 p-1.5 text-left"
+              className="border border-slate-300 bg-sky-100 p-1.5 text-left [overflow-wrap:anywhere]"
             >
               {h}
             </th>
@@ -69,68 +69,27 @@ export function PayrollReportContent({
         </tr>
       </thead>
       <tbody>
-        {rows.map((r, i) => (
-          <tr key={r.id}>
-            <td className="border border-slate-300 p-1.5">{i + 1}</td>
-            <td className="border border-slate-300 p-1.5">
-              <strong>{r.details.name}</strong>
-              <br />
-              {r.details.nric}
-            </td>
-            <td className="border border-slate-300 p-1.5">
-              {r.categoryName}
-              <br />
-              {r.details.reference}
-              <br />
-              {PAYROLL_MONTHS[r.details.month - 1]} {r.details.year}
-            </td>
-            <td className="border border-slate-300 p-1.5">
-              {r.details.bankName}
-              <br />
-              <span className="whitespace-nowrap">{r.details.bankAccount}</span>
-            </td>
-            <td className="border border-slate-300 p-1.5">
-              {r.details.position}
-            </td>
-            <td className="border border-slate-300 p-1.5">{r.details.pic}</td>
-            <td className="border border-slate-300 p-1.5">
-              {r.details.mode === "hourly" ? (
-                <>
-                  {r.details.rate.toFixed(2)}
-                  <br />
-                  {r.details.hours1} · {r.details.hours15} · {r.details.hours2}
-                </>
-              ) : (
-                "Lump sum"
-              )}
-            </td>
-            <td className="border border-slate-300 p-1.5 text-right">
-              {Number(r.subtotal).toFixed(2)}
-            </td>
-            <td className="border border-slate-300 p-1.5 text-right">
-              {r.details.adjustment.toFixed(2)}
-              <br />
-              {r.details.adjustment2.toFixed(2)}
-            </td>
-            <td className="border border-slate-300 p-1.5 text-right font-bold">
-              {Number(r.grandTotal).toFixed(2)}
-            </td>
-            <td className="border border-slate-300 p-1.5 max-w-40 break-words">
-              {r.details.remark || "—"}
-              <br />
-              <span className="font-medium">
-                {r.approvedAt
-                  ? `Approved: ${r.approvedByName}, ${r.approvedAt.slice(0, 10)}`
-                  : "Awaiting approval"}
-              </span>
-            </td>
+        {rows.map((record, index) => (
+          <tr key={record.id}>
+            {payrollSummaryCells(
+              record,
+              index + 1,
+              context.entryContext(record),
+            ).map((value, column) => (
+              <td
+                key={column}
+                className={`border border-slate-300 p-1.5 align-top whitespace-pre-line [overflow-wrap:anywhere]${column >= 4 && column <= 11 ? " text-right tabular-nums" : ""}${column === 11 ? " font-bold" : ""}`}
+              >
+                {value}
+              </td>
+            ))}
           </tr>
         ))}
       </tbody>
       <tfoot>
         <tr>
           <td
-            colSpan={9}
+            colSpan={11}
             className="border border-slate-300 p-2 font-semibold text-right"
           >
             Batch total (RM)
@@ -138,7 +97,7 @@ export function PayrollReportContent({
           <td className="border border-slate-300 p-2 text-right font-bold">
             {total.toFixed(2)}
           </td>
-          <td colSpan={1} className="border border-slate-300" />
+          <td className="border border-slate-300" />
         </tr>
       </tfoot>
     </table>
@@ -150,7 +109,11 @@ export function PayrollReportContent({
         <h2 className="text-base font-semibold">
           INDEPENDENT CONTRACTOR PAYROLL REPORT
         </h2>
-        <p className="mt-1">{title}</p>
+        <p className="mt-3 font-semibold">{title}</p>
+        <p className="mt-1">Payroll period: {context.period}</p>
+        <p className="mt-1">
+          Contract / project and reference: {context.contract}
+        </p>
         {!preview && <PayrollRejectionNotice rejection={workflow?.rejected} />}
         <p className="mt-1">
           Payment status:{" "}
