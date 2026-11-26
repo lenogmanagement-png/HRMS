@@ -277,6 +277,15 @@ registerRows[62].details.reference = "Outside search";
 registerRows[62].details.remark = "Outside search";
 const batchById = new Map([
   [1, { id: 1, paymentStatus: "DONE", paymentDate: "2026-11-02" }],
+  [
+    2,
+    {
+      id: 2,
+      paymentStatus: "PENDING",
+      paymentDate: null,
+      workflow: { finalised: { expectedPaymentDate: "2026-11-02" } },
+    },
+  ],
 ]);
 const filters = {
   year: 2026,
@@ -342,6 +351,7 @@ for (const value of [
     "Filtered report missing " + value,
   );
 assert.match(filteredRegister, /Payroll status\s+Done/);
+assert.match(filteredRegister, /QA-NRIC-60\s+Synthetic Bank\s+02\/11\/2026/);
 assert.doesNotMatch(
   filteredRegister,
   /QA-NRIC-61|Excluded project|Outside search/,
@@ -372,15 +382,81 @@ const registerPages = annualRegister.split("\f").filter((page) => page.trim());
 assert.ok(registerPages.length > 1);
 for (const [i, page] of registerPages.entries()) {
   assert.ok(page.includes("Bank Details"), "Detail table header should repeat");
+  assert.ok(page.includes("Payment Date"), "Payment Date should repeat");
   assert.ok(page.includes("Internal Use Only") && page.includes("01 Dec 2026"));
   assert.ok(page.includes(`Page ${i + 1} of ${registerPages.length}`));
 }
+const paymentRows = Array.from({ length: 7 }, (_, index) => record(index + 1));
+paymentRows[0].details.scheduledPaymentDate = "2026-11-25";
+paymentRows[1].details.scheduledPaymentDate = null;
+paymentRows[1].workbookPayment = {
+  status: "PENDING",
+  paymentDate: "2026-10-01",
+};
+paymentRows[2].details.scheduledPaymentDate = "2026-11-15";
+paymentRows[2].batchId = 1;
+paymentRows[3].details.scheduledPaymentDate = "2026-10-30";
+paymentRows[3].details.month = 11;
+paymentRows[4].batchId = 2;
+paymentRows[5].workbookPayment = {
+  status: "PENDING",
+  paymentDate: "2026-11-01",
+};
+paymentRows[6].details.scheduledPaymentDate = "2026-02-30";
+for (const row of paymentRows) {
+  row.details.bankAccount = `0000555012${row.id}`;
+  row.details.adjustment2 = row.id;
+  row.grandTotal = String(250 + row.id);
+}
+const originalRows = structuredClone(paymentRows);
+const paymentReport = await registerPdf(
+  "ic-payroll-payment-dates-qa",
+  paymentRows,
+  allMonths,
+);
+const headings = paymentReport
+  .split("\n")
+  .find((line) => line.includes("Payment Date"));
+assert.match(
+  headings,
+  /No\.\s+Name\s+NRIC\s+Bank Details.*Payment Date\s+Rate \(RM\)\s+1\.0x\s+1\.5x\s+2\.0x\s+Subtotal \(RM\)\s+Adjustment 1 \(RM\)\s+Adjustment 2 \(RM\)\s+Grand Total\s+Remark/,
+);
+assert.match(paymentReport, /Account No\.\)\s+Hours\s+Hours\s+Hours\s+\(RM\)/);
+const displayedRows = [
+  ...paymentReport.matchAll(
+    /^\s*(\d+)\s+Synthetic Contractor (\d+)\s+QA-NRIC-(\d+)\s+Synthetic Bank\s+(\d{2}\/\d{2}\/\d{4}|Not Set)\s+20\.00\s+8\s+2\s+1\s+260\.00\s+-10\.00\s+(\d+\.00)\s+(\d+\.00)\s+ROW-\d+\n\s+0*555012(\d+)/gm,
+  ),
+];
+assert.deepEqual(
+  displayedRows.map(
+    ([, no, nameId, nricId, date, adjustment, total, bankId]) => [
+      Number(no),
+      Number(nameId),
+      Number(nricId),
+      date,
+      Number(adjustment),
+      Number(total),
+      Number(bankId),
+    ],
+  ),
+  [
+    [4, "30/10/2026"],
+    [6, "01/11/2026"],
+    [3, "02/11/2026"],
+    [5, "02/11/2026"],
+    [1, "25/11/2026"],
+    [2, "Not Set"],
+    [7, "Not Set"],
+  ].map(([id, date], index) => [index + 1, id, id, date, id, 250 + id, id]),
+);
+assert.deepEqual(paymentRows, originalRows);
+assert.match(paymentReport, /Grand total\s+RM 1,778\.00/);
 assert.match(
   await registerPdf("ic-payroll-empty-register-qa", [], filters),
   /No payroll entries match the selected filters/,
 );
 console.log(
-  "PASS: filtered register totals, unique manpower, annual and monthly reports, long remarks, A3 landscape, repeated headers, footers and empty results.",
+  "PASS: register payment dates, chronological order, ties, missing dates, renumbering, row integrity, annual and monthly totals, repeated headers and empty results.",
 );
 
 const date = "2026-11-10";

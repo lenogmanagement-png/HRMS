@@ -2,6 +2,7 @@ import { jsPDF } from "jspdf";
 import { autoTable, type CellInput, type Table } from "jspdf-autotable";
 import {
   getPayrollStatus,
+  getRecordPaymentDate,
   PAYROLL_MONTHS,
   type PayrollBatch,
   type PayrollRecord,
@@ -41,6 +42,16 @@ const localTime = new Intl.DateTimeFormat("en-GB", {
   hour: "2-digit",
   minute: "2-digit",
 });
+const paymentDateFormat = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "UTC",
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+});
+const paymentDateColumn = 4;
+const paymentDateColumnWidth = 25;
+const detailHeaders = [...payrollSummaryHeaders];
+detailHeaders.splice(paymentDateColumn, 0, "Payment Date");
 
 const money = (value: number | string) =>
   currency.format(Number(value)).replace(/\s/g, " ");
@@ -173,36 +184,61 @@ export function createPayrollRegisterPdf(
   });
 
   const months = new Map<number, PayrollRecord[]>();
-  for (const record of records) {
+  const detailRows = records.map((record) => {
     const month = record.details.month;
     const group = months.get(month);
     if (group) group.push(record);
     else months.set(month, [record]);
-  }
-  const body: CellInput[][] = [];
-  let rowNumber = 0;
-  const rightAligned = { halign: "right" as const };
-  for (const [month, group] of [...months].sort(([a], [b]) => a - b)) {
-    const monthName = PAYROLL_MONTHS[month - 1];
-    for (const record of group) {
-      const batch = record.batchId ? batchById.get(record.batchId) : undefined;
-      body.push(
-        payrollSummaryCells(record, ++rowNumber, [
-          record.categoryName,
-          record.details.reference,
-          payrollPeriod(record),
-          PAYROLL_STATUS_LABELS[getPayrollStatus(record, batch)],
-        ]),
+    const batch = record.batchId ? batchById.get(record.batchId) : undefined;
+    const date = getRecordPaymentDate(
+      { ...record, scheduledPaymentDate: record.details.scheduledPaymentDate },
+      batch,
+    );
+    const timestamp = date === null ? NaN : Date.parse(date);
+    const paymentTime =
+      Number.isFinite(timestamp) &&
+      new Date(timestamp).toISOString().slice(0, 10) === date
+        ? timestamp
+        : null;
+    return { record, batch, paymentTime };
+  });
+  const body: CellInput[][] = detailRows
+    .sort(
+      (a, b) =>
+        (a.paymentTime ?? Number.MAX_SAFE_INTEGER) -
+        (b.paymentTime ?? Number.MAX_SAFE_INTEGER),
+    )
+    .map(({ record, batch, paymentTime }, index) => {
+      const cells = payrollSummaryCells(record, index + 1, [
+        record.categoryName,
+        record.details.reference,
+        payrollPeriod(record),
+        PAYROLL_STATUS_LABELS[getPayrollStatus(record, batch)],
+      ]);
+      cells.splice(
+        paymentDateColumn,
+        0,
+        paymentTime === null
+          ? "Not Set"
+          : paymentDateFormat.format(paymentTime),
       );
-    }
-    if (months.size > 1) {
-      const styles = {
-        ...rightAligned,
-        fillColor: shading,
-        fontStyle: "bold" as const,
-      };
+      return cells;
+    });
+  const rightAligned = { halign: "right" as const };
+  const columnsBeforeTotal = detailHeaders.length - 2;
+  if (months.size > 1) {
+    const styles = {
+      ...rightAligned,
+      fillColor: shading,
+      fontStyle: "bold" as const,
+    };
+    for (const [month, group] of [...months].sort(([a], [b]) => a - b)) {
       body.push([
-        { content: `${monthName} subtotal`, colSpan: 11, styles },
+        {
+          content: `${PAYROLL_MONTHS[month - 1]} subtotal`,
+          colSpan: columnsBeforeTotal,
+          styles,
+        },
         { content: money(totalPayroll(group)), styles },
         { content: "", styles },
       ]);
@@ -212,10 +248,16 @@ export function createPayrollRegisterPdf(
     body.push([
       {
         content: "No payroll entries match the selected filters.",
-        colSpan: 13,
+        colSpan: detailHeaders.length,
       },
     ]);
   }
+  const detailColumnStyles = Object.values(
+    payrollSummaryColumnStyles(width - paymentDateColumnWidth),
+  );
+  detailColumnStyles.splice(paymentDateColumn, 0, {
+    cellWidth: paymentDateColumnWidth,
+  });
   autoTable(doc, {
     startY: endY() + 5,
     margin,
@@ -236,15 +278,24 @@ export function createPayrollRegisterPdf(
       textColor: headingColor,
       fontStyle: "bold",
     },
-    columnStyles: payrollSummaryColumnStyles(width),
+    columnStyles: Object.fromEntries(detailColumnStyles.entries()),
     head: [
-      [{ content: "C. Individual payroll details", colSpan: 13 }],
-      payrollSummaryHeaders,
+      [
+        {
+          content: "C. Individual payroll details",
+          colSpan: detailHeaders.length,
+        },
+      ],
+      detailHeaders,
     ],
     body,
     foot: [
       [
-        { content: "Grand total", colSpan: 11, styles: rightAligned },
+        {
+          content: "Grand total",
+          colSpan: columnsBeforeTotal,
+          styles: rightAligned,
+        },
         { content: money(summary.amount), styles: rightAligned },
         "",
       ],
