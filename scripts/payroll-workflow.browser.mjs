@@ -525,50 +525,17 @@ try {
     await main.click("Close");
     await main.wait(`!document.querySelector('[role="dialog"]')`);
     await main.wait(`document.body.innerText.includes('1 entries')`);
-    await main.click("Generate Batch Report");
-    await main.fill('[aria-label="Batch report payment date"]', "2026-11-05");
-    await main.click("Preview records");
-    await main.wait(
-      `document.querySelector('[role="dialog"]')?.innerText.includes('QA-PDF-FRESH')`,
-    );
-    await main.wait(
-      `document.querySelector('[role="dialog"] [role="status"]')?.innerText.includes('Unmapped / Unassigned')`,
-    );
-    assert.match(
+    assert.equal(
       await main.evaluate(
-        `document.querySelector('[role="dialog"] [role="status"]').innerText`,
+        `[...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Generate Batch Report')`,
       ),
-      /QA-UNMAPPED-CATEGORY/,
+      false,
     );
-    await main.click("Download PDF");
-    const batchPath = path.join(
-      downloadDir,
-      "Lenog Payroll Batch - Operation - 2026-11-05.pdf",
-    );
-    for (let i = 0; i < 100; i++) {
-      if ((await fs.readdir(downloadDir)).includes(path.basename(batchPath)))
-        break;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    const batchPdf = execFileSync("pdftotext", ["-layout", batchPath, "-"], {
-      encoding: "utf8",
-    });
-    assert.match(batchPdf, /QA-PDF-FRESH/);
-    assert.match(batchPdf, /Reviewed by: Operation PIC/);
-    assert.match(batchPdf, /Total contractors: 1/);
-    assert.match(batchPdf, /RM 255\.00/);
-    assert.match(batchPdf, /Payment date: 2026-11-05/);
-    assert.doesNotMatch(
-      batchPdf,
-      /QA-POPUP|QA-UNMAPPED-CATEGORY|QA-EXCLUDED-NA|QA-PROJECT-/,
-    );
-    await main.click("Close");
-    await main.wait(`!document.querySelector('[role="dialog"]')`);
   } finally {
     await fs.rm(downloadDir, { recursive: true, force: true });
   }
   console.log(
-    "PASS: payroll register toolbar, fresh database fetch, live filters, consolidated batch preview and both PDF downloads.",
+    "PASS: payroll register toolbar, fresh database fetch, live filters and PDF download.",
   );
   // Inspect the actual super-admin depository controls.
   actor = "admin";

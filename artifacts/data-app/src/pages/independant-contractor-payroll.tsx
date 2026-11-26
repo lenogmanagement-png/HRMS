@@ -71,7 +71,6 @@ import {
 import { PayrollBatchWorkflowContent } from "@/pages/payroll-batch-workflow";
 import { PayrollTableScroll } from "@/components/payroll-table-scroll";
 import { PayrollRegisterPdfPreview } from "@/components/payroll-register-pdf-preview";
-import { PayrollBatchExportDialog } from "@/components/payroll-batch-export-dialog";
 import {
   PayrollBatchDialog,
   PayrollBatchReports,
@@ -198,7 +197,6 @@ export default function IndependantContractorPayroll() {
   const [reportBatchId, setReportBatchId] = useState<number | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [generatingPdf, setGeneratingPdf] = useState(false);
-  const [batchExportOpen, setBatchExportOpen] = useState(false);
   const [pdfPreview, setPdfPreview] = useState<{
     pdf: Blob;
     fileName: string;
@@ -442,14 +440,6 @@ export default function IndependantContractorPayroll() {
           >
             <FileText className="w-3.5 h-3.5 mr-1.5" />
             {generatingPdf ? "Generating PDF…" : "Generate PDF Report"}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setBatchExportOpen(true)}
-          >
-            <FileDown className="w-3.5 h-3.5 mr-1.5" />
-            Generate Batch Report
           </Button>
           <Button
             size="sm"
@@ -1381,9 +1371,6 @@ export default function IndependantContractorPayroll() {
             setCategoryEditing(null);
           }}
         />
-      )}
-      {batchExportOpen && (
-        <PayrollBatchExportDialog onClose={() => setBatchExportOpen(false)} />
       )}
       {pdfPreview && (
         <PayrollRegisterPdfPreview

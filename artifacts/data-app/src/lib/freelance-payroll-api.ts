@@ -8,8 +8,6 @@ import type {
   PayrollBatch,
   BatchPayment,
   PayrollAssignableUser,
-  PayrollBatchReport,
-  PayrollBatchReportFilters,
   PayrollWorkbookPayment,
   PayrollBatchClosure,
   PayrollBatchClosureAction,
@@ -55,8 +53,6 @@ async function request<T>(
   return result as T;
 }
 export const fetchPayroll = () => request<PayrollData>("");
-export const fetchPayrollBatchReport = (filters: PayrollBatchReportFilters) =>
-  request<PayrollBatchReport>(`/batch-report?${new URLSearchParams(filters)}`);
 export const fetchPayrollBatch = (id: number) =>
   request<PayrollBatch>(`/batches/${id}`);
 export const fetchPayrollBatchHistory = () =>

@@ -194,14 +194,7 @@ the links between reports to see the original rejection and each replacement.
 Entries already assigned to a replacement or recorded as paid are unavailable
 for resubmission from the original report.
 
-**Generate Batch Report** previews a consolidated payroll PDF for a payment
-date, the Operation or Project department, and an optional payment status.
-The report reads each category's current Department in Charge from Reference
-Lists. It excludes NA categories and warns about unmapped or unassigned
-entries in the preview.
-It uses the completed payment date for confirmed batches and the expected or
-scheduled date for pending payroll. HR can set a scheduled payment date in an
-entry before assigning it to a batch.
+HR can set a scheduled payment date in an entry before assigning it to a batch.
 
 **Reviewer and approver.** Creating a batch asks for an **Approver** (required,
 Management users only) and a **Reviewer** (optional, any user); both pickers
