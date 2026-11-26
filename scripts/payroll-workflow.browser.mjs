@@ -6,9 +6,12 @@ import path from "node:path";
 const api = process.env.PAYROLL_QA_API,
   batchId = Number(process.env.PAYROLL_QA_BATCH),
   rowId = Number(process.env.PAYROLL_QA_ROW),
-  rejectedId = Number(process.env.PAYROLL_QA_REJECT_BATCH);
+  rejectedId = Number(process.env.PAYROLL_QA_REJECT_BATCH),
+  deletionBatchId = Number(process.env.PAYROLL_QA_DELETE_BATCH),
+  deletionRowId = Number(process.env.PAYROLL_QA_DELETE_ROW);
 assert.ok(api?.startsWith("http://127.0.0.1:"));
 let actor = "preparer";
+let interruptPayroll = true;
 const sessions = [],
   errors = [];
 const actors = {
@@ -44,6 +47,16 @@ async function connect(target) {
     if (m.method === "Fetch.requestPaused") {
       const p = m.params,
         url = new URL(p.request.url);
+      if (
+        interruptPayroll &&
+        url.pathname === "/api/hr-administration/payroll"
+      ) {
+        await cmd("Fetch.failRequest", {
+          requestId: p.requestId,
+          errorReason: "ConnectionReset",
+        });
+        return;
+      }
       let status = 200,
         body;
       try {
@@ -168,7 +181,15 @@ try {
     url: "http://127.0.0.1:24452/hr-administration/independant-contractor-payroll",
   });
   await main.wait(
+    `[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Retry' && !b.disabled)`,
+  );
+  interruptPayroll = false;
+  await main.click("Retry");
+  await main.wait(
     `document.body?.innerText.includes('Monthly payroll summary')`,
+  );
+  console.log(
+    "PASS: Retry loads payroll after a temporary connection failure.",
   );
   await main.click("Payroll Batch Reports");
   await main.wait(
@@ -227,10 +248,8 @@ try {
       `document.querySelectorAll('[aria-label="Report flows"] button').length===4`,
     ),
   );
-  assert.ok(
-    await popup.evaluate(
-      `[...document.querySelectorAll('button')].find(b=>b.textContent==='Sign as Approved by').disabled`,
-    ),
+  await popup.wait(
+    `[...document.querySelectorAll('[role="dialog"] button')].find(b=>b.textContent.trim()==='Sign as Approved by')?.disabled`,
   );
   assert.ok(
     await popup.evaluate(`document.body?.innerText.includes('Signed')`),
@@ -404,6 +423,14 @@ try {
       await main.wait(`${trigger}.textContent.includes('${name}')`);
     }
     await main.click("Create and submit for review");
+    await main.wait(
+      "document.body.innerText.includes('Potential duplicate payroll detected')",
+    );
+    await main.fill(
+      '[role="dialog"] textarea',
+      "Intentional replacement for the rejected entries",
+    );
+    await main.click("Proceed Anyway");
     await main.wait(
       `document.body.innerText.includes('Original batch ${rejectedNumber}')`,
     );
@@ -689,6 +716,113 @@ try {
   }
   console.log(
     "PASS: Project-only bulk entry, case-insensitive deduplication, removal, detected code selection, saved codes in Overview, and filtered payroll totals.",
+  );
+  actor = "hr";
+  const payrollPage =
+    "http://127.0.0.1:24452/hr-administration/independant-contractor-payroll";
+  const deletionNumber = "IC-" + String(deletionBatchId).padStart(6, "0");
+  const deletionCheckbox = `document.querySelector('input[aria-label="Select payroll ${deletionRowId}"]')`;
+  const allocationDot = `${deletionCheckbox}?.closest('td').querySelector('button[aria-label="View payroll batch ${deletionNumber}"]')`;
+  await main.cmd("Page.navigate", { url: payrollPage });
+  await main.click("Payroll Register");
+  await main.wait(`${deletionCheckbox}?.disabled && !!${allocationDot}`);
+  await main.click("Payroll Batch Reports");
+  const deleteButton = `document.querySelector('button[aria-label="Delete ${deletionNumber}"]')`;
+  await main.wait(deleteButton + " !== null");
+  await main.evaluate(deleteButton + ".click()");
+  await main.wait(
+    `document.querySelector('[role="dialog"]')?.innerText.includes('QA Browser Delete Batch')`,
+  );
+  const confirmationText = await main.evaluate(
+    "document.querySelector('[role=dialog]').innerText",
+  );
+  assert.match(confirmationText, /Batch number/);
+  assert.match(confirmationText, /Number of manpower/);
+  assert.match(confirmationText, /Total amount/);
+  await main.click("Cancel");
+  await main.wait("!document.querySelector('[role=dialog]')");
+  await main.wait(deleteButton + " !== null");
+  await main.evaluate(deleteButton + ".click()");
+  await main.fill(
+    '[role="dialog"] textarea',
+    "Wrong manpower selected in Preview QA",
+  );
+  const confirmDelete = `document.querySelector('[role="dialog"] button[type="submit"]')`;
+  await main.wait(`${confirmDelete} && !${confirmDelete}.disabled`);
+  await main.evaluate(confirmDelete + ".click()");
+  await main.wait(deleteButton + " === null");
+  await main.click("Batch history");
+  await main.wait(
+    `document.body.innerText.includes('Wrong manpower selected in Preview QA')`,
+  );
+  await main.evaluate(
+    `document.querySelector('[aria-label="Show historical report ${deletionNumber}"]').click()`,
+  );
+  await main.wait(
+    `document.querySelector('[role="dialog"]')?.innerText.includes('Deleted by QA Hr')`,
+  );
+  assert.equal(
+    await main.evaluate(
+      `!!document.querySelector('[role="dialog"] [aria-label="Report flows"]')`,
+    ),
+    false,
+  );
+  await main.click("Close report");
+  await main.click("Payroll Register");
+  await main.wait(
+    `${deletionCheckbox} && !${deletionCheckbox}.disabled && !${allocationDot}`,
+  );
+  await main.cmd("Page.reload");
+  await main.wait(
+    "document.body?.innerText.includes('Monthly payroll summary')",
+  );
+  await main.click("Payroll Register");
+  await main.wait(
+    `${deletionCheckbox} && !${deletionCheckbox}.disabled && !${allocationDot}`,
+  );
+  await main.evaluate(deletionCheckbox + ".click()");
+  await main.click("Create batch report (1)");
+  const approverButton = `document.querySelector('button[aria-label="Approver"]')`;
+  await main.wait(`${approverButton} && !${approverButton}.disabled`);
+  await main.evaluate(
+    `${approverButton}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`,
+  );
+  const managerOption = `[...document.querySelectorAll('[role="menuitem"]')].find(item => item.innerText.includes('QA Manager'))`;
+  await main.wait(`Boolean(${managerOption})`);
+  await main.evaluate(managerOption + ".click()");
+  await main.wait(`${approverButton}.textContent.includes('QA Manager')`);
+  await main.click("Save batch report");
+  await main.wait(
+    `document.querySelector('[role="dialog"]')?.innerText.includes('${deletionNumber} · Deleted')`,
+  );
+  await main.click("Cancel");
+  await main.wait(
+    `document.querySelector('[role="dialog"]')?.innerText.includes('Create payroll batch report')`,
+  );
+  await main.click("Save batch report");
+  await main.wait(
+    "document.body.innerText.includes('Potential duplicate payroll detected')",
+  );
+  await main.fill(
+    '[role="dialog"] textarea',
+    "Resubmitting the released original entry",
+  );
+  await main.click("Proceed Anyway");
+  await main.wait("!document.querySelector('[role=dialog]')");
+  const saved = await (
+    await fetch(api + "/hr-administration/payroll", {
+      headers: { "x-qa-role": "hr" },
+    })
+  ).json();
+  const replacementBatch = saved.batches.find((batch) =>
+    batch.records.some((row) => row.id === deletionRowId),
+  );
+  assert.equal(
+    replacementBatch.workflow.duplicateOverride.reason,
+    "Resubmitting the released original entry",
+  );
+  console.log(
+    "PASS: Preview deletion confirmation, cancellation, audit history, green allocation dot removal, selectable entries after refresh, and reviewed resubmission.",
   );
   assert.deepEqual(errors, []);
   console.log(

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createPayrollTestDatabase } from "./payroll-test-database.mjs";
 const testDatabase = await createPayrollTestDatabase();
 const root = process.cwd(),
@@ -76,16 +76,14 @@ try {
   await pool.query(
     `CREATE TABLE users (${config.columns.map((c) => `"${c.name}" ${c.getSQLType()}`).join(",")}, PRIMARY KEY(id))`,
   );
-  for (const file of [
-    "20261029_freelance_payroll.sql",
-    "20261030_freelance_payroll_batches.sql",
-    "20261030_freelance_payroll_batch_payment.sql",
-    "20261030_freelance_payroll_batch_approval.sql",
-    "20261030_payroll_signing_workflow.sql",
-    "20261124_freelance_payroll_batch_recovery.sql",
-    "20261125_freelance_payroll_project_codes.sql",
-  ])
-    await pool.query(await readFile("lib/db/migrations/" + file, "utf8"));
+  const migrationUrl = new URL(testDatabase.url);
+  migrationUrl.searchParams.set("options", `-c search_path=${schema}`);
+  const migrationEnv = { ...process.env, APP_DATABASE_URL: migrationUrl.href };
+  const migrationScript = "scripts/migrate-freelance-payroll.mjs";
+  execFileSync(process.execPath, [migrationScript], { env: migrationEnv });
+  execFileSync(process.execPath, [migrationScript, "--check"], {
+    env: migrationEnv,
+  });
   for (const [role, id] of Object.entries(roles))
     await pool.query(
       `INSERT INTO users(id,first_name,last_name,email,password_hash,phone,company_type,role,status,module_access,module_view_only,is_management,is_payroll_hr,created_at,updated_at) VALUES($1,'QA',$2,$3,'disabled','','lenog',$4,'approved',$5,$6,$7,$8,now(),now())`,
@@ -133,7 +131,7 @@ try {
   app.use(router);
   app.use(adminRouter);
   app.use((e, _req, res, _next) => {
-    console.error(e);
+    if (e.cause?.message !== "QA release failure") console.error(e);
     res.status(500).json({ error: e.message });
   });
   server = app.listen(0, "127.0.0.1");
@@ -159,6 +157,34 @@ try {
       body: response.status === 204 ? null : await response.json(),
     };
   }
+  async function createBatch(payload, role = "preparer") {
+    const attempt = await call("/batches", "POST", payload, role);
+    const warning = attempt.body?.duplicateWarning;
+    if (!warning?.canProceed) return attempt;
+    return call(
+      "/batches",
+      "POST",
+      {
+        ...payload,
+        duplicateOverride: {
+          token: warning.token,
+          reason: "Intentional QA payroll batch",
+        },
+      },
+      role,
+    );
+  }
+  // A deployment can serve requests before the matching migration is applied.
+  await pool.query(
+    "ALTER TABLE freelance_project_codes RENAME TO unready_project_codes",
+  );
+  assert.equal((await call()).status, 503);
+  assert.equal((await call("/batch-report")).status, 503);
+  await pool.query(
+    "ALTER TABLE unready_project_codes RENAME TO freelance_project_codes",
+  );
+  assert.equal((await call()).status, 200);
+
   const sigPath = "/admin/users/2/signature";
   assert.equal(
     (await call(sigPath, "GET", undefined, "preparer", true)).status,
@@ -242,7 +268,7 @@ try {
     assert.equal(r.status, 201);
     rows.push(r.body);
   }
-  let created = await call("/batches", "POST", {
+  let created = await createBatch({
     name: "QA Four Flow Report",
     approverId: roles.manager,
     reviewerId: roles.reviewer,
@@ -662,7 +688,7 @@ try {
       })
     ).body;
     let value = (
-      await call("/batches", "POST", {
+      await createBatch({
         name: `QA Rejection ${label}`,
         approverId: roles.manager,
         reviewerId: roles.reviewer,
@@ -894,8 +920,7 @@ try {
     reviewerId: roles.preparer,
     entries: entryRefs(entries),
   });
-  const resubmit = (payload, role = "hr") =>
-    call("/batches", "POST", payload, role);
+  const resubmit = (payload, role = "hr") => createBatch(payload, role);
   const allSource = await getBatch(reviewRejected.body.id);
   assert.equal(allSource.recovery.entries.length, 1);
   assert.equal(allSource.recovery.entries[0].id, reviewedReject.row.id);
@@ -1022,7 +1047,7 @@ try {
     assert.equal(result.status, 201);
     partialRows.push(result.body);
   }
-  const originalResult = await call("/batches", "POST", {
+  const originalResult = await createBatch({
     name: "QA Selective Recovery",
     reviewerId: roles.reviewer,
     approverId: roles.manager,
@@ -1087,9 +1112,359 @@ try {
     "PASS: rejected entries, select-all and selective recovery, reassignment, full workflow restart, correction, repeated rejection, approval rejection, immutable history, finalisation lock and concurrent claims.",
   );
 
+  async function addAuditPerson(name, nric) {
+    const result = await call("/manpower", "POST", {
+      ...person,
+      name,
+      nric,
+      id: undefined,
+      version: undefined,
+    });
+    assert.equal(result.status, 201);
+    return result.body;
+  }
+  async function addAuditRow(manpower, reference, details = {}) {
+    const result = await call("/records", "POST", {
+      ...input,
+      manpowerId: manpower.id,
+      name: manpower.name,
+      nric: manpower.nric,
+      reference,
+      scheduledPaymentDate: "2026-12-17",
+      month: 12,
+      ...details,
+    });
+    assert.equal(result.status, 201);
+    return result.body;
+  }
+  const payloadFor = (name, entries) => ({
+    name,
+    approverId: roles.manager,
+    reviewerId: null,
+    entries: entryRefs(entries),
+  });
+  const requestBatch = (payload, role = "hr") =>
+    call("/batches", "POST", payload, role);
+  const getRegister = async () => (await call("", "GET", undefined, "hr")).body;
+  const closeBatch = (batch, action, role = "hr", extra = {}) =>
+    call(
+      `${batchPath(batch.id)}/close`,
+      "POST",
+      {
+        version: batch.version,
+        action,
+        reason: "Correct the selected manpower",
+        ...extra,
+      },
+      role,
+    );
+  {
+    const deletionPerson = await addAuditPerson(
+      "QA Deletion Contractor",
+      "QA-DELETE-991",
+    );
+    const alternateIdentity = await addAuditPerson(
+      "QA Alternate Directory Entry",
+      "QA DELETE 991",
+    );
+    const otherPerson = await addAuditPerson(
+      "QA Other Contractor",
+      "QA-OTHER-992",
+    );
+    const deletionCategory = data.categories.find(
+      ({ name }) => name === "Project",
+    );
+    const first = await addAuditRow(deletionPerson, "QA-DELETE-ORIGINAL", {
+      categoryId: deletionCategory.id,
+    });
+    const second = await addAuditRow(deletionPerson, "QA-DELETE-SECOND");
+    await pool.query(
+      "UPDATE freelance_payroll SET details = jsonb_set(details, '{projectCode}', to_jsonb($1::text)) WHERE id = $2",
+      ["P26-991", first.id],
+    );
+    const distinct = await addAuditRow(
+      alternateIdentity,
+      "QA-DUPLICATE-MANPOWER",
+      {
+        scheduledPaymentDate: "2026-12-18",
+        adjustment: 99,
+      },
+    );
+    const unrelated = await addAuditRow(otherPerson, "QA-UNRELATED");
+    const originalResultForDeletion = await requestBatch(
+      payloadFor("QA Delete Batch", [first, second]),
+    );
+    assert.equal(originalResultForDeletion.status, 201);
+    const deleting = originalResultForDeletion.body;
+    const unrelatedResult = await requestBatch(
+      payloadFor("QA Unrelated Batch", [unrelated]),
+    );
+    assert.equal(unrelatedResult.status, 201);
+    const protectedId = unrelatedResult.body.id;
+    const beforeDelete = await getRegister();
+    const findRow = (data, target) =>
+      data.records.find((row) => row.id === target.id);
+    assert.equal(findRow(beforeDelete, first).batchId, deleting.id);
+    const allocated = await requestBatch(
+      payloadFor("QA Cannot Reallocate", [findRow(beforeDelete, first)]),
+    );
+    assert.equal(allocated.status, 409);
+    assert.equal(allocated.body.duplicateWarning.canProceed, false);
+    assert.ok(
+      allocated.body.duplicateWarning.matches.some(
+        (match) => match.allocated && match.batchId === deleting.id,
+      ),
+    );
+    const comparePayload = payloadFor("QA Warn on Active Manpower", [distinct]);
+    const activeWarning = await requestBatch(comparePayload);
+    assert.equal(activeWarning.status, 409);
+    assert.equal(activeWarning.body.duplicateWarning.canProceed, true);
+    const activeMatch = activeWarning.body.duplicateWarning.matches.find(
+      (match) => match.existing.entryId === first.id,
+    );
+    assert.equal(activeMatch.status, "Pending");
+    assert.equal(activeMatch.existing.projectCode, "P26-991");
+    assert.deepEqual(activeMatch.differences, [
+      "Payroll amount",
+      "Target payment date",
+      "Contract / project",
+      "Reference",
+      "Project code",
+    ]);
+    assert.equal((await closeBatch(deleting, "deleted", "viewer")).status, 403);
+    assert.equal(
+      (await closeBatch(deleting, "deleted", "preparer")).status,
+      403,
+    );
+    assert.equal(
+      (await closeBatch(deleting, "deleted", "hr", { reason: " " })).status,
+      400,
+    );
+    assert.equal((await closeBatch(batch, "deleted", "admin")).status, 409);
+
+    // Fail the register update after the batch update to exercise rollback.
+    await pool.query(`CREATE FUNCTION refuse_qa_release() RETURNS trigger LANGUAGE plpgsql
+    AS $$ BEGIN RAISE EXCEPTION 'QA release failure'; END; $$;
+    CREATE TRIGGER refuse_qa_release BEFORE UPDATE OF batch_id ON freelance_payroll
+    FOR EACH ROW WHEN (OLD.id = ${first.id} AND NEW.batch_id IS NULL)
+    EXECUTE FUNCTION refuse_qa_release();`);
+    try {
+      assert.equal((await closeBatch(deleting, "deleted")).status, 500);
+      assert.equal(findRow(await getRegister(), first).batchId, deleting.id);
+      assert.equal((await getBatch(deleting.id)).workflow.closure, undefined);
+    } finally {
+      await pool.query(
+        "DROP TRIGGER refuse_qa_release ON freelance_payroll; DROP FUNCTION refuse_qa_release()",
+      );
+    }
+    const deleted = await closeBatch(deleting, "deleted");
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.body.workflow.closure.userId, roles.hr);
+    assert.ok(Date.parse(deleted.body.workflow.closure.at));
+    assert.deepEqual((await getBatch(deleting.id)).records, deleting.records);
+    assert.equal(
+      (await call("/batches/history")).body[0].closure.reason,
+      "Correct the selected manpower",
+    );
+    assert.equal(
+      (
+        await call(`${batchPath(deleting.id)}/sign`, "POST", {
+          version: deleted.body.version,
+          step: "prepared",
+        })
+      ).status,
+      409,
+    );
+    const releasedRegister = await getRegister();
+    assert.ok(!releasedRegister.batches.some(({ id }) => id === deleting.id));
+    for (const row of [first, second]) {
+      const original = findRow(beforeDelete, row);
+      const released = findRow(releasedRegister, row);
+      assert.deepEqual(released, {
+        ...original,
+        batchId: null,
+        version: original.version + 1,
+      });
+    }
+    assert.equal(findRow(releasedRegister, unrelated).batchId, protectedId);
+    const outdatedReview = await requestBatch({
+      ...comparePayload,
+      duplicateOverride: {
+        token: activeWarning.body.duplicateWarning.token,
+        reason: "Stale review",
+      },
+    });
+    assert.equal(outdatedReview.status, 409);
+    assert.ok(
+      outdatedReview.body.duplicateWarning.matches.every(
+        (match) => match.status === "Deleted",
+      ),
+    );
+    const reusePayload = payloadFor(
+      "QA Reuse Released Manpower",
+      [first, second].map((row) => findRow(releasedRegister, row)),
+    );
+    const historyWarning = await requestBatch(reusePayload);
+    assert.equal(historyWarning.status, 409);
+    assert.ok(historyWarning.body.duplicateWarning.canProceed);
+    assert.ok(
+      historyWarning.body.duplicateWarning.matches.some(
+        (match) => match.status === "Deleted" && match.batchId === deleting.id,
+      ),
+    );
+    const override = {
+      token: historyWarning.body.duplicateWarning.token,
+      reason: "Corrected selection after deletion",
+    };
+    assert.equal(
+      (
+        await requestBatch({
+          ...reusePayload,
+          duplicateOverride: { ...override, reason: "" },
+        })
+      ).status,
+      400,
+    );
+    const reused = await requestBatch({
+      ...reusePayload,
+      duplicateOverride: override,
+    });
+    assert.equal(reused.status, 201);
+    const audit = (await getBatch(reused.body.id)).workflow.duplicateOverride;
+    assert.equal(audit.userId, roles.hr);
+    assert.equal(audit.name, "QA Hr");
+    assert.equal(audit.reason, override.reason);
+    assert.ok(Date.parse(audit.at));
+    assert.deepEqual(
+      audit.matches,
+      historyWarning.body.duplicateWarning.matches,
+    );
+    assert.deepEqual(
+      reused.body.records[0].details,
+      findRow(beforeDelete, first).details,
+    );
+    assert.equal(reused.body.records[0].grandTotal, first.grandTotal);
+    const approved = await decide(
+      await decide(reused.body, "prepared", "hr"),
+      "approved",
+      "manager",
+    );
+    assert.equal((await closeBatch(approved, "deleted", "admin")).status, 409);
+    assert.equal((await closeBatch(approved, "cancelled", "hr")).status, 403);
+    assert.equal(
+      (await closeBatch(approved, "cancelled", "admin")).status,
+      400,
+    );
+    const financeChecks = {
+      financeConfirmed: true,
+      financeReference: "FIN-QA-001",
+    };
+    const cancelled = await closeBatch(
+      approved,
+      "cancelled",
+      "admin",
+      financeChecks,
+    );
+    assert.equal(cancelled.status, 200);
+    assert.deepEqual(
+      cancelled.body.workflow.approved,
+      approved.workflow.approved,
+    );
+    assert.equal(
+      cancelled.body.workflow.closure.financeReference,
+      financeChecks.financeReference,
+    );
+    assert.equal((await closeBatch(batch, "reversed", "admin")).status, 400);
+    const reversed = await closeBatch(
+      batch,
+      "reversed",
+      "admin",
+      financeChecks,
+    );
+    assert.equal(reversed.status, 200);
+    assert.deepEqual(
+      reversed.body.workflow.paymentConfirmed,
+      batch.workflow.paymentConfirmed,
+    );
+    assert.equal(reversed.body.paymentDate, batch.paymentDate);
+    const importedPerson = await addAuditPerson(
+      "QA Imported Payment Contractor",
+      "QA-IMPORT-PAID",
+    );
+    const importedRow = await addAuditRow(importedPerson, "QA-IMPORT-PAID");
+    const importedBatch = await requestBatch(
+      payloadFor("QA Independent Workbook Payment", [importedRow]),
+    );
+    assert.equal(importedBatch.status, 201);
+    await pool.query(
+      'UPDATE freelance_payroll SET details = jsonb_set(details, \'{workbookPayment}\', \'{"status":"DONE","paymentDate":"2026-12-17"}\'::jsonb) WHERE id = $1',
+      [importedRow.id],
+    );
+    assert.equal((await closeBatch(importedBatch.body, "deleted")).status, 409);
+    assert.equal(
+      (await getRegister()).batches.find(
+        ({ id }) => id === importedBatch.body.id,
+      ).closureAction,
+      "reversed",
+    );
+    assert.equal(
+      (await closeBatch(importedBatch.body, "reversed", "admin", financeChecks))
+        .status,
+      200,
+    );
+    assert.equal(
+      getPayrollStatus(findRow(await getRegister(), importedRow)),
+      "DONE",
+    );
+    const originalRecoveryBatch = await getBatch(partialSource.id);
+    assert.equal(
+      (await closeBatch(originalRecoveryBatch, "deleted")).status,
+      200,
+    );
+    const afterSourceClosure = await getRegister();
+    assert.equal(
+      findRow(afterSourceClosure, chosen[0]).batchId,
+      partialResult.body.id,
+    );
+    assert.ok(findRow(afterSourceClosure, untouched).batchId);
+    const racePerson = await addAuditPerson(
+      "QA Concurrent Contractor",
+      "QA-RACE-993",
+    );
+    const concurrentRows = await Promise.all([
+      addAuditRow(racePerson, "QA-CONCURRENT-FIRST"),
+      addAuditRow(racePerson, "QA-CONCURRENT-SECOND"),
+    ]);
+    const decisions = await Promise.all(
+      concurrentRows.map((row) =>
+        requestBatch(payloadFor(row.details.reference, [row])),
+      ),
+    );
+    assert.deepEqual(decisions.map(({ status }) => status).sort(), [201, 409]);
+    assert.equal(
+      decisions.find(({ status }) => status === 409).body.duplicateWarning
+        .canProceed,
+      true,
+    );
+    console.log(
+      "PASS: audited deletion and release, transactional rollback, allocation isolation, active and historical duplicate warnings, preserved register details, stale warning handling, override audit and finance safeguards.",
+    );
+  }
   // Restore registered signature for the dedicated browser test's fresh batch.
   await call(sigPath, "PATCH", { image: png }, "admin", true);
   if (process.env.PAYROLL_WORKFLOW_BROWSER === "1") {
+    const deletionFixturePerson = await addAuditPerson(
+      "QA Browser Delete Contractor",
+      "QA-BROWSER-DELETE",
+    );
+    const deletionFixtureRow = await addAuditRow(
+      deletionFixturePerson,
+      "QA-BROWSER-DELETE",
+    );
+    const deletionFixtureBatch = await requestBatch(
+      payloadFor("QA Browser Delete Batch", [deletionFixtureRow]),
+    );
+    assert.equal(deletionFixtureBatch.status, 201);
     const {
       manpowerId: _personId,
       categoryId: _categoryId,
@@ -1121,7 +1496,7 @@ try {
       await call("/records", "POST", { ...input, reference: "QA-POPUP" })
     ).body;
     const b = (
-      await call("/batches", "POST", {
+      await createBatch({
         name: "QA Popup Report",
         approverId: roles.manager,
         reviewerId: roles.reviewer,
@@ -1138,7 +1513,7 @@ try {
       rejectedRows.push(result.body);
     }
     const rejectBatch = (
-      await call("/batches", "POST", {
+      await createBatch({
         name: "QA Rejection Report",
         approverId: roles.manager,
         reviewerId: roles.reviewer,
@@ -1163,6 +1538,8 @@ try {
           PAYROLL_QA_BATCH: String(b.id),
           PAYROLL_QA_ROW: String(r.id),
           PAYROLL_QA_REJECT_BATCH: String(rejectBatch.id),
+          PAYROLL_QA_DELETE_BATCH: String(deletionFixtureBatch.body.id),
+          PAYROLL_QA_DELETE_ROW: String(deletionFixtureRow.id),
         },
       },
     );

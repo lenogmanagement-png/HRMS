@@ -9,6 +9,7 @@
     "./schema": "./src/schema/index.ts",
     "./survey-sections": "./src/survey-sections.ts",
     "./freelance-payroll": "./src/freelance-payroll.ts",
+    "./payroll-storage": "./src/payroll-storage.ts",
     "./external-manpower": "./src/external-manpower.ts"
   },
   "scripts": {

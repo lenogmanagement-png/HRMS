@@ -10,6 +10,9 @@ import type {
   PayrollBatchReport,
   PayrollBatchReportFilters,
   PayrollWorkbookPayment,
+  PayrollBatchClosure,
+  PayrollBatchClosureAction,
+  PayrollDuplicateWarning,
 } from "@workspace/db/freelance-payroll";
 export type {
   CategoryInput,
@@ -24,6 +27,11 @@ export type {
   PayrollAssignableUser,
 } from "@workspace/db/freelance-payroll";
 const base = "/api/hr-administration/payroll";
+export class PayrollDuplicateError extends Error {
+  constructor(public warning: PayrollDuplicateWarning) {
+    super("Potential duplicate payroll detected.");
+  }
+}
 async function request<T>(
   path: string,
   method = "GET",
@@ -37,6 +45,8 @@ async function request<T>(
   });
   if (response.status === 204) return undefined as T;
   const result = await response.json().catch(() => null);
+  if (response.status === 409 && result?.duplicateWarning)
+    throw new PayrollDuplicateError(result.duplicateWarning);
   if (!response.ok)
     throw new Error(
       result?.error || `Payroll request failed (${response.status}).`,
@@ -48,6 +58,25 @@ export const fetchPayrollBatchReport = (filters: PayrollBatchReportFilters) =>
   request<PayrollBatchReport>(`/batch-report?${new URLSearchParams(filters)}`);
 export const fetchPayrollBatch = (id: number) =>
   request<PayrollBatch>(`/batches/${id}`);
+export const fetchPayrollBatchHistory = () =>
+  request<
+    (Pick<PayrollBatch, "id" | "name" | "total"> & {
+      closure: PayrollBatchClosure;
+    })[]
+  >("/batches/history");
+export const closePayrollBatch = (
+  batch: PayrollBatch,
+  input: {
+    action: PayrollBatchClosureAction;
+    reason: string;
+    financeReference?: string;
+    financeConfirmed?: true;
+  },
+) =>
+  request<PayrollBatch>(`/batches/${batch.id}/close`, "POST", {
+    ...input,
+    version: batch.version,
+  });
 export const rejectPayrollBatch = (
   batch: PayrollBatch,
   step: "prepared" | "reviewed" | "approved" | "finalisation",
@@ -87,12 +116,14 @@ export const createPayrollBatch = (
   rows: PayrollRecord[],
   assignment: { approverId: number; reviewerId: number | null },
   sourceBatchId?: number,
+  duplicateOverride?: { token: string; reason: string },
 ) =>
   request<PayrollBatch>("/batches", "POST", {
     name,
     entries: rows.map(({ id, version }) => ({ id, version })),
     ...assignment,
     sourceBatchId,
+    duplicateOverride,
   });
 export const fetchPayrollAssignableUsers = () =>
   request<PayrollAssignableUser[]>("/assignable-users");

@@ -27,7 +27,8 @@ linking to manpower/HSE.
 1. **Database:** add Replit's built-in PostgreSQL to this project. Replit sets
    `DATABASE_URL`. Do not point it at an external database.
 2. `pnpm install`
-3. Create the tables: `pnpm --filter @workspace/db run push`
+3. Create the tables with `pnpm --filter @workspace/db run push`, then
+   initialize payroll with `node scripts/migrate-freelance-payroll.mjs`.
 4. **Lenog sign-in:** register this project in **published** Lenog's
    Superadmin Portal as a new system (dev Lenog issues different user ids, and
    links made against it later fail with a "linked to a different Lenog login"
@@ -227,7 +228,14 @@ e.g. Microsoft 365 `smtp.office365.com`, port 587):
 A super admin can check the setup with **Send me a test email** in the Create
 batch dialog. A failed email never blocks signing; it is logged.
 
-Run `node scripts/migrate-freelance-payroll.mjs` when upgrading an existing database.
+Before releasing a payroll update, run `node scripts/migrate-freelance-payroll.mjs --check`
+against the deployment's PostgreSQL database. The check is read-only and lists
+missing tables or columns. The API and migration command both use
+`APP_DATABASE_URL` first and fall back to `DATABASE_URL`.
+If the check reports missing schema, run `node scripts/migrate-freelance-payroll.mjs`
+against that same database with a role that can create tables and alter the
+existing payroll tables and `users`. Run `--check` again after migrating.
+
 Validation: `node scripts/payroll-workflow.integration.mjs`, or
 `PAYROLL_WORKFLOW_BROWSER=1 node scripts/payroll-workflow.integration.mjs` with
 Chromium debugging available on local port 9222. Tests use disposable local

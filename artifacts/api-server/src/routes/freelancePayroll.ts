@@ -12,6 +12,7 @@ import {
   usersTable,
   userSignaturesTable,
 } from "@workspace/db";
+import { payrollStorageCheckSql } from "@workspace/db/payroll-storage";
 import {
   calculatePayroll,
   manpowerInputSchema,
@@ -30,6 +31,7 @@ import {
   PAYROLL_SIGNING_STEPS,
   PAYROLL_COMPANY_CHOP,
   payrollStepAssignee,
+  payrollBatchClosureAction,
   type PayrollAssignableUser,
   type PayrollAssignee,
   getBatchPayrollStatus,
@@ -48,6 +50,7 @@ import {
   requireModule,
 } from "../middlewares/auth";
 import { logger } from "../lib/logger";
+import { findPayrollDuplicates } from "../lib/payrollDuplicates";
 import { readMailSettings, sendMail } from "../lib/mailer";
 import {
   appUrlFrom,
@@ -59,20 +62,31 @@ const router: IRouter = Router();
 const base = "/hr-administration/payroll";
 const idSchema = z.coerce.number().int().positive().max(2147483647);
 const versionSchema = z.number().int().positive();
+const auditReason = z.string().trim().min(1).max(2000);
+const openBatch = sql`${batches.workflow}->'closure' IS NULL`;
+// Serialize batch decisions so independently selected entries for the same
+// person are checked against the most recently committed batch history.
+const lockBatchDecisions = sql`SELECT pg_advisory_xact_lock(20261029, 2)`;
 router.use(
   base,
   requireModule("hr-administration"),
   async (_req, res, next) => {
     res.setHeader("Cache-Control", "private, no-store");
-    const ready = await db.execute(
-      sql`SELECT to_regclass('freelance_payroll') IS NOT NULL
-        AND to_regclass('freelance_payroll_batches') IS NOT NULL
-        AND to_regclass('freelance_project_codes') IS NOT NULL
-        AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('freelance_payroll_batches') AND attname = 'payment_status' AND NOT attisdropped)
-        AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('freelance_payroll_batches') AND attname = 'source_batch_id' AND NOT attisdropped)
-        AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('freelance_payroll') AND attname = 'batch_id' AND NOT attisdropped) AS ready`,
-    );
-    if (!ready.rows[0]?.ready) {
+    let missing: string[];
+    try {
+      const result = await db.execute<{ missing: string[] }>(
+        sql.raw(payrollStorageCheckSql),
+      );
+      missing = result.rows[0]!.missing;
+    } catch (err) {
+      logger.error({ err }, "Payroll storage check failed");
+      res.status(503).json({
+        error: "Payroll storage is temporarily unavailable. Please retry.",
+      });
+      return;
+    }
+    if (missing.length) {
+      logger.warn({ missing }, "Payroll storage migration required");
       res.status(503).json({
         error:
           "Payroll storage is not ready yet. Contact your system administrator to complete setup.",
@@ -96,13 +110,21 @@ router.get(base, async (req, res) => {
     db.select().from(manpower).orderBy(manpower.name),
     db.select().from(categories).orderBy(categories.name),
     db.select().from(payroll).orderBy(desc(payroll.id)),
-    db.select().from(batches).orderBy(desc(batches.id)),
+    db.select().from(batches).where(openBatch).orderBy(desc(batches.id)),
     db
       .select({ code: projectCodes.code })
       .from(projectCodes)
       .orderBy(projectCodes.key),
   ]);
   const reportById = new Map(reports.map((batch) => [batch.id, batch]));
+  const batchesWithPaidEntries = new Set(
+    records.flatMap((record) =>
+      record.batchId !== null &&
+      record.details.workbookPayment?.status === "DONE"
+        ? [record.batchId]
+        : [],
+    ),
+  );
   res.json({
     manpower: people,
     categories: refs.map(publicCategory),
@@ -125,7 +147,13 @@ router.get(base, async (req, res) => {
         approvedAt: approval?.signedAt ?? null,
       };
     }),
-    batches: reports.map(presentBatch),
+    batches: reports.map((batch) => ({
+      ...presentBatch(batch),
+      closureAction: payrollBatchClosureAction(
+        batch,
+        batchesWithPaidEntries.has(batch.id),
+      ),
+    })),
   });
 });
 
@@ -165,7 +193,7 @@ router.get(`${base}/batch-report`, async (req, res) => {
     })
     .from(payroll)
     .leftJoin(categories, eq(categories.id, payroll.categoryId))
-    .leftJoin(batches, eq(batches.id, payroll.batchId))
+    .leftJoin(batches, and(eq(batches.id, payroll.batchId), openBatch))
     .where(
       or(
         eq(batches.paymentDate, filters.paymentDate),
@@ -300,6 +328,7 @@ function isRecoverySource(
 ): batch is typeof batches.$inferSelect {
   return Boolean(
     batch?.workflow.rejected &&
+    !batch.workflow.closure &&
     !batch.workflow.finalised &&
     !batch.workflow.paymentConfirmed &&
     batch.paymentStatus !== "DONE",
@@ -385,6 +414,13 @@ const batchInputSchema = z
   .object({
     name: z.string().trim().min(1).max(150),
     sourceBatchId: idSchema.optional(),
+    duplicateOverride: z
+      .object({
+        token: z.string().regex(/^[0-9a-f]{64}$/),
+        reason: auditReason,
+      })
+      .strict()
+      .optional(),
     // Required: who signs Approved by (a Management user).
     approverId: z
       .number({ error: "Choose an approver from the user list." })
@@ -464,6 +500,7 @@ router.post(`${base}/batches`, async (req, res) => {
     approver: asAssignee(approver!),
   };
   const result = await db.transaction(async (tx) => {
+    await tx.execute(lockBatchDecisions);
     let sourceEntryIds: Set<number> | undefined;
     if (sourceBatchId !== null) {
       const [source] = await tx
@@ -488,19 +525,38 @@ router.post(`${base}/batches`, async (req, res) => {
     const versions = new Map(
       input.entries.map((entry) => [entry.id, entry.version]),
     );
-    if (
-      records.length !== input.entries.length ||
-      records.some(
+    const history = await tx
+      .select({
+        id: batches.id,
+        records: batches.records,
+        paymentStatus: batches.paymentStatus,
+        paymentDate: batches.paymentDate,
+        approvedBy: batches.approvedBy,
+        workflow: sql<PayrollWorkflow>`${batches.workflow} - ARRAY['duplicateOverride', 'prepared', 'reviewed']`,
+      })
+      .from(batches)
+      .orderBy(asc(batches.id));
+    const matches = findPayrollDuplicates(records, history, sourceBatchId);
+    const canProceed =
+      records.length === input.entries.length &&
+      records.every(
         (record) =>
-          record.batchId !== sourceBatchId ||
-          (sourceEntryIds && !sourceEntryIds.has(record.id)) ||
-          record.details.workbookPayment?.status === "DONE" ||
-          record.version !== versions.get(record.id),
-      )
-    )
-      return null;
+          record.batchId === sourceBatchId &&
+          (!sourceEntryIds || sourceEntryIds.has(record.id)) &&
+          record.details.workbookPayment?.status !== "DONE" &&
+          record.version === versions.get(record.id),
+      );
+    const { duplicateOverride, ...batchInput } = input;
+    const token = createHash("sha256")
+      .update(JSON.stringify({ actor: actor.id, batchInput, matches }))
+      .digest("hex");
+    if (matches.length && (!canProceed || duplicateOverride?.token !== token)) {
+      return { warning: { matches, canProceed, token } };
+    }
+    if (!canProceed) return null;
+    if (duplicateOverride && !matches.length) return null;
     const snapshots: PayrollRecord[] = records.map((record) => ({
-      ...withoutLegacyPayment(record),
+      ...record,
       batchId: null,
       createdAt: record.createdAt.toISOString(),
       updatedAt: record.updatedAt.toISOString(),
@@ -508,6 +564,15 @@ router.post(`${base}/batches`, async (req, res) => {
     }));
     const preparedAt = new Date();
     const workflow: PayrollWorkflow = { assigned };
+    if (duplicateOverride) {
+      workflow.duplicateOverride = {
+        userId: actor.id,
+        name: fullName(actor),
+        at: preparedAt.toISOString(),
+        reason: duplicateOverride.reason,
+        matches,
+      };
+    }
     if (sourceBatchId !== null) {
       const [signature] = await tx
         .select()
@@ -544,7 +609,7 @@ router.post(`${base}/batches`, async (req, res) => {
           records.map((record) => record.id),
         ),
       );
-    return batch;
+    return { batch };
   });
   if (!result) {
     res.status(409).json({
@@ -555,12 +620,144 @@ router.post(`${base}/batches`, async (req, res) => {
     });
     return;
   }
-  res.status(201).json(presentBatch(result));
+  if ("warning" in result) {
+    res.status(409).json({
+      error: "Potential duplicate payroll detected.",
+      duplicateWarning: result.warning,
+    });
+    return;
+  }
+  res.status(201).json(presentBatch(result.batch));
   if (sourceBatchId !== null) {
-    notifyAfterSign(result, "prepared", appUrlFrom(req)).catch((err) =>
-      logger.error({ err, batchId: result.id }, "Payroll email failed"),
+    notifyAfterSign(result.batch, "prepared", appUrlFrom(req)).catch((err) =>
+      logger.error({ err, batchId: result.batch.id }, "Payroll email failed"),
     );
   }
+});
+
+router.get(`${base}/batches/history`, async (_req, res) => {
+  const history = await db
+    .select({
+      id: batches.id,
+      name: batches.name,
+      total: batches.total,
+      closure: sql<
+        NonNullable<PayrollWorkflow["closure"]>
+      >`${batches.workflow}->'closure'`,
+    })
+    .from(batches)
+    .where(sql`NOT (${openBatch})`)
+    .orderBy(desc(batches.id));
+  res.json(history);
+});
+
+const closureInput = z
+  .object({
+    version: versionSchema,
+    action: z.enum(["deleted", "cancelled", "reversed"]),
+    reason: auditReason,
+    financeReference: z.string().trim().min(1).max(150).optional(),
+    financeConfirmed: z.literal(true).optional(),
+  })
+  .strict();
+
+router.post(`${base}/batches/:id/close`, async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  const parsed = closureInput.safeParse(req.body);
+  if (!id.success || !parsed.success) {
+    res.status(400).json({ error: "Enter a reason and a valid batch action." });
+    return;
+  }
+  const input = parsed.data;
+  const actor = req.user!;
+  if (
+    actor.role !== "super_admin" &&
+    (input.action !== "deleted" || !actor.isPayrollHr)
+  ) {
+    res.status(403).json({
+      error:
+        "Batch deletion requires HR payroll access. Cancellation and reversal require a super admin.",
+    });
+    return;
+  }
+  const result = await db.transaction(async (tx) => {
+    await tx.execute(lockBatchDecisions);
+    const [batch] = await tx
+      .select()
+      .from(batches)
+      .where(eq(batches.id, id.data))
+      .for("update");
+    if (!batch || batch.version !== input.version || batch.workflow.closure)
+      return {
+        status: 409,
+        error: "This batch changed or was already closed. Refresh the report.",
+      };
+    // A workbook import can record payment after an entry was allocated.
+    // Lock the allocation rows so payment evidence stays stable through release.
+    const allocated = await tx
+      .select({
+        paid: sql<boolean>`${payroll.details}->'workbookPayment'->>'status' = 'DONE'`,
+      })
+      .from(payroll)
+      .where(eq(payroll.batchId, batch.id))
+      .orderBy(asc(payroll.id))
+      .for("update");
+    const action = payrollBatchClosureAction(
+      batch,
+      allocated.some(({ paid }) => paid),
+    );
+    if (action !== input.action)
+      return {
+        status: 409,
+        error:
+          "This batch requires a different action. Paid batches require an administrative reversal, and approved or finalised batches require an administrative cancellation.",
+      };
+    if (
+      action !== "deleted" &&
+      (!input.financeConfirmed || !input.financeReference)
+    )
+      return {
+        status: 400,
+        error: "Confirm the finance check and enter the finance reference.",
+      };
+    const now = new Date();
+    const workflow: PayrollWorkflow = {
+      ...batch.workflow,
+      closure: {
+        action,
+        userId: actor.id,
+        name: fullName(actor),
+        at: now.toISOString(),
+        reason: input.reason,
+        ...(action !== "deleted" && {
+          financeReference: input.financeReference,
+        }),
+      },
+    };
+    const [saved] = await tx
+      .update(batches)
+      .set({
+        workflow,
+        version: batch.version + 1,
+        updatedBy: actor.id,
+        updatedAt: now,
+      })
+      .where(eq(batches.id, batch.id))
+      .returning();
+    await tx
+      .update(payroll)
+      .set({
+        batchId: null,
+        version: sql`${payroll.version} + 1`,
+      })
+      .where(eq(payroll.batchId, batch.id));
+    return { batch: saved };
+  });
+  if ("error" in result) {
+    res.status(result.status ?? 409).json({ error: result.error });
+    return;
+  }
+  res.json(presentBatch(result.batch));
 });
 
 router.get(`${base}/batches/:id`, async (req, res) => {
@@ -578,7 +775,7 @@ router.get(`${base}/batches/:id`, async (req, res) => {
     return;
   }
   const presented = presentBatch(batch);
-  if (!batch.workflow.rejected) {
+  if (!batch.workflow.rejected || batch.workflow.closure) {
     res.json(presented);
     return;
   }
@@ -619,12 +816,17 @@ router.post(`${base}/batches/:id/sign`, async (req, res) => {
     return;
   }
   const result = await db.transaction(async (tx) => {
+    await tx.execute(lockBatchDecisions);
     const [batch] = await tx
       .select()
       .from(batches)
       .where(eq(batches.id, id.data))
       .for("update");
-    if (!batch || batch.version !== parsed.data.version)
+    if (
+      !batch ||
+      batch.workflow.closure ||
+      batch.version !== parsed.data.version
+    )
       return {
         status: 409,
         error: "This batch changed. Refresh before signing.",
@@ -716,6 +918,7 @@ router.post(`${base}/batches/:id/reject`, async (req, res) => {
     return;
   }
   const result = await db.transaction(async (tx) => {
+    await tx.execute(lockBatchDecisions);
     const [batch] = await tx
       .select()
       .from(batches)
@@ -723,6 +926,7 @@ router.post(`${base}/batches/:id/reject`, async (req, res) => {
       .for("update");
     if (
       !batch ||
+      batch.workflow.closure ||
       batch.version !== parsed.data.version ||
       batch.workflow.rejected ||
       batch.workflow.finalised ||
@@ -812,6 +1016,7 @@ router.post(`${base}/batches/:id/finalise`, async (req, res) => {
     return;
   }
   const result = await db.transaction(async (tx) => {
+    await tx.execute(lockBatchDecisions);
     const [batch] = await tx
       .select()
       .from(batches)
@@ -819,6 +1024,7 @@ router.post(`${base}/batches/:id/finalise`, async (req, res) => {
       .for("update");
     if (
       !batch ||
+      batch.workflow.closure ||
       batch.version !== parsed.data.version ||
       batch.workflow.finalised ||
       batch.workflow.rejected ||
@@ -887,6 +1093,7 @@ router.post(`${base}/batches/:id/confirm-payment`, async (req, res) => {
     return;
   }
   const result = await db.transaction(async (tx) => {
+    await tx.execute(lockBatchDecisions);
     const [batch] = await tx
       .select()
       .from(batches)
@@ -894,6 +1101,7 @@ router.post(`${base}/batches/:id/confirm-payment`, async (req, res) => {
       .for("update");
     if (
       !batch ||
+      batch.workflow.closure ||
       batch.version !== parsed.data.version ||
       !batch.workflow.finalised ||
       batch.workflow.rejected ||
@@ -1203,6 +1411,7 @@ router.put(`${base}/records/:id`, async (req, res) => {
               AND EXISTS (
                 SELECT 1 FROM ${batches}
                 WHERE ${batches.id} = ${payroll.batchId}
+                  AND ${openBatch}
                   AND ${batches.workflow}->>'rejected' IS NOT NULL
                   AND ${batches.workflow}->>'finalised' IS NULL
                   AND ${batches.workflow}->>'paymentConfirmed' IS NULL

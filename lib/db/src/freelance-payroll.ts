@@ -177,6 +177,7 @@ export interface PayrollRecord {
 }
 export interface PayrollBatch {
   id: number;
+  closureAction?: PayrollBatchClosureAction | null;
   sourceBatchId?: number | null;
   recovery?: {
     entries: PayrollRecord[];
@@ -211,6 +212,8 @@ export interface PayrollAssignee {
   position?: string;
 }
 export interface PayrollWorkflow {
+  closure?: PayrollBatchClosure;
+  duplicateOverride?: PayrollDuplicateOverride;
   /**
    * Chosen when the batch is created. Only the assigned reviewer may sign or
    * reject Reviewed by, only the assigned approver Approved by. No reviewer
@@ -238,6 +241,74 @@ export interface PayrollWorkflow {
     confirmedAt: string;
     previousPaymentDate?: string;
   };
+}
+export type PayrollBatchClosureAction = "deleted" | "cancelled" | "reversed";
+export interface PayrollBatchClosure {
+  action: PayrollBatchClosureAction;
+  userId: number;
+  name: string;
+  at: string;
+  reason: string;
+  financeReference?: string;
+}
+
+export function payrollBatchClosureAction(
+  batch: Pick<PayrollBatch, "paymentStatus" | "workflow" | "approvedBy"> & {
+    approvedAt: string | Date | null;
+  },
+  hasPaidEntries: boolean,
+): PayrollBatchClosureAction | null {
+  if (batch.workflow.closure) return null;
+  if (
+    hasPaidEntries ||
+    batch.paymentStatus === "DONE" ||
+    batch.workflow.paymentConfirmed
+  )
+    return "reversed";
+  if (
+    batch.workflow.finalised ||
+    batch.workflow.approved ||
+    batch.approvedBy ||
+    batch.approvedAt
+  )
+    return "cancelled";
+  return "deleted";
+}
+
+export interface PayrollDuplicateEntry {
+  entryId: number;
+  manpowerId: number;
+  name: string;
+  nric: string;
+  amount: string;
+  targetDate: string | null;
+  category: string;
+  reference: string;
+  projectCode: string;
+  period: string;
+}
+
+export interface PayrollDuplicateMatch {
+  selected: PayrollDuplicateEntry;
+  existing: PayrollDuplicateEntry;
+  batchId: number;
+  status: string;
+  allocated: boolean;
+  differences: string[];
+}
+
+export interface PayrollDuplicateWarning {
+  token: string;
+  canProceed: boolean;
+  matches: PayrollDuplicateMatch[];
+}
+
+export interface PayrollDuplicateOverride {
+  userId: number;
+  name: string;
+  at: string;
+  reason: string;
+  matches: PayrollDuplicateMatch[];
 }
 export interface PayrollRejection {
   userId: number;

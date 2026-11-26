@@ -76,6 +76,12 @@ try {
   );
   await pool.query(
     await readFile(
+      "lib/db/migrations/20261030_payroll_signature_positions.sql",
+      "utf8",
+    ),
+  );
+  await pool.query(
+    await readFile(
       "lib/db/migrations/20261124_freelance_payroll_batch_recovery.sql",
       "utf8",
     ),
@@ -167,6 +173,23 @@ try {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     return { status: r.status, body: r.status === 204 ? null : await r.json() };
+  }
+  async function createBatch(payload, role = "writer") {
+    const attempt = await call("/batches", "POST", payload, role);
+    const warning = attempt.body?.duplicateWarning;
+    if (!warning?.canProceed) return attempt;
+    return call(
+      "/batches",
+      "POST",
+      {
+        ...payload,
+        duplicateOverride: {
+          token: warning.token,
+          reason: "Intentional QA payroll batch",
+        },
+      },
+      role,
+    );
   }
   const initial = await call();
   assert.equal(initial.status, 200);
@@ -742,8 +765,8 @@ try {
     entries: [{ id: batchC.id, version: batchC.version }],
   };
   const raced = await Promise.all([
-    call("/batches", "POST", racePayload),
-    call("/batches", "POST", racePayload, "second"),
+    createBatch(racePayload),
+    createBatch(racePayload, "second"),
   ]);
   assert.deepEqual(raced.map((r) => r.status).sort(), [201, 409]);
   const changedReported = await call(`/records/${reported.id}`, "PUT", {
@@ -784,7 +807,7 @@ try {
   const pendingEntry = liveStatusRows.find(
     (row) => row.details.reference === "QA-PENDING-WORKBOOK",
   );
-  const settled = await call("/batches", "POST", {
+  const settled = await createBatch({
     name: "QA settled batch",
     approverId: 1,
     reviewerId: null,

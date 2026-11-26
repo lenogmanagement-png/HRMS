@@ -42,7 +42,6 @@ import {
 } from "@/lib/freelance-payroll-register";
 import {
   fetchPayroll,
-  createPayrollBatch,
   saveManpower,
   saveCategory,
   savePayroll,
@@ -379,8 +378,8 @@ export default function IndependantContractorPayroll() {
     }
   }
   const reportTitle = `${year} · ${month === "all" ? "All months" : PAYROLL_MONTHS[Number(month) - 1]}`;
-  function openBatch(batch: PayrollBatch) {
-    setReportBatchId(batch.id);
+  function openBatch(id: number) {
+    setReportBatchId(id);
   }
   return (
     <div className="mx-auto w-full max-w-[1720px] px-5 py-5 sm:px-6 space-y-5">
@@ -485,8 +484,12 @@ export default function IndependantContractorPayroll() {
             <p role="alert" className="text-destructive">
               {query.error.message}
             </p>
-            <Button variant="outline" onClick={() => query.refetch()}>
-              Retry
+            <Button
+              variant="outline"
+              disabled={query.isFetching}
+              onClick={() => void query.refetch({ cancelRefetch: false })}
+            >
+              {query.isFetching ? "Retrying…" : "Retry"}
             </Button>
           </div>
         </Card>
@@ -864,7 +867,7 @@ export default function IndependantContractorPayroll() {
                               const batch = batches.find(
                                 (batch) => batch.id === r.batchId,
                               );
-                              if (batch) openBatch(batch);
+                              if (batch) openBatch(batch.id);
                             }}
                           >
                             <span
@@ -1299,22 +1302,14 @@ export default function IndependantContractorPayroll() {
         <PayrollBatchDialog
           rows={batchRows}
           defaultName={reportTitle}
-          busy={busy}
           onClose={() => setBatchRows(null)}
-          onCreate={async (name, assignment) => {
-            try {
-              let saved: PayrollBatch | undefined;
-              await mutate(async () => {
-                saved = await createPayrollBatch(name, batchRows, assignment);
-              }, "Batch report saved");
-              setSelected(new Set());
-              setBatchRows(null);
-              setTab("batches");
-            } catch (error) {
-              await qc.invalidateQueries({ queryKey: ["freelance-payroll"] });
-              setBatchRows(null);
-              fail(error);
-            }
+          onCreated={async (saved) => {
+            qc.setQueryData(["payroll-batch", saved.id], saved);
+            await qc.invalidateQueries({ queryKey: ["freelance-payroll"] });
+            toast({ title: "Batch report saved" });
+            setSelected(new Set());
+            setBatchRows(null);
+            setTab("batches");
           }}
         />
       )}

@@ -16,7 +16,6 @@ import { Card } from "@/components/ui/card";
 import { useAuth } from "@/components/auth-provider";
 import { useCanWrite } from "@/components/module-scope";
 import {
-  createPayrollBatch,
   fetchPayrollBatch,
   signPayrollBatch,
   finalisePayrollBatch,
@@ -37,6 +36,10 @@ import {
   PayrollBatchDialog,
   payrollBatchNumber,
 } from "@/components/freelance-payroll-batches";
+import {
+  batchClosureLabels,
+  PayrollDuplicateAudit,
+} from "@/components/payroll-batch-audit";
 import { payrollMoney } from "@/components/freelance-payroll-forms";
 import { PayrollTableScroll } from "@/components/payroll-table-scroll";
 import { PayrollRejectionNotice } from "@/components/payroll-rejection-notice";
@@ -152,6 +155,37 @@ export function PayrollBatchWorkflowContent({
       preview
     />
   );
+  const override = workflow.duplicateOverride;
+  if (workflow.closure) {
+    const closure = workflow.closure;
+    return (
+      <div className="space-y-4 p-4">
+        <header className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">{title}</h2>
+            <p className="text-sm">
+              {batchClosureLabels[closure.action]} by {closure.name} ·{" "}
+              {new Date(closure.at).toLocaleString("en-GB")}
+            </p>
+            <p className="whitespace-pre-wrap break-words text-sm">
+              {closure.reason}
+            </p>
+            {closure.financeReference && (
+              <p className="text-sm">
+                Finance reference · {closure.financeReference}
+              </p>
+            )}
+          </div>
+          <Button variant="outline" onClick={onClose}>
+            Close report
+          </Button>
+        </header>
+        <PayrollRejectionNotice rejection={workflow.rejected} />
+        {override && <PayrollDuplicateAudit override={override} />}
+        <Card className="overflow-hidden">{report}</Card>
+      </div>
+    );
+  }
   async function act() {
     setBusy(true);
     setError("");
@@ -266,6 +300,7 @@ export function PayrollBatchWorkflowContent({
           ))}
         </nav>
         <div className="min-w-0 space-y-4">
+          {override && <PayrollDuplicateAudit override={override} />}
           {rejected && (
             <RejectedBatchRecovery
               batch={batch}
@@ -560,8 +595,6 @@ function RejectedBatchRecovery({
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [showSelection, setShowSelection] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
   const rejection = batch.workflow.rejected;
   const entries = batch.recovery?.entries ?? [];
   const eligible = new Map(entries.map((row) => [row.id, row]));
@@ -631,10 +664,7 @@ function RejectedBatchRecovery({
                 <Button
                   size="sm"
                   disabled={!rows.length}
-                  onClick={() => {
-                    setError("");
-                    setCreating(true);
-                  }}
+                  onClick={() => setCreating(true)}
                 >
                   Create new batch ({rows.length})
                 </Button>
@@ -724,41 +754,17 @@ function RejectedBatchRecovery({
           rows={rows}
           defaultName={batch.name}
           sourceBatchId={batch.id}
-          error={error}
-          busy={saving}
+          onBusyChange={onBusyChange}
           onClose={() => setCreating(false)}
-          onCreate={async (name, assignment) => {
-            setSaving(true);
-            onBusyChange(true);
-            setError("");
-            try {
-              const saved = await createPayrollBatch(
-                name,
-                rows,
-                assignment,
-                batch.id,
-              );
-              qc.setQueryData(["payroll-batch", saved.id], saved);
-              void qc.invalidateQueries({ queryKey: ["freelance-payroll"] });
-              void qc.invalidateQueries({
-                queryKey: ["payroll-batch", batch.id],
-              });
-              setCreating(false);
-              if (onOpenBatch) onOpenBatch(saved.id);
-              else window.location.assign(batchReportUrl(saved.id));
-            } catch (error) {
-              setError(
-                error instanceof Error
-                  ? error.message
-                  : "Could not create replacement batch.",
-              );
-              void qc.invalidateQueries({
-                queryKey: ["payroll-batch", batch.id],
-              });
-            } finally {
-              setSaving(false);
-              onBusyChange(false);
-            }
+          onCreated={(saved) => {
+            qc.setQueryData(["payroll-batch", saved.id], saved);
+            void qc.invalidateQueries({ queryKey: ["freelance-payroll"] });
+            void qc.invalidateQueries({
+              queryKey: ["payroll-batch", batch.id],
+            });
+            setCreating(false);
+            if (onOpenBatch) onOpenBatch(saved.id);
+            else window.location.assign(batchReportUrl(saved.id));
           }}
         />
       )}
