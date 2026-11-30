@@ -25,8 +25,9 @@ import {
   type CategoryInput,
   payrollInputSchema,
   payrollGroupScopeSchema,
-  PAYROLL_MONTHS,
   type PayrollInput,
+  type PayrollStoredDetails,
+  type PayrollEntryDuplicateWarning,
   type PayrollGroupScope,
   roundMoney,
   type PayrollRecord,
@@ -55,7 +56,12 @@ import {
   requireModule,
 } from "../middlewares/auth";
 import { logger } from "../lib/logger";
-import { findPayrollDuplicates } from "../lib/payrollDuplicates";
+import {
+  findPayrollDuplicates,
+  matchingPayrollCode,
+  payrollNric,
+  scheduledEntryDate,
+} from "../lib/payrollDuplicates";
 import { readMailSettings, sendMail } from "../lib/mailer";
 import {
   appUrlFrom,
@@ -1353,40 +1359,111 @@ function payrollScopeKey(
   return JSON.stringify([projectCodeKey(p.reference), p.year, p.month]);
 }
 
-function payrollNric(nric: string) {
-  const key = nric.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-  return /^(na|none|nil|pending|tba|tbc)$/.test(key) ? "" : key;
+const entryDuplicateToken = z
+  .string()
+  .regex(/^[a-f0-9]{64}$/)
+  .optional();
+
+type EntryComparison = {
+  id: number | null;
+  details: PayrollStoredDetails;
+  grandTotal: string;
+};
+
+function entryComparison(
+  details: PayrollStoredDetails,
+  id: number | null = null,
+): EntryComparison {
+  return {
+    id,
+    details,
+    grandTotal: calculatePayroll(details).grandTotal.toFixed(2),
+  };
 }
 
-function samePayrollPerson(
-  a: Pick<PayrollInput, "manpowerId" | "nric">,
-  b: Pick<PayrollInput, "manpowerId" | "nric">,
-) {
-  return (
-    a.manpowerId === b.manpowerId ||
-    Boolean(payrollNric(a.nric) && payrollNric(a.nric) === payrollNric(b.nric))
-  );
+function samePayment(a: EntryComparison, b: EntryComparison) {
+  const date = scheduledEntryDate(a.details);
+  if (
+    !date ||
+    date !== scheduledEntryDate(b.details) ||
+    a.grandTotal !== b.grandTotal
+  )
+    return undefined;
+  const nric = payrollNric(a.details.nric);
+  if (
+    a.details.manpowerId !== b.details.manpowerId &&
+    (!nric || nric !== payrollNric(b.details.nric))
+  )
+    return undefined;
+  return matchingPayrollCode(a.details, b.details);
 }
 
-async function matchingPeriod(
+function paymentMatches(
+  selected: EntryComparison,
+  candidates: EntryComparison[],
+): PayrollEntryDuplicateWarning["matches"] {
+  return candidates.flatMap((candidate) => {
+    const code = samePayment(selected, candidate);
+    return code
+      ? [
+          {
+            entryId: candidate.id,
+            name: candidate.details.name,
+            code,
+            scheduledPaymentDate: scheduledEntryDate(candidate.details)!,
+            grandTotal: candidate.grandTotal,
+          },
+        ]
+      : [];
+  });
+}
+
+async function entriesByPaymentDate(
   tx: PayrollTransaction,
-  scope: PayrollGroupScope,
+  paymentDates: (string | null)[],
 ) {
-  const candidates = await tx
-    .select({ id: payroll.id, details: payroll.details })
+  const dates = [...new Set(paymentDates.filter((date) => date !== null))];
+  if (!dates.length) return [];
+  const date = sql<string>`CASE WHEN ${payroll.details} ? 'scheduledPaymentDate'
+    THEN ${payroll.details}->>'scheduledPaymentDate'
+    ELSE ${payroll.details}->'workbookPayment'->>'paymentDate' END`;
+  return tx
+    .select({
+      id: payroll.id,
+      details: payroll.details,
+      grandTotal: payroll.grandTotal,
+    })
     .from(payroll)
-    .where(
-      and(
-        eq(payroll.year, scope.year),
-        sql`${payroll.details}->>'month' = ${String(scope.month)}`,
-      ),
-    );
-  const key = payrollScopeKey(scope);
-  return candidates.filter(({ details }) => payrollScopeKey(details) === key);
+    .where(inArray(date, dates))
+    .orderBy(asc(payroll.id));
 }
 
-const duplicateEntry = (p: PayrollInput, id?: number) =>
-  `Potential duplicate payroll for ${p.name} in ${PAYROLL_MONTHS[p.month - 1]} ${p.year} under reference "${p.reference}". ${id ? `Review register entry #${id} before saving.` : "Select each manpower only once."}`;
+function entryWarning(
+  actor: number,
+  payload: unknown,
+  matches: PayrollEntryDuplicateWarning["matches"],
+  confirmation?: string,
+) {
+  if (!matches.length) return undefined;
+  const distinct = [
+    ...new Map(matches.map((match) => [JSON.stringify(match), match])).values(),
+  ];
+  const token = createHash("sha256")
+    .update(JSON.stringify({ actor, payload, matches: distinct }))
+    .digest("hex");
+  if (token === confirmation) return undefined;
+  return { token, matches: distinct };
+}
+
+function sendEntryWarning(
+  res: import("express").Response,
+  warning: PayrollEntryDuplicateWarning,
+) {
+  res.status(409).json({
+    error: "Potential duplicate payroll entry detected.",
+    entryDuplicateWarning: warning,
+  });
+}
 
 function entryValues(p: PayrollInput, categoryName: string, actor: number) {
   const amounts = calculatePayroll(p);
@@ -1448,6 +1525,7 @@ function canRemoveEntry(record: StoredPayroll) {
 const groupPayload = z
   .object({
     scope: payrollGroupScopeSchema,
+    duplicateConfirmation: entryDuplicateToken,
     base: z
       .array(z.object({ id: idSchema, version: versionSchema }).strict())
       .max(1000)
@@ -1474,7 +1552,12 @@ for (const method of ["post", "put"] as const) {
         res.status(400).json({ error: z.prettifyError(parsed.error) });
         return;
       }
-      const { scope, entries, base: original } = parsed.data;
+      const {
+        scope,
+        entries,
+        base: original,
+        duplicateConfirmation,
+      } = parsed.data;
       const updating = method === "put";
       if (
         updating
@@ -1594,32 +1677,41 @@ for (const method of ["post", "put"] as const) {
             status: 400,
             error: "Select existing manpower for each payroll entry.",
           };
-        const others = (await matchingPeriod(tx, scope)).filter(
-          (row) => !kept.has(row.id),
+        const final = changes.map(({ row, input, changed }) =>
+          row && !changed
+            ? row
+            : entryComparison({ ...row?.details, ...input }, row?.id),
         );
-        for (const [index, change] of changes.entries()) {
-          const input = change.input;
-          const other = changes.find(
-            (candidate, i) =>
-              index !== i && samePayrollPerson(input, candidate.input),
-          );
-          if (other)
-            return { status: 409, error: duplicateEntry(input, other.row?.id) };
-          if (
-            !change.row ||
-            change.row.manpowerId !== input.manpowerId ||
-            payrollNric(change.row.details.nric) !== payrollNric(input.nric)
-          ) {
-            const duplicate = others.find((candidate) =>
-              samePayrollPerson(input, candidate.details),
-            );
-            if (duplicate)
-              return {
-                status: 409,
-                error: duplicateEntry(input, duplicate.id),
-              };
-          }
-        }
+        const checking = final.map((entry, index) => {
+          const row = changes[index].row;
+          return !row || (changes[index].changed && !samePayment(entry, row));
+        });
+        const others = (
+          await entriesByPaymentDate(
+            tx,
+            final
+              .filter((_, index) => checking[index])
+              .map(({ details }) => scheduledEntryDate(details)),
+          )
+        ).filter((row) => !byId.has(row.id));
+        const matches = final.flatMap((entry, index) =>
+          checking[index]
+            ? paymentMatches(entry, [
+                ...others,
+                ...final.filter(
+                  (_, other) =>
+                    other !== index && (other < index || !checking[other]),
+                ),
+              ])
+            : [],
+        );
+        const warning = entryWarning(
+          actor.id,
+          { scope, entries, original },
+          matches,
+          duplicateConfirmation,
+        );
+        if (warning) return { warning };
         const [savedGroup] = group
           ? [group]
           : await tx
@@ -1653,6 +1745,7 @@ for (const method of ["post", "put"] as const) {
           await tx.delete(groups).where(eq(groups.id, savedGroup.id));
         return { id: savedGroup.id };
       });
+      if (result.warning) return sendEntryWarning(res, result.warning);
       if ("error" in result) {
         res.status(result.status ?? 409).json({ error: result.error });
         return;
@@ -1671,13 +1764,17 @@ for (const method of ["post", "put"] as const) {
         "id" in req.params ? req.params.id : undefined,
       );
       const version = versionSchema.safeParse(req.body?.version);
-      const parsed = payrollInputSchema.safeParse(
-        updating ? req.body?.input : req.body,
-      );
-      if (!parsed.success || (updating && (!id.success || !version.success))) {
+      const { duplicateConfirmation, ...body } = req.body ?? {};
+      const confirmation = entryDuplicateToken.safeParse(duplicateConfirmation);
+      const parsed = payrollInputSchema.safeParse(updating ? body.input : body);
+      if (
+        !parsed.success ||
+        !confirmation.success ||
+        (updating && (!id.success || !version.success))
+      ) {
         res.status(400).json({
           error: parsed.success
-            ? "Invalid record or version."
+            ? "Invalid record, version or duplicate confirmation."
             : z.prettifyError(parsed.error),
         });
         return;
@@ -1721,18 +1818,25 @@ for (const method of ["post", "put"] as const) {
             status: 400,
             error: "Select an existing manpower record and category.",
           };
-        if (
-          !record ||
-          payrollScopeKey(record.details) !== payrollScopeKey(input) ||
-          record.manpowerId !== input.manpowerId ||
-          payrollNric(record.details.nric) !== payrollNric(input.nric)
-        ) {
-          const duplicate = (await matchingPeriod(tx, input)).find(
-            (row) =>
-              row.id !== record?.id && samePayrollPerson(row.details, input),
+        const entry = entryComparison(
+          { ...record?.details, ...input },
+          record?.id,
+        );
+        if (!record || !samePayment(entry, record)) {
+          const candidates = await entriesByPaymentDate(tx, [
+            scheduledEntryDate(entry.details),
+          ]);
+          const matches = paymentMatches(
+            entry,
+            candidates.filter((row) => row.id !== record?.id),
           );
-          if (duplicate)
-            return { status: 409, error: duplicateEntry(input, duplicate.id) };
+          const warning = entryWarning(
+            actor.id,
+            { id: record?.id, version: version.data, input },
+            matches,
+            confirmation.data,
+          );
+          if (warning) return { warning };
         }
         if (record)
           return {
@@ -1748,6 +1852,7 @@ for (const method of ["post", "put"] as const) {
           .returning();
         return { row };
       });
+      if (result.warning) return sendEntryWarning(res, result.warning);
       if ("error" in result) {
         res.status(result.status ?? 409).json({ error: result.error });
         return;
@@ -1805,6 +1910,7 @@ const importDetailSchema = z
   );
 const importSchema = z
   .object({
+    duplicateConfirmation: entryDuplicateToken,
     manpower: z.array(manpowerInputSchema).max(5000),
     categories: z
       .array(categoryInputSchema.pick({ name: true, department: true }))
@@ -1852,10 +1958,10 @@ const importSchema = z
       .default([]),
   })
   .strict();
-const identity = (p: { name: string; nric: string }) =>
-  p.nric && p.nric.toUpperCase() !== "NA"
-    ? `ic:${p.nric.replace(/[^a-z0-9]/gi, "").toLowerCase()}`
-    : `name:${p.name.trim().toLowerCase()}`;
+const identity = (p: { name: string; nric: string }) => {
+  const nric = payrollNric(p.nric);
+  return nric ? `ic:${nric}` : `name:${p.name.trim().toLowerCase()}`;
+};
 const storedSourceKey = (key: string) =>
   createHash("sha256").update(key).digest("hex");
 function importLineIdentity(
@@ -1874,14 +1980,20 @@ function importLineIdentity(
     row.month,
   ]);
 }
+class ImportDuplicateWarning extends Error {
+  constructor(readonly warning: PayrollEntryDuplicateWarning) {
+    super("Potential duplicate payroll entry detected.");
+  }
+}
+
 router.post(`${base}/import`, async (req, res) => {
   const parsed = importSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: z.prettifyError(parsed.error) });
     return;
   }
-  const data = parsed.data;
-  const result = await db.transaction(async (tx) => {
+  const { duplicateConfirmation, ...data } = parsed.data;
+  const importing = db.transaction(async (tx) => {
     // Serialize imports to prevent duplicate directory entries under simultaneous uploads.
     await tx.execute(lockEntryWrites);
     const people = new Map(
@@ -1904,6 +2016,10 @@ router.post(`${base}/import`, async (req, res) => {
         ...record,
         matchKey: importLineIdentity(record.details, record.categoryName),
         amount: calculatePayroll(record.details).grandTotal,
+        date:
+          record.details.scheduledPaymentDate === undefined
+            ? (record.workbookPayment?.paymentDate ?? null)
+            : record.details.scheduledPaymentDate,
       })),
       ...data.paymentUpdates.map((record) => ({
         ...record,
@@ -1912,12 +2028,18 @@ router.post(`${base}/import`, async (req, res) => {
     ];
     type StoredLine = typeof payroll.$inferSelect;
     const hasLegacyKeys = lines.some((line) => line.legacySourceKey);
+    const dateSourceKey = (line: (typeof lines)[number]) =>
+      "date" in line && line.date
+        ? storedSourceKey(JSON.stringify([line.sourceKey, line.date]))
+        : undefined;
     const keys = [
       ...new Set(
-        lines.flatMap(({ sourceKey, legacySourceKey }) =>
-          legacySourceKey
-            ? [storedSourceKey(sourceKey), storedSourceKey(legacySourceKey)]
-            : [storedSourceKey(sourceKey)],
+        lines.flatMap((line) =>
+          [
+            storedSourceKey(line.sourceKey),
+            dateSourceKey(line),
+            line.legacySourceKey && storedSourceKey(line.legacySourceKey),
+          ].filter((key): key is string => Boolean(key)),
         ),
       ),
     ];
@@ -1933,50 +2055,52 @@ router.post(`${base}/import`, async (req, res) => {
           .from(payroll)
           .where(
             hasLegacyKeys
-              ? and(
-                  inArray(payroll.year, years),
-                  sql`${payroll.sourceKey} IS NOT NULL`,
+              ? or(
+                  inArray(payroll.sourceKey, keys),
+                  and(
+                    inArray(payroll.year, years),
+                    sql`${payroll.sourceKey} IS NOT NULL`,
+                  ),
                 )
               : inArray(payroll.sourceKey, keys),
           )
           .orderBy(asc(payroll.id))
           .for("update")
       : [];
-    // Keep source-key import reconciliation independent of manual payroll, but
-    // flag overlapping grouped lines for review instead of inserting a duplicate.
-    const groupedByPeriod = new Map<string, StoredLine[]>();
-    if (years.length) {
-      const grouped = await tx
-        .select()
-        .from(payroll)
-        .where(
-          and(
-            inArray(payroll.year, years),
-            sql`${payroll.groupId} IS NOT NULL`,
-          ),
-        );
-      for (const row of grouped) {
-        const key = payrollScopeKey(row.details);
-        const matching = groupedByPeriod.get(key) ?? [];
-        matching.push(row);
-        groupedByPeriod.set(key, matching);
-      }
-    }
+    const insertedIds = new Set<number>();
     const byKey = new Map<string, StoredLine>();
     for (const row of existing) {
       if (row.sourceKey) byKey.set(row.sourceKey, row);
       if (row.details.workbookPayment?.sourceKey)
         byKey.set(row.details.workbookPayment.sourceKey, row);
     }
-    const exactMatch = ({
-      sourceKey,
-      legacySourceKey,
-    }: (typeof lines)[number]) =>
-      byKey.get(storedSourceKey(sourceKey)) ??
-      (legacySourceKey
-        ? byKey.get(storedSourceKey(legacySourceKey))
-        : undefined);
-    const exact = lines.map(exactMatch);
+    function sourceMatch(line: (typeof lines)[number]) {
+      const datedKey = dateSourceKey(line);
+      const dated = datedKey ? byKey.get(datedKey) : undefined;
+      if (dated) return { row: dated, sourceKey: datedKey! };
+      const sourceKey = storedSourceKey(line.sourceKey);
+      const row =
+        byKey.get(sourceKey) ??
+        (line.legacySourceKey
+          ? byKey.get(storedSourceKey(line.legacySourceKey))
+          : undefined);
+      const previousDate = row && scheduledEntryDate(row.details);
+      // A workbook source key omits dates so later payment evidence can update a
+      // row. Two different populated dates can also be separate payments.
+      if (
+        row &&
+        datedKey &&
+        "date" in line &&
+        previousDate &&
+        previousDate !== line.date &&
+        (line.details.scheduledPaymentDate !== undefined ||
+          row.details.workbookPayment?.status === line.workbookPayment?.status)
+      ) {
+        return { row: undefined, sourceKey: datedKey };
+      }
+      return { row, sourceKey };
+    }
+    const exact = lines.map((line) => sourceMatch(line).row);
     const reserved = new Set(exact.flatMap((row) => (row ? [row.id] : [])));
     const unmatchedByIdentity = new Map<string, number>();
     lines.forEach((line, index) => {
@@ -2033,17 +2157,23 @@ router.post(`${base}/import`, async (req, res) => {
       const key = projectCodeKey(code);
       if (!detectedCodes.has(key)) detectedCodes.set(key, { key, code });
     };
-    for (const [index, r] of lines.entries()) {
-      const sourceKey = storedSourceKey(r.sourceKey);
+    for (const r of lines) {
+      const { row: sourceRow, sourceKey } = sourceMatch(r);
       const category = refs.get(r.categoryName.toLowerCase());
       const projectCode =
         category && isProjectCategory(category) ? r.projectCode : undefined;
       const candidates =
-        !exact[index] && r.legacySourceKey
+        !sourceRow &&
+        r.legacySourceKey &&
+        sourceKey === storedSourceKey(r.sourceKey)
           ? (legacyByIdentity.get(r.matchKey) ?? []).filter(
               (row) =>
                 !reserved.has(row.id) &&
-                (!("amount" in r) || Number(row.grandTotal) === r.amount),
+                (!("amount" in r) ||
+                  (Number(row.grandTotal) === r.amount &&
+                    (!r.date ||
+                      !scheduledEntryDate(row.details) ||
+                      scheduledEntryDate(row.details) === r.date))),
             )
           : [];
       if (
@@ -2053,7 +2183,7 @@ router.post(`${base}/import`, async (req, res) => {
         needsReview++;
         continue;
       }
-      const matched = exact[index] ?? byKey.get(sourceKey) ?? candidates[0];
+      const matched = sourceRow ?? candidates[0];
       if (matched) {
         reserved.add(matched.id);
         const input = r.workbookPayment;
@@ -2126,28 +2256,21 @@ router.post(`${base}/import`, async (req, res) => {
         manpowerId: person.id,
         categoryId: category.id,
       });
-      if (
-        groupedByPeriod
-          .get(payrollScopeKey(details))
-          ?.some((row) => samePayrollPerson(row.details, details))
-      ) {
-        needsReview++;
-        continue;
-      }
+      const storedDetails = {
+        ...details,
+        ...(r.workbookPayment
+          ? { workbookPayment: { ...r.workbookPayment, sourceKey } }
+          : {}),
+        ...(projectCode ? { projectCode } : {}),
+      };
       const amounts = calculatePayroll(details);
-      const inserted = await tx
+      const [inserted] = await tx
         .insert(payroll)
         .values({
           manpowerId: person.id,
           categoryId: category.id,
           categoryName: category.name,
-          details: {
-            ...details,
-            ...(r.workbookPayment
-              ? { workbookPayment: { ...r.workbookPayment, sourceKey } }
-              : {}),
-            ...(projectCode ? { projectCode } : {}),
-          },
+          details: storedDetails,
           year: details.year,
           subtotal: amounts.subtotal.toFixed(2),
           grandTotal: amounts.grandTotal.toFixed(2),
@@ -2156,12 +2279,47 @@ router.post(`${base}/import`, async (req, res) => {
           updatedBy: req.user!.id,
         })
         .onConflictDoNothing({ target: payroll.sourceKey })
-        .returning({ id: payroll.id });
-      if (inserted.length) {
+        .returning();
+      if (inserted) {
+        byKey.set(sourceKey, inserted);
+        insertedIds.add(inserted.id);
         added++;
         if (projectCode) rememberCode(projectCode);
       } else skipped++;
     }
+    const payments = insertedIds.size
+      ? await entriesByPaymentDate(
+          tx,
+          lines.flatMap((line) => ("date" in line ? [line.date] : [])),
+        )
+      : [];
+    const existingPayments = payments.filter(
+      (candidate) => !insertedIds.has(candidate.id),
+    );
+    const duplicateMatches = payments.flatMap((entry) => {
+      // Rows without an NRIC only have a name-based directory association.
+      if (!insertedIds.has(entry.id) || !payrollNric(entry.details.nric))
+        return [];
+      const earlier = payments.find(
+        (candidate) =>
+          candidate.id < entry.id &&
+          insertedIds.has(candidate.id) &&
+          samePayment(entry, candidate),
+      );
+      return paymentMatches(
+        entry,
+        earlier
+          ? [...existingPayments, { ...earlier, id: null }]
+          : existingPayments,
+      );
+    });
+    const warning = entryWarning(
+      req.user!.id,
+      data,
+      duplicateMatches,
+      duplicateConfirmation,
+    );
+    if (warning) throw new ImportDuplicateWarning(warning);
     if (detectedCodes.size)
       await tx
         .insert(projectCodes)
@@ -2176,6 +2334,12 @@ router.post(`${base}/import`, async (req, res) => {
       categoriesAdded,
     };
   });
+  const result = await importing.catch((error: unknown) => {
+    if (error instanceof ImportDuplicateWarning) return error;
+    throw error;
+  });
+  if (result instanceof ImportDuplicateWarning)
+    return sendEntryWarning(res, result.warning);
   res.json(result);
 });
 export default router;

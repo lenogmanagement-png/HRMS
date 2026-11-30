@@ -301,6 +301,17 @@ export function payrollBatchClosureAction(
   return "deleted";
 }
 
+export interface PayrollEntryDuplicateWarning {
+  token: string;
+  matches: {
+    entryId: number | null;
+    name: string;
+    code: string;
+    scheduledPaymentDate: string;
+    grandTotal: string;
+  }[];
+}
+
 export interface PayrollDuplicateEntry {
   entryId: number;
   manpowerId: number;

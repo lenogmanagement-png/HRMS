@@ -846,6 +846,7 @@ try {
       `${editorField("Bank Account No. *")}.value === '0000000000${index}'`,
     );
     await editField("PIC *", "QA Browser PIC");
+    if (index === 6) await editField("Scheduled payment date", "2026-05-05");
     if (index < 3) {
       await editField("Pay basis", "lump_sum", "select");
       await editField("Lump sum (RM)", index === 1 ? "2000" : "1500");
@@ -978,11 +979,34 @@ try {
   await main.click("Add manpower");
   await fillGroupPerson(6);
   await main.click("Save payroll");
-  await main.wait(
-    `${groupDialog}.querySelector('[role=alert]')?.innerText.includes('Potential duplicate payroll')`,
+  const warningDialog = `[...document.querySelectorAll('[role=dialog]')].find(el => el.querySelector('h2')?.textContent === 'Potential duplicate payroll entry detected')`;
+  const warningButton = (label) =>
+    `[...${warningDialog}.querySelectorAll('button')].find(button => button.textContent === ${JSON.stringify(label)})`;
+  await main.wait(`${warningDialog}?.innerText.includes('05/05/2026')`);
+  assert.match(
+    await main.evaluate(`${warningDialog}.innerText`),
+    /QA Group Contractor 6.*QA-BROWSER-GROUP/s,
   );
-  await main.click("Cancel");
+  await main.evaluate(`${warningButton("Cancel")}.click()`);
+  await main.wait(
+    `!${warningDialog} && ${groupDialog}.innerText.includes('Edit payroll group') && ${browserGroupRows}.length === 5`,
+  );
+  await main.click("Save payroll");
+  await main.wait(`Boolean(${warningDialog})`);
+  await main.evaluate(`${warningButton("Continue Anyway")}.click()`);
+  await main.wait(`!${groupDialog} && ${browserGroupRows}.length === 6`);
   const groupCheckbox = `${browserGroupRows}[0].querySelector('input[type=checkbox]')`;
+  const otherPaymentCheckbox = `${browserGroupRows}[1].querySelector('input[type=checkbox]')`;
+  await main.evaluate(`${groupCheckbox}.click()`);
+  await main.wait(
+    `${groupCheckbox}.checked && !${otherPaymentCheckbox}.checked`,
+  );
+  await main.evaluate(`${otherPaymentCheckbox}.click()`);
+  await main.wait(
+    `${otherPaymentCheckbox}.checked && ${groupCheckbox}.checked`,
+  );
+  await main.evaluate(`${otherPaymentCheckbox}.click()`);
+  await main.evaluate(`${groupCheckbox}.click()`);
   const editedCheckbox = `${browserGroupRows}.find(row => row.textContent.includes('QA Group Contractor 5')).querySelector('input[type=checkbox]')`;
   await main.evaluate(`${groupCheckbox}.click()`);
   await main.evaluate(`${editedCheckbox}.click()`);
@@ -1005,9 +1029,9 @@ try {
   );
   assert.equal(
     await main.evaluate(
-      `Boolean(${groupDialog}.querySelector('button[aria-label="Remove QA Group Contractor 6"]'))`,
+      `[...${groupDialog}.querySelectorAll('button[aria-label="Remove QA Group Contractor 6"]')].length`,
     ),
-    false,
+    1,
   );
   await main.click("Cancel");
   await main.evaluate(

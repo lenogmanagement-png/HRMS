@@ -1193,6 +1193,7 @@ try {
       adjustment: i + 1,
       adjustment2: -3,
       remark: `Group payment note ${i + 1}`,
+      scheduledPaymentDate: "2026-07-05",
     }));
     const payload = {
       scope,
@@ -1211,9 +1212,9 @@ try {
       entries: [...payload.entries, payload.entries[0]],
     });
     assert.equal(duplicate.status, 409);
-    assert.match(
-      duplicate.body.error,
-      /Potential duplicate payroll.*July 2026/,
+    assert.equal(
+      duplicate.body.entryDuplicateWarning.matches[0].grandTotal,
+      "1998.00",
     );
     assert.ok(
       !(await getRegister()).groups.some(
@@ -1263,7 +1264,10 @@ try {
       nric: alias.nric,
     });
     assert.equal(manualDuplicate.status, 409);
-    assert.match(manualDuplicate.body.error, new RegExp(`#${originals[0].id}`));
+    assert.equal(
+      manualDuplicate.body.entryDuplicateWarning.matches[0].entryId,
+      originals[0].id,
+    );
     const {
       categoryId: _category,
       manpowerId: _person,
@@ -1280,11 +1284,16 @@ try {
         },
       ],
     });
-    assert.equal(importedDuplicate.body.added, 0);
-    assert.equal(importedDuplicate.body.needsReview, 1);
-    const legacy = await addAuditRow(groupPeople[6], scope.reference, {
-      month: scope.month,
-    });
+    assert.equal(importedDuplicate.status, 409);
+    assert.equal(
+      importedDuplicate.body.entryDuplicateWarning.matches[0].entryId,
+      originals[0].id,
+    );
+    const legacy = await addAuditRow(
+      groupPeople[6],
+      scope.reference,
+      inputs[6],
+    );
     const existingEntry = ({ id, details }) => ({ id, input: details });
     const groupUpdate = (rows, entries = rows.map(existingEntry)) =>
       call(groupPath, "PUT", { scope, base: entryRefs(rows), entries }, "hr");
@@ -1293,7 +1302,10 @@ try {
       { input: inputs[6] },
     ]);
     assert.equal(legacyDuplicate.status, 409);
-    assert.match(legacyDuplicate.body.error, new RegExp(`#${legacy.id}`));
+    assert.equal(
+      legacyDuplicate.body.entryDuplicateWarning.matches[0].entryId,
+      legacy.id,
+    );
     const newer = [...originals.map(existingEntry), { input: inputs[5] }];
     assert.equal((await groupUpdate(originals, newer)).status, 200);
     assert.equal((await groupUpdate(originals, newer)).status, 409);
@@ -1425,6 +1437,159 @@ try {
     );
   }
   {
+    const projectCategory = data.categories.find(
+      ({ name }) => name === "Project",
+    );
+    const date = "2026-11-05";
+    const shared = {
+      ...input,
+      categoryId: projectCategory.id,
+      reference: "P26-015",
+      month: 11,
+      scheduledPaymentDate: date,
+      mode: "lump_sum",
+      lumpSum: 500,
+      adjustment: 20,
+      adjustment2: -20,
+    };
+    const save = (details) => call("/records", "POST", details);
+    const first = await save(shared);
+    assert.equal(first.status, 201);
+    const later = await save({
+      ...shared,
+      scheduledPaymentDate: "2026-11-15",
+      adjustment: 25,
+    });
+    assert.equal(later.status, 201);
+    const adjusted = await save({ ...shared, adjustment2: -15 });
+    assert.equal(adjusted.status, 201);
+    const contract = {
+      ...shared,
+      categoryId: scope.categoryId,
+      reference: "C26-015",
+    };
+    assert.equal((await save(contract)).status, 201);
+    assert.equal(
+      (await save({ ...contract, scheduledPaymentDate: "2026-11-15" })).status,
+      201,
+    );
+
+    const other = await addAuditPerson(shared.name, "QA-DISTINCT-CONTRACTOR");
+    assert.equal(
+      (await save({ ...shared, manpowerId: other.id, nric: other.nric }))
+        .status,
+      201,
+    );
+    const exact = { ...shared, month: 10, lumpSum: 510, adjustment: 10 };
+    const beforeWarning = (await getRegister()).records;
+    const attempt = await save(exact);
+    assert.equal(attempt.status, 409);
+    assert.deepEqual(attempt.body.entryDuplicateWarning.matches, [
+      {
+        entryId: first.body.id,
+        name: shared.name,
+        code: shared.reference,
+        scheduledPaymentDate: date,
+        grandTotal: "500.00",
+      },
+    ]);
+    assert.deepEqual((await getRegister()).records, beforeWarning);
+    const confirmed = await save({
+      ...exact,
+      duplicateConfirmation: attempt.body.entryDuplicateWarning.token,
+    });
+    assert.equal(confirmed.status, 201);
+    assert.equal(confirmed.body.grandTotal, "500.00");
+    assert.deepEqual(
+      (await getRegister()).records.filter(
+        ({ id }) => id !== confirmed.body.id,
+      ),
+      beforeWarning,
+    );
+
+    const edit = {
+      version: later.body.version,
+      input: { ...later.body.details, scheduledPaymentDate: date },
+    };
+    const update = await call(`/records/${later.body.id}`, "PUT", edit);
+    assert.equal(update.status, 409);
+    assert.equal(
+      update.body.entryDuplicateWarning.matches[0].entryId,
+      adjusted.body.id,
+    );
+    const savedEdit = await call(`/records/${later.body.id}`, "PUT", {
+      ...edit,
+      duplicateConfirmation: update.body.entryDuplicateWarning.token,
+    });
+    assert.equal(savedEdit.status, 200);
+
+    const batch1 = await requestBatch(
+      payloadFor("QA First Payment", [first.body]),
+    );
+    assert.equal(batch1.status, 201);
+    const batch2 = await requestBatch(
+      payloadFor("QA Adjusted Payment", [savedEdit.body]),
+    );
+    assert.equal(batch2.status, 201);
+    assert.equal(batch1.body.records[0].id, first.body.id);
+    assert.equal(batch2.body.records[0].id, later.body.id);
+
+    const { manpowerId, categoryId, ...details } = shared;
+    const workbook = (records) =>
+      call("/import", "POST", { manpower: [], categories: [], records });
+    const source = {
+      categoryName: projectCategory.name,
+      sourceKey: "qa-multiple-workbook-payments",
+      projectCode: shared.reference,
+      details: {
+        ...details,
+        reference: "QA-WORKBOOK-REF",
+        scheduledPaymentDate: "2026-11-19",
+      },
+    };
+    const secondSource = {
+      ...source,
+      details: { ...source.details, scheduledPaymentDate: "2026-11-25" },
+    };
+    assert.equal((await workbook([source])).body.added, 1);
+    assert.equal((await workbook([secondSource])).body.added, 1);
+    assert.equal((await workbook([secondSource])).body.skipped, 1);
+    const importPayload = {
+      manpower: [],
+      categories: [],
+      records: [
+        {
+          ...source,
+          sourceKey: "qa-workbook-nonmatch",
+          details: { ...source.details, scheduledPaymentDate: "2026-11-30" },
+        },
+        {
+          ...source,
+          sourceKey: "qa-workbook-match",
+          details: { ...details, reference: "QA-DIFFERENT-REF" },
+        },
+      ],
+    };
+    const beforeImport = (await getRegister()).records;
+    const importWarning = await call("/import", "POST", importPayload);
+    assert.equal(importWarning.status, 409);
+    assert.ok(
+      importWarning.body.entryDuplicateWarning.matches.some(
+        ({ entryId }) => entryId === first.body.id,
+      ),
+    );
+    assert.deepEqual((await getRegister()).records, beforeImport);
+    const importConfirmed = await call("/import", "POST", {
+      ...importPayload,
+      duplicateConfirmation: importWarning.body.entryDuplicateWarning.token,
+    });
+    assert.equal(importConfirmed.status, 200);
+    assert.equal(importConfirmed.body.added, 2);
+    console.log(
+      "PASS: distinct contractor payments save across project and contract codes, exact payments require confirmation on create/update/import, and separate payment IDs can be batched independently.",
+    );
+  }
+  {
     const deletionPerson = await addAuditPerson(
       "QA Deletion Contractor",
       "QA-DELETE-991",
@@ -1481,7 +1646,27 @@ try {
         (match) => match.allocated && match.batchId === deleting.id,
       ),
     );
-    const comparePayload = payloadFor("QA Warn on Active Manpower", [distinct]);
+    assert.equal(
+      (await requestBatch(payloadFor("QA Separate Payment", [distinct])))
+        .status,
+      201,
+    );
+    const exactInput = {
+      ...first.details,
+      manpowerId: alternateIdentity.id,
+      name: alternateIdentity.name,
+      nric: alternateIdentity.nric,
+    };
+    const exactWarning = await call("/records", "POST", exactInput);
+    assert.equal(exactWarning.status, 409);
+    const exactSaved = await call("/records", "POST", {
+      ...exactInput,
+      duplicateConfirmation: exactWarning.body.entryDuplicateWarning.token,
+    });
+    assert.equal(exactSaved.status, 201);
+    const comparePayload = payloadFor("QA Warn on Exact Payment", [
+      exactSaved.body,
+    ]);
     const activeWarning = await requestBatch(comparePayload);
     assert.equal(activeWarning.status, 409);
     assert.equal(activeWarning.body.duplicateWarning.canProceed, true);
@@ -1490,13 +1675,7 @@ try {
     );
     assert.equal(activeMatch.status, "Pending");
     assert.equal(activeMatch.existing.projectCode, "P26-991");
-    assert.deepEqual(activeMatch.differences, [
-      "Payroll amount",
-      "Target payment date",
-      "Contract / project",
-      "Reference",
-      "Project code",
-    ]);
+    assert.deepEqual(activeMatch.differences, ["Project code"]);
     assert.equal((await closeBatch(deleting, "deleted", "viewer")).status, 403);
     assert.equal(
       (await closeBatch(deleting, "deleted", "preparer")).status,
@@ -1706,11 +1885,9 @@ try {
         requestBatch(payloadFor(row.details.reference, [row])),
       ),
     );
-    assert.deepEqual(decisions.map(({ status }) => status).sort(), [201, 409]);
-    assert.equal(
-      decisions.find(({ status }) => status === 409).body.duplicateWarning
-        .canProceed,
-      true,
+    assert.deepEqual(
+      decisions.map(({ status }) => status),
+      [201, 201],
     );
     console.log(
       "PASS: audited deletion and release, transactional rollback, allocation isolation, active and historical duplicate warnings, preserved register details, stale warning handling, override audit and finance safeguards.",

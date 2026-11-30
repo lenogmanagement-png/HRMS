@@ -846,6 +846,32 @@ try {
   assert.ok(
     conflictingReport.body.rows.every(({ id }) => id !== pendingEntry.id),
   );
+  const extraPayment = [...workbookRows[1]];
+  extraPayment[1] = "QA-MULTIPLE-WORKBOOK-PAYMENTS";
+  extraPayment[18] = "2026-10-05";
+  extraPayment[20] = "Pending";
+  workbookRows.push(extraPayment);
+  const firstPayment = (await parseStatusRows()).data;
+  assert.equal((await call("/import", "POST", firstPayment)).body.added, 1);
+  extraPayment[18] = "2026-10-15";
+  const laterPayment = (await parseStatusRows()).data;
+  assert.equal(
+    laterPayment.records.at(-1).sourceKey,
+    firstPayment.records.at(-1).sourceKey,
+  );
+  assert.equal((await call("/import", "POST", laterPayment)).body.added, 1);
+  assert.equal((await call("/import", "POST", laterPayment)).body.added, 0);
+  const workbookPayments = (await call()).body.records.filter(
+    ({ details }) => details.reference === extraPayment[1],
+  );
+  assert.equal(workbookPayments.length, 2);
+  assert.equal(workbookPayments[0].grandTotal, workbookPayments[1].grandTotal);
+  assert.deepEqual(
+    workbookPayments
+      .map(({ workbookPayment }) => workbookPayment.paymentDate)
+      .sort(),
+    ["2026-10-05", "2026-10-15"],
+  );
   if (process.env.PAYROLL_SOURCE_IMPORT === "1") {
     const sourceImport = await call("/import", "POST", preview.data);
     assert.equal(sourceImport.status, 200);

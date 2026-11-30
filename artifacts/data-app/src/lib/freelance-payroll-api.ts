@@ -12,6 +12,7 @@ import type {
   PayrollBatchClosure,
   PayrollBatchClosureAction,
   PayrollDuplicateWarning,
+  PayrollEntryDuplicateWarning,
 } from "@workspace/db/freelance-payroll";
 export type {
   CategoryInput,
@@ -31,6 +32,11 @@ export class PayrollDuplicateError extends Error {
     super("Potential duplicate payroll detected.");
   }
 }
+export class PayrollEntryDuplicateError extends Error {
+  constructor(public warning: PayrollEntryDuplicateWarning) {
+    super("Potential duplicate payroll entry detected.");
+  }
+}
 async function request<T>(
   path: string,
   method = "GET",
@@ -44,6 +50,8 @@ async function request<T>(
   });
   if (response.status === 204) return undefined as T;
   const result = await response.json().catch(() => null);
+  if (response.status === 409 && result?.entryDuplicateWarning)
+    throw new PayrollEntryDuplicateError(result.entryDuplicateWarning);
   if (response.status === 409 && result?.duplicateWarning)
     throw new PayrollDuplicateError(result.duplicateWarning);
   if (!response.ok)
@@ -144,17 +152,27 @@ export const saveCategory = (
     id ? "PUT" : "POST",
     id ? { input, version } : input,
   );
-export const savePayroll = (input: PayrollInput, record?: PayrollRecord) =>
+export const savePayroll = (
+  input: PayrollInput,
+  record?: PayrollRecord,
+  duplicateConfirmation?: string,
+) =>
   request<PayrollRecord>(
     "/records" + (record ? `/${record.id}` : ""),
     record ? "PUT" : "POST",
-    record ? { input, version: record.version } : input,
+    record
+      ? { input, version: record.version, duplicateConfirmation }
+      : { ...input, duplicateConfirmation },
   );
-export const savePayrollGroup = (input: PayrollGroupInput, id?: number) =>
+export const savePayrollGroup = (
+  input: PayrollGroupInput,
+  id?: number,
+  duplicateConfirmation?: string,
+) =>
   request<{ id: number }>(
     id ? `/groups/${id}` : "/groups",
     id ? "PUT" : "POST",
-    input,
+    { ...input, duplicateConfirmation },
   );
 export const deletePayroll = (record: PayrollRecord) =>
   request(`/records/${record.id}?version=${record.version}`, "DELETE");
@@ -182,7 +200,10 @@ export interface PayrollImport {
     month: number;
   }[];
 }
-export const importPayroll = (data: PayrollImport) =>
+export const importPayroll = (
+  data: PayrollImport,
+  duplicateConfirmation?: string,
+) =>
   request<{
     added: number;
     skipped: number;
@@ -190,7 +211,7 @@ export const importPayroll = (data: PayrollImport) =>
     needsReview: number;
     peopleAdded: number;
     categoriesAdded: number;
-  }>("/import", "POST", data);
+  }>("/import", "POST", { ...data, duplicateConfirmation });
 export const fetchPayrollEmailStatus = () =>
   request<{ configured: boolean }>("/email-status");
 export const sendPayrollTestEmail = () =>

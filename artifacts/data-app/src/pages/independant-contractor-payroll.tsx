@@ -30,6 +30,7 @@ import {
   PAYROLL_MONTHS,
   payrollHours,
   type PayrollGroup,
+  type PayrollEntryDuplicateWarning,
   getPayrollStatus,
   getRecordPaymentDate,
   projectCodeKey,
@@ -48,6 +49,7 @@ import {
   saveCategory,
   savePayroll,
   savePayrollGroup,
+  PayrollEntryDuplicateError,
   deletePayroll,
   importPayroll,
   type PayrollRecord,
@@ -241,6 +243,10 @@ export default function IndependantContractorPayroll() {
   const [confirmation, setConfirmation] = useState<{
     rows: PayrollRecord[];
   } | null>(null);
+  const [entryConfirmation, setEntryConfirmation] = useState<{
+    warning: PayrollEntryDuplicateWarning;
+    save: (token?: string) => Promise<void>;
+  } | null>(null);
   const upload = useRef<HTMLInputElement>(null);
   const filtered = useMemo(
     () =>
@@ -345,6 +351,22 @@ export default function IndependantContractorPayroll() {
       toast({ title: message });
     } finally {
       setBusy(false);
+    }
+  }
+  async function saveWithDuplicateWarning(
+    save: (token?: string) => Promise<void>,
+    token?: string,
+  ) {
+    try {
+      await save(token);
+      setEntryConfirmation(null);
+    } catch (error) {
+      if (error instanceof PayrollEntryDuplicateError) {
+        setEntryConfirmation({ warning: error.warning, save });
+        return;
+      }
+      setEntryConfirmation(null);
+      throw error;
     }
   }
   function fail(e: unknown) {
@@ -913,6 +935,7 @@ export default function IndependantContractorPayroll() {
                           <p className="text-muted-foreground">
                             PIC: {r.details.pic}
                           </p>
+                          <p className="text-muted-foreground">Entry #{r.id}</p>
                           {group && (
                             <Button
                               type="button"
@@ -1300,23 +1323,29 @@ export default function IndependantContractorPayroll() {
           busy={busy}
           onOpenGroup={setGroupEditing}
           onClose={() => setGroupEditing(null)}
-          onSave={async (payload) => {
-            await mutate(async () => {
-              try {
-                await savePayrollGroup(
-                  payload,
-                  groupEditing === "new" ? undefined : groupEditing.id,
-                );
-              } catch (error) {
-                // Refresh group matches and register versions after a rejected save.
-                await qc.invalidateQueries({ queryKey: ["freelance-payroll"] });
-                throw error;
-              }
-            }, "Payroll group saved");
-            setYear(payload.scope.year);
-            setTab("register");
-            setGroupEditing(null);
-          }}
+          onSave={(payload) =>
+            saveWithDuplicateWarning(async (token) => {
+              await mutate(async () => {
+                try {
+                  await savePayrollGroup(
+                    payload,
+                    groupEditing === "new" ? undefined : groupEditing.id,
+                    token,
+                  );
+                } catch (error) {
+                  // Refresh group matches and register versions after a rejected save.
+                  if (!(error instanceof PayrollEntryDuplicateError))
+                    await qc.invalidateQueries({
+                      queryKey: ["freelance-payroll"],
+                    });
+                  throw error;
+                }
+              }, "Payroll group saved");
+              setYear(payload.scope.year);
+              setTab("register");
+              setGroupEditing(null);
+            })
+          }
         />
       )}
       {editing && (
@@ -1328,15 +1357,22 @@ export default function IndependantContractorPayroll() {
           year={year}
           busy={busy}
           onClose={() => setEditing(null)}
-          onSave={async (p) => {
-            await mutate(
-              () => savePayroll(p, editing === "new" ? undefined : editing),
-              "Payroll saved",
-            );
-            setYear(p.year);
-            setTab("register");
-            setEditing(null);
-          }}
+          onSave={(p) =>
+            saveWithDuplicateWarning(async (token) => {
+              await mutate(
+                () =>
+                  savePayroll(
+                    p,
+                    editing === "new" ? undefined : editing,
+                    token,
+                  ),
+                "Payroll saved",
+              );
+              setYear(p.year);
+              setTab("register");
+              setEditing(null);
+            })
+          }
         />
       )}
       {personEditing && (
@@ -1587,14 +1623,16 @@ export default function IndependantContractorPayroll() {
                 }
                 onClick={async () => {
                   try {
-                    await mutate(async () => {
-                      const result = await importPayroll(preview.data);
-                      toast({
-                        title: `${result.added} payroll entries imported`,
-                        description: `${result.paymentsUpdated} existing payments updated; ${result.skipped} unchanged rows; ${result.needsReview} rows to review for missing, ambiguous, or overlapping payroll entries.`,
-                      });
-                    }, "Workbook import complete");
-                    setPreview(null);
+                    await saveWithDuplicateWarning(async (token) => {
+                      await mutate(async () => {
+                        const result = await importPayroll(preview.data, token);
+                        toast({
+                          title: `${result.added} payroll entries imported`,
+                          description: `${result.paymentsUpdated} existing payments updated; ${result.skipped} unchanged rows; ${result.needsReview} rows to review for missing or ambiguous workbook matches.`,
+                        });
+                      }, "Workbook import complete");
+                      setPreview(null);
+                    });
                   } catch (e) {
                     fail(e);
                   }
@@ -1605,6 +1643,65 @@ export default function IndependantContractorPayroll() {
                   : preview.data.records.length
                     ? `Import ${preview.data.records.length} valid rows`
                     : "Update matching payment information"}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+      {entryConfirmation && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !busy) setEntryConfirmation(null);
+          }}
+        >
+          <DialogContent className="max-h-[90vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>
+                Potential duplicate payroll entry detected
+              </DialogTitle>
+              <DialogDescription>
+                These payments match the manpower, reference or project code,
+                scheduled payment date and Grand Total. Do you want to proceed?
+              </DialogDescription>
+            </DialogHeader>
+            <ul className="space-y-2 text-sm">
+              {entryConfirmation.warning.matches.map((match, index) => (
+                <li key={index} className="rounded-md border p-3">
+                  <p className="font-medium">{match.name}</p>
+                  <p>
+                    {match.code} ·{" "}
+                    {match.scheduledPaymentDate.split("-").reverse().join("/")}{" "}
+                    · {money(match.grandTotal)}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {match.entryId === null
+                      ? "Another entry in this save"
+                      : `Existing payroll entry #${match.entryId}`}
+                  </p>
+                </li>
+              ))}
+            </ul>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() => setEntryConfirmation(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  saveWithDuplicateWarning(
+                    entryConfirmation.save,
+                    entryConfirmation.warning.token,
+                  ).catch(fail)
+                }
+              >
+                Continue Anyway
               </Button>
             </div>
           </DialogContent>

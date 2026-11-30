@@ -1,5 +1,7 @@
 import {
+  projectCodeKey,
   type PayrollBatch,
+  type PayrollStoredDetails,
   type PayrollDuplicateEntry,
   type PayrollDuplicateMatch,
   type PayrollRecord,
@@ -14,8 +16,38 @@ type ComparisonRecord = Pick<
   "id" | "details" | "categoryName" | "grandTotal" | "workbookPayment"
 >;
 const normalized = (value: string) => value.trim().toLowerCase();
-const identity = (nric: string) =>
-  normalized(nric).replace(/[^\p{L}\p{N}]/gu, "");
+export function payrollNric(nric: string) {
+  const key = normalized(nric).replace(/[^\p{L}\p{N}]/gu, "");
+  return /^(na|none|nil|pending|tba|tbc)$/.test(key) ? "" : key;
+}
+
+export function scheduledEntryDate(details: PayrollStoredDetails) {
+  return details.scheduledPaymentDate === undefined
+    ? (details.workbookPayment?.paymentDate ?? null)
+    : details.scheduledPaymentDate;
+}
+
+export function matchingPayrollCode(
+  a: { reference: string; projectCode?: string },
+  b: { reference: string; projectCode?: string },
+) {
+  const codes = [
+    projectCodeKey(a.reference),
+    projectCodeKey(a.projectCode ?? ""),
+  ];
+  return [b.projectCode, b.reference].find(
+    (code) => code && codes.includes(projectCodeKey(code)),
+  );
+}
+
+function comparisonDate(record: ComparisonRecord) {
+  return scheduledEntryDate({
+    ...record.details,
+    workbookPayment:
+      record.workbookPayment ??
+      (record.details as PayrollStoredDetails).workbookPayment,
+  });
+}
 
 function summarize(
   record: ComparisonRecord,
@@ -70,12 +102,13 @@ export function findPayrollDuplicates(
   const selected = records.map((record) => ({
     entry: summarize(record),
     owner: record.batchId,
+    date: comparisonDate(record),
   }));
   const byManpower = new Map<number, typeof selected>();
   const byNric = new Map<string, typeof selected>();
   const byEntry = new Map(selected.map((row) => [row.entry.entryId, row]));
   for (const row of selected) {
-    const nric = identity(row.entry.nric);
+    const nric = payrollNric(row.entry.nric);
     const people = byManpower.get(row.entry.manpowerId) ?? [];
     people.push(row);
     byManpower.set(row.entry.manpowerId, people);
@@ -87,33 +120,32 @@ export function findPayrollDuplicates(
   }
   return batches.flatMap((batch) => {
     const batchStatus = status(batch);
-    const inFlight = ["Pending", "Approved", "Sent for payment"].includes(
-      batchStatus,
-    );
     return batch.records.flatMap((record) => {
       const existing = summarize(record, batch);
       const sameRow = byEntry.get(existing.entryId);
       const candidates = new Set([
         ...(sameRow ? [sameRow] : []),
         ...(byManpower.get(existing.manpowerId) ?? []),
-        ...(byNric.get(identity(existing.nric)) ?? []),
+        ...(byNric.get(payrollNric(existing.nric)) ?? []),
       ]);
-      return [...candidates].flatMap(({ entry, owner }) => {
+      const existingDate = comparisonDate(record);
+      return [...candidates].flatMap(({ entry, owner, date }) => {
         const sameEntry = record.id === entry.entryId;
-        const samePeriod = existing.period === entry.period;
-        const sameDate =
-          entry.targetDate !== null && existing.targetDate === entry.targetDate;
         if (
           !sameEntry &&
-          !inFlight &&
-          !batch.workflow.closure &&
-          !samePeriod &&
-          !sameDate
+          (!date ||
+            date !== existingDate ||
+            entry.amount !== existing.amount ||
+            !matchingPayrollCode(entry, existing))
         )
           return [];
         const differences = [
           [entry.amount, existing.amount, "Payroll amount"],
-          [entry.targetDate, existing.targetDate, "Target payment date"],
+          [
+            entry.targetDate,
+            sameEntry ? existing.targetDate : existingDate,
+            "Target payment date",
+          ],
           [
             normalized(entry.category),
             normalized(existing.category),
@@ -136,7 +168,9 @@ export function findPayrollDuplicates(
         return [
           {
             selected: entry,
-            existing,
+            existing: sameEntry
+              ? existing
+              : { ...existing, targetDate: existingDate },
             batchId: batch.id,
             status: batchStatus,
             allocated:

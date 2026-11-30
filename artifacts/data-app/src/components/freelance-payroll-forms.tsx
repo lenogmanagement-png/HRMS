@@ -600,6 +600,11 @@ export function PayrollGroupDialog({
                         />
                         <span className="truncate">{label}</span>
                       </Button>
+                      {!row.removed && form.scheduledPaymentDate && (
+                        <span className="text-xs text-muted-foreground">
+                          {form.scheduledPaymentDate}
+                        </span>
+                      )}
                       {row.removed ? (
                         <span className="text-sm text-destructive">
                           Pending removal
