@@ -874,7 +874,7 @@ try {
   await main.click("Save payroll");
   await main.wait(`!${groupDialog}`);
   await main.fill('[aria-label="Search payroll"]', groupRef);
-  const browserGroupRows = `[...document.querySelectorAll('tbody tr')].filter(row => row.textContent.includes('${groupRef}'))`;
+  const browserGroupRows = `[...document.querySelectorAll('tbody tr')].filter(row => row.cells.length > 2 && row.textContent.includes('${groupRef}'))`;
   await main.wait(`${browserGroupRows}.length === 5`);
   const registerTable = `document.querySelector('[aria-label="Payroll register table"] table')`;
   assert.deepEqual(
@@ -995,21 +995,46 @@ try {
   await main.wait(`Boolean(${warningDialog})`);
   await main.evaluate(`${warningButton("Continue Anyway")}.click()`);
   await main.wait(`!${groupDialog} && ${browserGroupRows}.length === 6`);
+  const groupHeader = `[...${registerTable}.tBodies[0].rows].find(row => row.cells.length === 2 && row.textContent.includes('${groupRef}'))`;
+  const bulkCheckbox = `${groupHeader}.querySelector('input[type=checkbox]')`;
+  const groupToggle = `${groupHeader}.querySelector('button[aria-expanded]')`;
+  const memberCheckboxes = `${browserGroupRows}.map(row => row.querySelector('input[type=checkbox]'))`;
+  await main.evaluate(`${groupToggle}.click()`);
+  await main.wait(
+    `${browserGroupRows}.length === 0 && ${groupToggle}.ariaExpanded === 'false'`,
+  );
+  await main.evaluate(`${bulkCheckbox}.click()`);
+  await main.wait(
+    `document.body.innerText.includes('Create batch report (6)')`,
+  );
+  await main.evaluate(`${groupToggle}.click()`);
+  await main.wait(
+    `${memberCheckboxes}.length === 6 && ${memberCheckboxes}.every(input => input.checked)`,
+  );
+  await main.evaluate(`${bulkCheckbox}.click()`);
+  await main.wait(
+    `${memberCheckboxes}.every(input => !input.checked) && !${bulkCheckbox}.indeterminate`,
+  );
   const groupCheckbox = `${browserGroupRows}[0].querySelector('input[type=checkbox]')`;
   const otherPaymentCheckbox = `${browserGroupRows}[1].querySelector('input[type=checkbox]')`;
   await main.evaluate(`${groupCheckbox}.click()`);
   await main.wait(
-    `${groupCheckbox}.checked && !${otherPaymentCheckbox}.checked`,
+    `${groupCheckbox}.checked && !${otherPaymentCheckbox}.checked && ${bulkCheckbox}.indeterminate`,
   );
   await main.evaluate(`${otherPaymentCheckbox}.click()`);
   await main.wait(
     `${otherPaymentCheckbox}.checked && ${groupCheckbox}.checked`,
   );
   await main.evaluate(`${otherPaymentCheckbox}.click()`);
-  await main.evaluate(`${groupCheckbox}.click()`);
   const editedCheckbox = `${browserGroupRows}.find(row => row.textContent.includes('QA Group Contractor 5')).querySelector('input[type=checkbox]')`;
-  await main.evaluate(`${groupCheckbox}.click()`);
+  await main.evaluate(`${bulkCheckbox}.click()`);
+  await main.evaluate(
+    `${memberCheckboxes}.filter(input => input !== ${groupCheckbox}).forEach(input => input.click())`,
+  );
   await main.evaluate(`${editedCheckbox}.click()`);
+  await main.wait(
+    `document.body.innerText.replace(/\\s+/g, ' ').includes('2 selected · 2 manpower · RM 1,186.00')`,
+  );
   await main.click("Create batch report (2)");
   await main.wait(`${approverButton} && !${approverButton}.disabled`);
   await main.evaluate(
@@ -1023,6 +1048,17 @@ try {
   await main.wait(
     `${groupCheckbox}.disabled && Boolean(${browserGroupRows}[0].querySelector('button[aria-label^="View payroll batch"]'))`,
   );
+  await main.wait(
+    `${bulkCheckbox}.indeterminate && ${groupHeader}.innerText.includes('0 selected · 4 of 6 eligible')`,
+  );
+  await main.evaluate(`${bulkCheckbox}.click()`);
+  await main.wait(`
+    ${bulkCheckbox}.indeterminate && ${bulkCheckbox}.checked &&
+    ${memberCheckboxes}.every(input => input.checked === !input.disabled) &&
+    document.body.innerText.includes('Create batch report (4)')
+  `);
+  await main.evaluate(`${bulkCheckbox}.click()`);
+  await main.wait(`${memberCheckboxes}.every(input => !input.checked)`);
   await main.evaluate(`${editGroupButton}.click()`);
   await main.wait(
     `${groupDialog}.innerText.includes('Locked by a payment batch or recorded payment.')`,
@@ -1066,7 +1102,7 @@ try {
   await main.evaluate(`window.dispatchEvent(new Event('afterprint'))`);
   await main.click("Close report");
   console.log(
-    "PASS: browser creates five individual register records with independent bank and hour values, reopens the existing group, adds a sixth, edits, removes one, warns on duplicates, shows the payment-batch lock and green dot, and prints the revised values on A3.",
+    "PASS: browser edits grouped payroll, selects collapsed groups and individual members, updates selected totals, skips batched members, shows the payment-batch lock and green dot, and prints the selected values on A3.",
   );
 
   const {

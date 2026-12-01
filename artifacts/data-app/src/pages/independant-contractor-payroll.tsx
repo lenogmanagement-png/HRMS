@@ -11,6 +11,7 @@ import {
   Trash2,
   Users,
   Clock,
+  ChevronRight,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -83,6 +84,7 @@ const th =
   "px-3 py-2.5 text-[11px] font-semibold text-muted-foreground whitespace-nowrap";
 const td = "px-3 py-2.5 text-xs align-top";
 const numericCell = `${td} text-right tabular-nums whitespace-nowrap`;
+const selectCell = "w-12 min-w-12 max-w-12 px-2 py-2.5 text-center align-top";
 const payrollRegisterNumericHeaders = [
   "Rate per Hour / Lump Sum (RM)",
   "Total 1.0x Hours",
@@ -93,8 +95,35 @@ const payrollRegisterNumericHeaders = [
   "Adjustment 2 (RM)",
   "Grand Total (RM)",
 ];
+const payrollRegisterHeaders = [
+  "Select",
+  "Manpower",
+  "Contract / Reference",
+  ...payrollRegisterNumericHeaders,
+  "Remark",
+  "Pay Period",
+  "Payroll Status",
+  "Actions",
+];
 const canAddToBatch = (row: PayrollRecord) =>
   !row.batchId && getPayrollStatus(row) === "PENDING";
+function groupRegisterRows(rows: PayrollRecord[]) {
+  const items: { groupId: number | null; members: PayrollRecord[] }[] = [];
+  const groups = new Map<number, PayrollRecord[]>();
+  for (const row of rows) {
+    const groupId = row.groupId ?? null;
+    const members = groupId === null ? undefined : groups.get(groupId);
+    if (members) {
+      members.push(row);
+    } else {
+      const members = [row];
+      items.push({ groupId, members });
+      if (groupId !== null) groups.set(groupId, members);
+    }
+  }
+  return items;
+}
+
 function Empty({ children }: { children: ReactNode }) {
   return (
     <div className="p-10 text-center text-sm text-muted-foreground">
@@ -228,6 +257,9 @@ export default function IndependantContractorPayroll() {
     if (projectCode && !effectiveProjectCode) setProjectCode("");
   }, [projectCode, effectiveProjectCode]);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<number>>(
+    new Set(),
+  );
   const [entryChoice, setEntryChoice] = useState(false);
   const [groupEditing, setGroupEditing] = useState<PayrollGroup | "new" | null>(
     null,
@@ -259,6 +291,8 @@ export default function IndependantContractorPayroll() {
       }),
     [records, batchById, year, month, category, approval, search],
   );
+  const registerItems = useMemo(() => groupRegisterRows(filtered), [filtered]);
+  const pageCount = Math.max(1, Math.ceil(registerItems.length / 50));
   useEffect(() => {
     setPage(0);
     setSelected(new Set());
@@ -267,9 +301,9 @@ export default function IndependantContractorPayroll() {
     setPeoplePage(0);
   }, [directorySearch]);
   useEffect(() => {
-    setPage((p) =>
-      Math.min(p, Math.max(0, Math.ceil(filtered.length / 50) - 1)),
-    );
+    setPage((p) => Math.min(p, pageCount - 1));
+  }, [pageCount]);
+  useEffect(() => {
     setSelected(
       (s) =>
         new Set(
@@ -279,7 +313,14 @@ export default function IndependantContractorPayroll() {
         ),
     );
   }, [query.data]);
-  const shown = filtered.slice(page * 50, (page + 1) * 50);
+  const shown = registerItems.slice(page * 50, (page + 1) * 50);
+  const registerRows = shown.flatMap<
+    PayrollRecord | { groupId: number; members: PayrollRecord[] }
+  >(({ groupId, members }) => {
+    if (groupId === null || members.length === 1) return members;
+    const heading = { groupId, members };
+    return collapsedGroups.has(groupId) ? [heading] : [heading, ...members];
+  });
   const overview = useMemo(
     () =>
       filterPayrollRecords(
@@ -303,6 +344,17 @@ export default function IndependantContractorPayroll() {
   const selectedRows = filtered.filter(
     (r) => selected.has(r.id) && canAddToBatch(r),
   );
+  const selectedSummary = summarizePayroll(selectedRows, batchById);
+  function updateSelection(rows: PayrollRecord[], checked: boolean) {
+    setSelected((previous) => {
+      const next = new Set(previous);
+      for (const row of rows) {
+        if (!checked) next.delete(row.id);
+        else if (canAddToBatch(row)) next.add(row.id);
+      }
+      return next;
+    });
+  }
   const directory = people.filter((p) =>
     `${p.name} ${p.nric} ${p.bankName} ${p.bankAccount}`
       .toLowerCase()
@@ -834,9 +886,14 @@ export default function IndependantContractorPayroll() {
                     <h2 className="text-sm font-semibold">Payroll register</h2>
                     <p className="text-xs text-muted-foreground mt-1">
                       {filtered.length} entries · {money(total(filtered))}
-                      {selectedRows.length
-                        ? ` · ${selectedRows.length} selected`
-                        : ""}
+                    </p>
+                    <p
+                      className="text-xs text-muted-foreground mt-1"
+                      aria-live="polite"
+                    >
+                      {selectedSummary.entries} selected ·{" "}
+                      {selectedSummary.manpower} manpower ·{" "}
+                      {money(selectedSummary.amount)}
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -851,36 +908,101 @@ export default function IndependantContractorPayroll() {
                   </div>
                 </div>
                 <p className="px-4 py-3 text-xs text-muted-foreground border-b">
-                  Select entries to create a batch report. Green dots indicate
-                  entries already included in a batch; these cannot be selected
-                  again.
+                  Select eligible entries individually or by payroll group.
+                  Group selection applies to entries matching the current
+                  filters. Green dots indicate entries already included in a
+                  batch.
                 </p>
                 <SummaryTable
                   label="Payroll register table"
                   numericHeaders={payrollRegisterNumericHeaders}
-                  headers={[
-                    "Select",
-                    "Manpower",
-                    "Contract / Reference",
-                    ...payrollRegisterNumericHeaders,
-                    "Remark",
-                    "Pay Period",
-                    "Payroll Status",
-                    "Actions",
-                  ]}
+                  headers={payrollRegisterHeaders}
                 >
-                  {shown.map((r) => {
+                  {registerRows.map((r) => {
+                    if ("members" in r) {
+                      const { groupId, members } = r;
+                      const eligible = members.filter(canAddToBatch);
+                      const checkedCount = eligible.filter((row) =>
+                        selected.has(row.id),
+                      ).length;
+                      const allChecked =
+                        eligible.length > 0 && checkedCount === eligible.length;
+                      const mixed =
+                        (checkedCount > 0 && !allChecked) ||
+                        (eligible.length > 0 &&
+                          eligible.length < members.length);
+                      const expanded = !collapsedGroups.has(groupId);
+                      const label = `Payroll group #${groupId}`;
+                      const summaryId = `payroll-group-${groupId}-selection`;
+                      return (
+                        <tr key={`group-${groupId}`} className="bg-muted/50">
+                          <td className={selectCell}>
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${label}`}
+                              aria-describedby={summaryId}
+                              checked={allChecked}
+                              ref={(input) => {
+                                if (input) input.indeterminate = mixed;
+                              }}
+                              disabled={
+                                !canWrite || busy || eligible.length === 0
+                              }
+                              onChange={() =>
+                                updateSelection(members, !allChecked)
+                              }
+                            />
+                          </td>
+                          <td
+                            className={td}
+                            colSpan={payrollRegisterHeaders.length - 1}
+                          >
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                              <button
+                                type="button"
+                                className="inline-flex items-center gap-1 font-semibold hover:text-primary"
+                                aria-expanded={expanded}
+                                onClick={() =>
+                                  setCollapsedGroups((previous) => {
+                                    const next = new Set(previous);
+                                    if (expanded) next.add(groupId);
+                                    else next.delete(groupId);
+                                    return next;
+                                  })
+                                }
+                              >
+                                <ChevronRight
+                                  className={`h-4 w-4 ${expanded ? "rotate-90" : ""}`}
+                                  aria-hidden="true"
+                                />
+                                {label}
+                              </button>
+                              <span className="text-muted-foreground">
+                                {members[0].details.reference}
+                              </span>
+                              <span
+                                id={summaryId}
+                                className="text-muted-foreground"
+                              >
+                                {checkedCount} selected · {eligible.length} of{" "}
+                                {members.length} eligible
+                              </span>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    }
                     const group = r.groupId
                       ? groupById.get(r.groupId)
                       : undefined;
                     const paid = r.workbookPayment?.status === "DONE";
                     return (
                       <tr key={r.id} className="hover:bg-muted/20">
-                        <td className="w-12 min-w-12 max-w-12 px-2 py-2.5 text-center align-top">
+                        <td className={selectCell}>
                           <input
                             type="checkbox"
                             aria-label={`Select payroll ${r.id}`}
-                            checked={selected.has(r.id)}
+                            checked={selected.has(r.id) && canAddToBatch(r)}
                             disabled={!canWrite || busy || !canAddToBatch(r)}
                             title={
                               r.batchId
@@ -890,12 +1012,7 @@ export default function IndependantContractorPayroll() {
                                   : "Select for a batch report"
                             }
                             onChange={(e) =>
-                              setSelected((s) => {
-                                const n = new Set(s);
-                                if (e.target.checked) n.add(r.id);
-                                else n.delete(r.id);
-                                return n;
-                              })
+                              updateSelection([r], e.target.checked)
                             }
                           />
                           {r.batchId && (
@@ -1052,12 +1169,9 @@ export default function IndependantContractorPayroll() {
                       className="hover:text-primary"
                       disabled={!canWrite || busy}
                       onClick={() =>
-                        setSelected(
-                          (s) =>
-                            new Set([
-                              ...s,
-                              ...shown.filter(canAddToBatch).map((r) => r.id),
-                            ]),
+                        updateSelection(
+                          shown.flatMap((item) => item.members),
+                          true,
                         )
                       }
                     >
@@ -1080,13 +1194,12 @@ export default function IndependantContractorPayroll() {
                       Previous
                     </Button>
                     <span>
-                      Page {page + 1} of{" "}
-                      {Math.max(1, Math.ceil(filtered.length / 50))}
+                      Page {page + 1} of {pageCount}
                     </span>
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={(page + 1) * 50 >= filtered.length}
+                      disabled={page + 1 >= pageCount}
                       onClick={() => setPage((p) => p + 1)}
                     >
                       Next
