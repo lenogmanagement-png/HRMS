@@ -1,5 +1,6 @@
 import { Router, type IRouter } from "express";
 import freelancePayrollRouter from "./freelancePayroll";
+import ecsPayrollRouter from "./ecsPayroll";
 import externalManpowerRouter from "./externalManpower";
 import healthRouter from "./health";
 import authRouter from "./auth";
@@ -42,6 +43,7 @@ router.use(odosIntegrationRouter);
 router.use(requireAuth);
 router.use(orgChartRouter);
 router.use(freelancePayrollRouter);
+router.use(ecsPayrollRouter);
 router.use(externalManpowerRouter);
 router.use(adminUsersRouter);
 router.use(companiesRouter);

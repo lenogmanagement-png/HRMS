@@ -219,6 +219,11 @@ const HR_ADMINISTRATION_ITEMS: NavItem[] = [
         label: "Project Locations",
         icon: MapPin,
       },
+      {
+        href: "/hr-administration/external/payroll-process-tracking",
+        label: "Payroll Process Tracking",
+        icon: ClipboardList,
+      },
     ],
   },
 ];

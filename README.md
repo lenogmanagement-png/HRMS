@@ -262,6 +262,16 @@ change). Run `node scripts/migrate-external-manpower.mjs` once per database to
 create or upgrade the tables, including monthly document receipts; it is safe to run again.
 
 
+### ECS Payroll Process Tracking
+
+Apply `lib/db/migrations/20261202_ecs_payroll.sql` to the same PostgreSQL database used by the HRMS API before opening **External Administration → Payroll Process Tracking**. The migration creates the ECS tables and can be rerun. Use the existing **HR payroll user** account flag and **HR Administration** edit grant to enable payroll operations. Super admins can authorise exceptions. Designated reviewers and approvers use distinct accounts with HR Administration edit access. Other HR Administration users see aggregate progress.
+
+Import the first worksheet of an XLSX, XLS, or CSV master list. Staff ID, full name, and contract number are required. Set the effective date to when the assignment began or changed. Imports match on Staff ID, and unmapped optional fields retain existing values. Configure the contract and create a monthly cycle to snapshot the roster for the chosen cut-off. A payroll HR operator can refresh an unconfirmed roster.
+
+Record timesheet receipt with a received date and an optional attachment. The submission rate uses timesheet receipts across the roster. Complete attendance and OT verification for each configured payment run, resolve any discrepancies, then enter the gross earnings and deductions from the payroll source and attach it with the batch reference. LOS calculates net payroll, provides a downloadable run summary, and rolls up costs on the dashboard. The assigned reviewer and approver act on each run independently. Payroll HR can confirm each run’s payment after its approval. Once all runs are approved, record payslip generation, review and issuance with the payslip document and resolve issues before closing the cycle. Review, correction and approval messages appear in **Payroll Task Tracker**, along with current due and overdue reminders for the cycle initiator. Existing cycles that already use cycle-level approval retain that approval history and workflow.
+
+Run `pnpm build` followed by `node scripts/ecs-payroll.integration.mjs` for the disposable PostgreSQL integration checks.
+
 ### ODOS contract names for document submissions
 
 Run `node scripts/migrate-external-manpower.mjs`, then

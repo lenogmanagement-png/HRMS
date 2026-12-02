@@ -1,0 +1,596 @@
+import { useState, type FormEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "wouter";
+import { FileSpreadsheet, Pencil, Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { malaysiaToday } from "@workspace/db/calendar";
+import {
+  ecsPath,
+  masterFields,
+  masterImportFields,
+  manpowerSchema,
+  requiredMasterFields,
+  type ImportPreview,
+  type MasterField,
+  type MasterRecord,
+} from "@workspace/db/ecs-payroll";
+import { cellClass, headingClass, selectClass } from "./shared";
+import { ecsKey, ecsRequest } from "@/lib/ecs-payroll-api";
+
+export const fields = Object.keys(masterFields) as MasterField[];
+const dateFields = new Set<MasterField>(["joined", "left"]);
+const statusAliases: Record<string, string> = {
+  active: "Active",
+  employed: "Active",
+  current: "Active",
+  inactive: "Inactive",
+  resigned: "Inactive",
+  terminated: "Inactive",
+  left: "Inactive",
+};
+const aliases: Partial<Record<MasterField, string[]>> = {
+  staffId: ["Staff ID", "Manpower ID", "Employee ID", "Employee No"],
+  fullName: ["Name", "Employee Name", "Manpower Name"],
+  identity: ["NRIC", "Passport", "IC Number", "NRIC No"],
+  contractNumber: ["Contract No", "Contract", "Contract #"],
+  projectCode: ["Project"],
+  employmentStatus: ["Status"],
+  joined: ["Join Date", "Joining Date"],
+  left: ["Resignation Date", "End Date"],
+};
+const normalizeHeader = (value: string) =>
+  value.toLowerCase().replace(/[^a-z0-9]/g, "");
+const projectHeaders = new Set(
+  [masterFields.projectCode, ...(aliases.projectCode ?? [])].map(
+    normalizeHeader,
+  ),
+);
+function importDate(value: string) {
+  const local = value.match(/^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$/);
+  if (local)
+    return `${local[3]}-${local[2].padStart(2, "0")}-${local[1].padStart(2, "0")}`;
+  return value;
+}
+
+function ImportForm({ onSaved }: { onSaved: () => void }) {
+  const [headers, setHeaders] = useState<string[]>([]);
+  const [rows, setRows] = useState<string[][]>([]);
+  const [mapping, setMapping] = useState<Partial<Record<MasterField, number>>>(
+    {},
+  );
+  const [effectiveFrom, setEffective] = useState(malaysiaToday());
+  const [preview, setPreview] = useState<ImportPreview>();
+  const [committed, setCommitted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function read(file: File) {
+    setBusy(true);
+    setError("");
+    setHeaders([]);
+    setRows([]);
+    setPreview(undefined);
+    setCommitted(false);
+    try {
+      if (!/\.(xlsx|xls|csv)$/i.test(file.name) || file.size > 10 * 1024 * 1024)
+        throw new Error("Choose an XLSX, XLS or CSV file up to 10 MB.");
+      const XLSX = await import("xlsx");
+      const book = XLSX.read(await file.arrayBuffer(), {
+        cellDates: false,
+        cellNF: true,
+        raw: true,
+        dateNF: "yyyy-mm-dd",
+        sheetRows: 5002,
+      });
+      const sheet = book.Sheets[book.SheetNames[0]];
+      if (!sheet) throw new Error("The workbook is empty.");
+      const [header, ...data] = XLSX.utils.sheet_to_json<string[]>(sheet, {
+        header: 1,
+        defval: "",
+        blankrows: true,
+        raw: false,
+        dateNF: "yyyy-mm-dd",
+        range: 0,
+      });
+      if (
+        !header ||
+        !data.some((row) => row.some((value) => String(value).trim()))
+      )
+        throw new Error(
+          "Use a worksheet with headers and at least one manpower row.",
+        );
+      if (data.length > 5000)
+        throw new Error("Use a worksheet with up to 5,000 manpower rows.");
+      const labels = header.map((value) => String(value).trim());
+      const lookup = labels.map(normalizeHeader);
+      const guessed: typeof mapping = {};
+      for (const field of masterImportFields) {
+        const names = [
+          masterFields[field],
+          field,
+          ...(aliases[field] ?? []),
+        ].map(normalizeHeader);
+        const column = lookup.findIndex((value) => names.includes(value));
+        if (column >= 0) guessed[field] = column;
+      }
+      setHeaders(labels);
+      const date1904 = book.Workbook?.WBProps?.date1904 === true;
+      const normalized = data.map((row, index) =>
+        row.map((value, column) => {
+          const cell =
+            sheet[XLSX.utils.encode_cell({ r: index + 1, c: column })];
+          if (cell?.t !== "n" || !cell.z || !XLSX.SSF.is_date(cell.z))
+            return value;
+          const parsed = XLSX.SSF.parse_date_code(cell.v, { date1904 });
+          return parsed
+            ? `${parsed.y}-${String(parsed.m).padStart(2, "0")}-${String(parsed.d).padStart(2, "0")}`
+            : value;
+        }),
+      );
+      setRows(normalized);
+      setMapping(guessed);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function run(confirm: boolean) {
+    setError("");
+    setBusy(true);
+    try {
+      const columns = Object.values(mapping);
+      if (
+        requiredMasterFields.some((field) => mapping[field] === undefined) ||
+        new Set(columns).size !== columns.length
+      ) {
+        throw new Error(
+          "Map each mandatory field to a different spreadsheet column.",
+        );
+      }
+      const payload = rows.flatMap((row, index) => {
+        if (!row.some((value) => String(value).trim())) return [];
+        const values = Object.fromEntries(
+          masterImportFields.flatMap((field) => {
+            const column = mapping[field];
+            if (column === undefined) return [];
+            const value = String(row[column] ?? "").trim();
+            if (dateFields.has(field))
+              return [[field, value ? importDate(value) : null]];
+            if (field === "employmentStatus")
+              return value
+                ? [[field, statusAliases[value.toLowerCase()] ?? value]]
+                : [];
+            return [[field, value]];
+          }),
+        );
+        return [{ row: index + 2, values }];
+      });
+      const result = await ecsRequest<ImportPreview>(
+        `/import/${confirm ? "confirm" : "preview"}`,
+        "POST",
+        {
+          rows: payload,
+          effectiveFrom,
+          ...(confirm ? { token: preview?.token } : {}),
+        },
+      );
+      setPreview(result);
+      if (confirm) {
+        setCommitted(true);
+        onSaved();
+      }
+    } catch (e) {
+      setError((e as Error).message);
+      if (confirm) setPreview(undefined);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <Input
+        aria-label="Manpower spreadsheet"
+        type="file"
+        accept=".xlsx,.xls,.csv"
+        disabled={busy}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void read(file);
+        }}
+      />
+      {headers.length > 0 && (
+        <fieldset
+          disabled={busy || committed}
+          className="grid gap-3 sm:grid-cols-2"
+        >
+          <label className="space-y-1 text-sm sm:col-span-2">
+            Effective date
+            <Input
+              type="date"
+              value={effectiveFrom}
+              max={malaysiaToday()}
+              onChange={(e) => {
+                setEffective(e.target.value);
+                setPreview(undefined);
+              }}
+            />
+          </label>
+          {masterImportFields.map((field) => (
+            <label key={field} className="space-y-1 text-sm">
+              {masterFields[field]}
+              {requiredMasterFields.includes(field) ? " *" : ""}
+              <select
+                className={selectClass}
+                value={mapping[field] ?? ""}
+                onChange={(e) => {
+                  const next = { ...mapping };
+                  if (e.target.value === "") delete next[field];
+                  else next[field] = Number(e.target.value);
+                  setMapping(next);
+                  setPreview(undefined);
+                }}
+              >
+                <option value="">Unmapped</option>
+                {headers.map((label, index) =>
+                  projectHeaders.has(normalizeHeader(label)) ? null : (
+                    <option key={index} value={index}>
+                      {index + 1}. {label || "Unnamed column"}
+                    </option>
+                  ),
+                )}
+              </select>
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      {preview && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-3 text-sm" aria-live="polite">
+            {committed && <strong>Import saved.</strong>}
+            {Object.entries(preview.counts).map(([kind, count]) => (
+              <span key={kind} className="capitalize">
+                {kind} {count}
+              </span>
+            ))}
+          </div>
+          <div className="max-h-64 overflow-auto rounded border">
+            <table className="w-full text-sm">
+              <thead className={headingClass}>
+                <tr>
+                  {[
+                    "Row",
+                    "Staff ID",
+                    "Full name",
+                    "Contract Number",
+                    "Result",
+                  ].map((label) => (
+                    <th key={label} className={cellClass}>
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {preview.rows.map(
+                  ({
+                    row,
+                    staffId,
+                    fullName,
+                    contractNumber,
+                    kind,
+                    detail,
+                  }) => (
+                    <tr key={row}>
+                      <td className={cellClass}>{row}</td>
+                      <td className={cellClass}>{staffId}</td>
+                      <td className={cellClass}>{fullName}</td>
+                      <td className={cellClass}>{contractNumber || "—"}</td>
+                      <td className="min-w-48 px-4 py-2">
+                        <span className="capitalize">{kind}</span>
+                        {detail && (
+                          <p className="text-xs text-muted-foreground">
+                            {detail}
+                          </p>
+                        )}
+                      </td>
+                    </tr>
+                  ),
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+      {headers.length > 0 && !committed && (
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant={preview ? "outline" : "default"}
+            disabled={busy || !effectiveFrom}
+            onClick={() => void run(false)}
+          >
+            Preview import
+          </Button>
+          {preview && (
+            <Button
+              type="button"
+              disabled={busy || !(preview.counts.new + preview.counts.updated)}
+              onClick={() => void run(true)}
+            >
+              Confirm valid changes
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ManualForm({
+  record,
+  onSaved,
+}: {
+  record?: MasterRecord;
+  onSaved: () => void;
+}) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    setBusy(true);
+    setError("");
+    try {
+      const profile = manpowerSchema.parse(
+        Object.fromEntries(
+          fields.map((field) => [
+            field,
+            dateFields.has(field)
+              ? form.get(field) || null
+              : field === "staffId" && record
+                ? record.profile.staffId
+                : form.get(field),
+          ]),
+        ),
+      );
+      await ecsRequest(
+        `/manpower/${encodeURIComponent(profile.staffId)}`,
+        "PUT",
+        {
+          profile,
+          effectiveFrom: form.get("effectiveFrom"),
+          version: record?.version ?? null,
+        },
+      );
+      onSaved();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form onSubmit={submit} className="space-y-4">
+      <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2">
+        {fields.map((field) => (
+          <label key={field} className="space-y-1 text-sm">
+            {masterFields[field]}
+            {requiredMasterFields.includes(field) ? " *" : ""}
+            {field === "employmentStatus" ? (
+              <select
+                name={field}
+                className={selectClass}
+                defaultValue={record?.profile[field] ?? "Active"}
+              >
+                <option>Active</option>
+                <option>Inactive</option>
+              </select>
+            ) : (
+              <Input
+                name={field}
+                type={dateFields.has(field) ? "date" : "text"}
+                maxLength={200}
+                required={requiredMasterFields.includes(field)}
+                readOnly={field === "staffId" && !!record}
+                defaultValue={record?.profile[field] ?? ""}
+              />
+            )}
+          </label>
+        ))}
+        <label className="space-y-1 text-sm">
+          Effective date
+          <Input
+            name="effectiveFrom"
+            type="date"
+            required
+            defaultValue={malaysiaToday()}
+            min={record?.effectiveFrom}
+            max={malaysiaToday()}
+          />
+        </label>
+      </fieldset>
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      <Button type="submit" disabled={busy}>
+        Save manpower
+      </Button>
+    </form>
+  );
+}
+
+export function EcsMaster({ canWrite }: { canWrite: boolean }) {
+  const qc = useQueryClient();
+  const query = useQuery({
+    queryKey: [...ecsKey, "manpower"],
+    queryFn: () => ecsRequest<MasterRecord[]>("/manpower"),
+  });
+  const [editing, setEditing] = useState<
+    MasterRecord | "new" | "import" | null
+  >(null);
+  const [search, setSearch] = useState("");
+  const rows = query.data?.filter(({ profile }) =>
+    `${profile.staffId} ${profile.fullName} ${profile.contractNumber} ${profile.projectCode}`
+      .toLowerCase()
+      .includes(search.trim().toLowerCase()),
+  );
+  function refresh() {
+    void qc.invalidateQueries({ queryKey: ecsKey });
+  }
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold">ECS Manpower Master List</h2>
+          <p className="text-sm text-muted-foreground">
+            Manage staff details and effective-dated contract assignments.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" asChild>
+            <Link href={`${ecsPath}/audit`}>Audit history</Link>
+          </Button>
+          {canWrite && (
+            <>
+              <Button variant="outline" onClick={() => setEditing("import")}>
+                <FileSpreadsheet className="size-4" /> Import master list
+              </Button>
+              <Button onClick={() => setEditing("new")}>
+                <Plus className="size-4" /> Add manpower
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+      <Input
+        className="max-w-sm"
+        aria-label="Search manpower"
+        placeholder="Search name, Staff ID, contract or project"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+      />
+      <Card className="overflow-auto">
+        {query.isPending ? (
+          <p className="p-6 text-sm">Loading manpower…</p>
+        ) : query.error ? (
+          <p role="alert" className="p-6 text-sm text-destructive">
+            {query.error.message}
+          </p>
+        ) : !rows?.length ? (
+          <p className="p-6 text-sm text-muted-foreground">
+            No matching manpower records.
+          </p>
+        ) : (
+          <table className="w-full text-sm">
+            <thead className={headingClass}>
+              <tr>
+                {[
+                  "Staff ID",
+                  "Full name",
+                  "Contract",
+                  "Project",
+                  "Position",
+                  "Employment status",
+                  "Effective from",
+                  ...(canWrite ? ["Actions"] : []),
+                ].map((label) => (
+                  <th key={label} className={cellClass}>
+                    {label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {rows.map((row) => {
+                const p = row.profile;
+                return (
+                  <tr key={p.staffId}>
+                    {[
+                      p.staffId,
+                      p.fullName,
+                      p.contractNumber,
+                      p.projectCode,
+                      p.position,
+                      p.employmentStatus,
+                      row.effectiveFrom,
+                    ].map((value, index) => (
+                      <td key={index} className={cellClass}>
+                        {value || "—"}
+                      </td>
+                    ))}
+                    {canWrite && (
+                      <td className={cellClass}>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setEditing(row)}
+                        >
+                          <Pencil className="size-4" /> Edit
+                        </Button>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </Card>
+      <Dialog
+        open={editing !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditing(null);
+        }}
+      >
+        <DialogContent className="ecs-payroll-theme max-h-[90vh] overflow-auto text-foreground sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>
+              {editing === "import"
+                ? "Import ECS manpower"
+                : editing === "new"
+                  ? "Add ECS manpower"
+                  : "Edit ECS manpower"}
+            </DialogTitle>
+            <DialogDescription>
+              {editing === "import"
+                ? "Map columns from the first worksheet, then preview and confirm. Use the assignment start or change date so the records appear in the right cut-off period. Text dates can use YYYY-MM-DD or DD/MM/YYYY. Unmapped optional fields retain existing values."
+                : "The effective date applies to the assignment and profile used for future roster snapshots."}
+            </DialogDescription>
+          </DialogHeader>
+          {editing === "import" ? (
+            <ImportForm onSaved={refresh} />
+          ) : (
+            editing && (
+              <ManualForm
+                record={editing === "new" ? undefined : editing}
+                onSaved={() => {
+                  refresh();
+                  setEditing(null);
+                }}
+              />
+            )
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}

@@ -47,6 +47,7 @@ const DocumentSubmissionTracker = lazy(
   () => import("@/pages/document-submission-tracker"),
 );
 const ExternalManpower = lazy(() => import("@/pages/external-manpower"));
+const EcsPayroll = lazy(() => import("@/pages/ecs-payroll"));
 const ProjectLocations = lazy(() => import("@/pages/project-locations"));
 
 // Where a signed-out visitor was headed, so Lenog brings them back there.
@@ -216,6 +217,9 @@ function AuthenticatedRouter() {
               moduleKey="hr-administration"
               component={ProjectLocations}
             />
+          </Route>
+          <Route path="/hr-administration/external/payroll-process-tracking/:view?/:id?">
+            <ModuleRoute moduleKey="hr-administration" component={EcsPayroll} />
           </Route>
           {/* Signed-in users hitting /login etc. just land on the dashboard. */}
           <Route path="/login">

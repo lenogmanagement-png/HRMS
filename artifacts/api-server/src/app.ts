@@ -1,3 +1,4 @@
+import { ecsPath } from "@workspace/db/ecs-payroll";
 import express, { type Express } from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
@@ -47,7 +48,13 @@ app.use(
 );
 app.use("/api/admin/users", express.json({ limit: "512kb" }));
 app.use("/api/admin/odos-sync/import", express.json({ limit: "2mb" }));
-app.use(express.json());
+const defaultJson = express.json();
+const ecsLargeBody = new RegExp(`^/api${ecsPath}/(?:import/[^/]+|cycles/[^/]+/actions)/?$`, "i");
+app.use((req, res, next) => {
+  // The ECS import and attachment parsers run behind module authorization.
+  if (ecsLargeBody.test(req.path)) return next();
+  return defaultJson(req, res, next);
+});
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 app.use(attachUser);

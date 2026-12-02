@@ -1,0 +1,768 @@
+/** Runs the shipped API and ECS migration against an owned, disposable database. */
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { once } from "node:events";
+import { createRequire } from "node:module";
+import { createPayrollTestDatabase } from "./payroll-test-database.mjs";
+
+const test = await createPayrollTestDatabase();
+const require = createRequire(
+  new URL("../lib/db/package.json", import.meta.url),
+);
+const pool = new (require("pg").Pool)({ connectionString: test.url });
+const env = { ...process.env, APP_DATABASE_URL: test.url };
+const api = "/api/hr-administration/external/payroll-process-tracking";
+let server;
+try {
+  await pool.query(
+    await readFile("lib/db/migrations/20261202_ecs_payroll.sql", "utf8"),
+  );
+  execFileSync("pnpm", ["--filter", "@workspace/db", "push-force"], {
+    env,
+    stdio: "pipe",
+  });
+  const probe = createServer();
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const port = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  const origin = `http://127.0.0.1:${port}`;
+  server = spawn(process.execPath, ["artifacts/api-server/dist/index.mjs"], {
+    env: { ...env, PORT: String(port) },
+    stdio: "inherit",
+  });
+
+  const staff = [
+    ["Operator", true, ["hr-administration"], []],
+    ["Reviewer", false, ["hr-administration"], []],
+    ["Approver", false, ["hr-administration"], []],
+    ["General", false, ["hr-administration"], []],
+    ["View only", true, ["hr-administration"], ["hr-administration"]],
+    ["Other module", false, ["hrms"], []],
+    ["System admin", false, [], []],
+  ];
+  const cookies = [""];
+  for (const [name, payrollHr, access, viewOnly] of staff) {
+    const {
+      rows: [{ id }],
+    } = await pool.query(
+      `INSERT INTO users(first_name,last_name,company_type,email,phone,password_hash,status,is_payroll_hr,module_access,module_view_only)
+       VALUES ($1,'ECS','lenog',$2,'','invalid','approved',$3,$4,$5) RETURNING id`,
+      [name, `ecs-${cookies.length}@example.test`, payrollHr, access, viewOnly],
+    );
+    if (name === "System admin")
+      await pool.query("UPDATE users SET role='super_admin' WHERE id=$1", [id]);
+    const token = randomBytes(32).toString("hex");
+    await pool.query(
+      "INSERT INTO sessions(token,user_id,expires_at) VALUES ($1,$2,now()+interval '1 day')",
+      [token, id],
+    );
+    cookies[id] = `session=${token}`;
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      if ((await fetch(origin + "/api/healthz")).ok) break;
+    } catch {}
+    if (attempt === 60 || server.exitCode !== null)
+      throw new Error("The QA API failed to start.");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+
+  async function call(
+    path,
+    { user = 1, method = "GET", body, status = 200, fullPath = false } = {},
+  ) {
+    const response = await fetch(origin + (fullPath ? "" : api) + path, {
+      method,
+      headers: {
+        Cookie: cookies[user],
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const data = response.status === 204 ? undefined : await response.json();
+    assert.equal(
+      response.status,
+      status,
+      `${method} ${path} for user ${user}: ${JSON.stringify(data)}`,
+    );
+    return data;
+  }
+  const put = (path, body, status = 204, user = 1) =>
+    call(path, { method: "PUT", body, status, user });
+  const post = (path, body, status = 200, user = 1) =>
+    call(path, { method: "POST", body, status, user });
+
+  await call("/access", { user: 0, status: 401 });
+  await call("/access", { user: 6, status: 403 });
+  await call("/manpower", { user: 4, status: 403 });
+  assert.equal((await call("/access")).operator, true);
+  const payload = {
+    effectiveFrom: "2025-01-01",
+    rows: [
+      {
+        row: 2,
+        values: {
+          staffId: "0001",
+          fullName: "Alex Case",
+          contractNumber: " ctr-1 ",
+        },
+      },
+      {
+        row: 3,
+        values: {
+          staffId: "DUP",
+          fullName: "Duplicate A",
+          contractNumber: "CTR-1",
+        },
+      },
+      {
+        row: 4,
+        values: {
+          staffId: " dup ",
+          fullName: "Duplicate B",
+          contractNumber: "CTR-1",
+        },
+      },
+      { row: 5, values: { staffId: "INVALID", contractNumber: "CTR-1" } },
+      {
+        row: 6,
+        values: { staffId: "NO-CONTRACT", fullName: "Missing Contract" },
+      },
+    ],
+  };
+  await post("/import/preview", payload, 403, 5);
+  const preview = await post("/import/preview", payload);
+  assert.deepEqual(preview.counts, {
+    new: 1,
+    updated: 0,
+    duplicate: 2,
+    invalid: 2,
+  });
+  assert.equal(preview.rows[0].contractNumber, "CTR-1");
+  assert.equal(Object.hasOwn(preview.rows[0], "projectCode"), false);
+  assert.equal(preview.rows.at(-1).detail, "Missing Contract Number");
+  assert.deepEqual(await call("/manpower"), []);
+  await post("/import/confirm", { ...payload, token: randomUUID() }, 409);
+  await post("/import/confirm", { ...payload, token: preview.token }, 409, 7);
+  await post("/import/confirm", { ...payload, token: preview.token });
+  await post("/import/confirm", { ...payload, token: preview.token }, 409);
+  const [person] = await call("/manpower");
+  assert.equal(person.profile.staffId, "0001");
+  assert.equal(person.profile.projectCode, "");
+  await put("/manpower/0001", {
+    profile: {
+      ...person.profile,
+      position: "Technician",
+      projectCode: "PR-STAFF",
+    },
+    version: 1,
+    effectiveFrom: "2025-02-01",
+  });
+  await put(
+    "/manpower/0001",
+    { profile: person.profile, version: 1, effectiveFrom: "2025-02-01" },
+    409,
+  );
+  assert.equal((await call("/manpower"))[0].profile.position, "Technician");
+  assert.equal(
+    (
+      await pool.query(
+        "SELECT count(*)::int AS count FROM ecs_payroll_assignments",
+      )
+    ).rows[0].count,
+    2,
+  );
+  assert.deepEqual(
+    (await call("/api/hr-administration/external", { fullPath: true }))
+      .manpower,
+    [],
+  );
+  console.log(
+    "PASS: Phase 1 master preview, duplicate handling, manual amendment, database persistence, permissions, and existing external manpower route",
+  );
+  const config = {
+    cutoffStart: "2025-01-01",
+    cutoffEnd: "2025-01-31",
+    deadline: "2025-02-05",
+    runTypes: ["Basic Salary", "Overtime (OT)"],
+    schedule: { "Basic Salary": "2025-02-07", "Overtime (OT)": "2025-02-10" },
+    requiredDocs: ["Payroll summary"],
+    reviewerId: 2,
+    approverId: 3,
+  };
+  const contract = (await call("/dashboard")).contracts[0];
+  const registeredContract = await put(
+    "/contracts",
+    {
+      contract: {
+        ...contract,
+        name: "Operations Contract",
+        projectCode: "PR-1",
+      },
+      version: contract.version,
+    },
+    200,
+  );
+  const create = { contractNumber: "CTR-1", period: "2025-01", config };
+  const cycle = await post("/cycles", create, 201);
+  await post("/cycles", create, 409);
+  assert.equal(cycle.state.roster[0].position, "");
+  assert.equal(cycle.contractName, "Operations Contract");
+  const detail = await call(`/cycles/${cycle.id}`, { user: 2 });
+  assert.equal(detail.cycle.id, cycle.id);
+  await call(`/cycles/${cycle.id}`, { user: 4, status: 403 });
+  const overview = await call(
+    "/dashboard?year=2025&month=01&contract=CTR-1&project=PR-1&status=Attention%20Required",
+    { user: 4 },
+  );
+  assert.equal(overview.summary.active, 1);
+  assert.equal(overview.summary.attention, 1);
+  assert.equal(overview.cycles[0].timesheets.pending, 1);
+  assert.equal(overview.cycles[0].timesheets.overdue, 1);
+  assert.equal(overview.cycles[0].tasks[0].section, "pre");
+  assert.equal(overview.cycles[0].state, undefined);
+  assert.equal((await call("/dashboard?status=Closed")).cycles.length, 0);
+  console.log(
+    "PASS: Phase 2 cycle uniqueness, historical roster, filters, aggregates, and workspace access",
+  );
+
+  const cyclePath = `/cycles/${cycle.id}`;
+  let current = cycle;
+  async function act(
+    command,
+    { attachment, status = 200, user = 1, version = current.version } = {},
+  ) {
+    const result = await post(
+      `${cyclePath}/actions`,
+      { version, command, attachment },
+      status,
+      user,
+    );
+    if (status === 200) current = result;
+    return result;
+  }
+  const mark = (key, done = true, options) =>
+    act(
+      {
+        action: "check",
+        key,
+        value: { done, documentId: null, remarks: "" },
+      },
+      options,
+    );
+  const receipt = {
+    received: true,
+    receivedDate: "2025-02-04",
+    documentId: null,
+    remarks: "",
+  };
+  const attachment = {
+    name: "timesheet.pdf",
+    base64: Buffer.from("QA timesheet").toString("base64"),
+  };
+  const basic = "Basic Salary";
+  const ot = "Overtime (OT)";
+  const markRun = (type, key, done = true, options) =>
+    act(
+      {
+        action: "check",
+        type,
+        key,
+        value: { done, documentId: null, remarks: "" },
+      },
+      options,
+    );
+  const decision = (type, action, reason, options) =>
+    act({ type, action, reason }, options);
+  assert.match(
+    (await call("/notifications")).reminders[0].message,
+    /timesheet overdue/,
+  );
+  assert.deepEqual((await call("/notifications", { user: 2 })).reminders, []);
+  await markRun(basic, "attendance", true, { status: 409 });
+  await mark("preReview", true, { status: 409 });
+  await act(
+    {
+      action: "timesheet",
+      staffId: "0001",
+      value: { ...receipt, receivedDate: null },
+    },
+    { attachment, status: 400 },
+  );
+  assert.equal(
+    (
+      await pool.query(
+        "SELECT count(*)::int AS count FROM ecs_payroll_documents",
+      )
+    ).rows[0].count,
+    0,
+  );
+  const timesheet = (value) => ({
+    action: "timesheet",
+    staffId: "0001",
+    value,
+  });
+  await act(timesheet({ ...receipt, receivedDate: null }), { status: 400 });
+  await act(timesheet(receipt));
+  assert.deepEqual(
+    (await call(cyclePath)).cycle.state.timesheets["0001"],
+    receipt,
+  );
+  assert.equal((await call("/dashboard")).cycles[0].timesheets.received, 1);
+  const withoutAttachment = (await call("/dashboard")).cycles[0];
+  assert.equal(withoutAttachment.timesheets.submissionRate, 100);
+  assert.equal(withoutAttachment.timesheets.pending, 0);
+  assert.equal(withoutAttachment.timesheets.overdue, 0);
+  assert.equal(Object.hasOwn(withoutAttachment.timesheets, "verified"), false);
+  assert.ok(
+    !(await call("/notifications")).reminders.some(({ message }) =>
+      message.includes("timesheet"),
+    ),
+  );
+  assert.ok(
+    !withoutAttachment.tasks.some(({ label }) => label.includes("timesheet")),
+  );
+  await act(
+    { action: "timesheet", staffId: "0001", value: receipt },
+    { attachment },
+  );
+  const documentId = current.state.timesheets["0001"].documentId;
+  const download = (user) =>
+    fetch(`${origin}${api}${cyclePath}/documents/${documentId}`, {
+      headers: { Cookie: cookies[user] },
+    });
+  assert.equal(await (await download(1)).text(), "QA timesheet");
+  assert.equal((await download(4)).status, 403);
+  await act({
+    action: "input",
+    value: { type: "Unpaid Leave", remarks: "QA adjustment", documentId: null },
+  });
+  await mark("roster");
+  await mark("inputs", true, { user: 2, status: 403 });
+  await mark("inputs", true, { version: 1, status: 409 });
+  await mark("inputs");
+  await mark("preReview");
+  assert.equal((await call("/dashboard")).cycles[0].pre.label, "Ready");
+  await markRun(basic, "advanceSalaryDeduction");
+  assert.equal((await call("/dashboard")).cycles[0].processing.done, 0);
+  const ready = (await call("/dashboard")).cycles[0];
+  assert.equal(ready.pre.label, "Ready");
+  assert.equal(ready.timesheets.submissionRate, 100);
+  await mark("inputs", false);
+  assert.equal(current.state.checks.preReview.done, false);
+  await mark("inputs");
+  await mark("preReview");
+  assert.equal(
+    (
+      await pool.query(
+        "SELECT count(*)::int AS count FROM ecs_payroll_audit WHERE action = 'check' AND subject = 'inputs'",
+      )
+    ).rows[0].count,
+    3,
+  );
+  console.log(
+    "PASS: Phase 3 receipt-based progress, optional timesheet attachments, private downloads, checklist gates and amendment audit",
+  );
+
+  await decision(basic, "submit", "", { status: 409 });
+  const discrepancy = {
+    description: "Attendance discrepancy",
+    resolution: "",
+    documentId: null,
+  };
+  await act({ action: "discrepancy", type: basic, value: discrepancy });
+  const held = (await call("/dashboard")).cycles[0];
+  assert.equal(held.status, "Attention Required");
+  assert.equal(held.runWorkflows[basic], "On Hold");
+  await markRun(basic, "advanceSalaryDeduction", true, { status: 409 });
+  await markRun(basic, "attendance", true, { status: 400 });
+  await markRun(ot, "unpaidLeave", true, { status: 400 });
+  await markRun(ot, "attendance");
+  const [discrepancyId] = Object.keys(
+    current.state.processingRuns[basic].discrepancies,
+  );
+  await act({
+    action: "discrepancy",
+    type: basic,
+    id: discrepancyId,
+    value: { ...discrepancy, resolution: "Checked with site supervisor" },
+  });
+  const calculate = (type, earnings, deductions, options = {}) =>
+    act(
+      {
+        action: "calculation",
+        type,
+        value: {
+          earnings,
+          deductions,
+          reference: `QA-${type}`,
+          documentId: null,
+        },
+      },
+      {
+        attachment: { ...attachment, name: "calculated-payroll.pdf" },
+        ...options,
+      },
+    );
+  await calculate(basic, 200000, 40000);
+  await markRun(basic, "advanceSalaryDeduction");
+  assert.equal((await call("/dashboard")).cycles[0].processing.done, 2);
+  await act(
+    { action: "document", label: "Payroll summary", documentId: null },
+    { attachment: { ...attachment, name: "summary.pdf" } },
+  );
+  await decision(basic, "submit", "", { status: 409 });
+  await markRun(basic, "unpaidLeave");
+  const preparedBasics = (await call("/dashboard")).cycles[0].processing;
+  assert.equal(preparedBasics.done, 3);
+  assert.equal(preparedBasics.total, 9);
+  await act(
+    {
+      action: "check",
+      type: basic,
+      key: "summaryApproval",
+      value: { done: true, remarks: "", documentId: null },
+    },
+    { status: 400 },
+  );
+  await decision(basic, "submit");
+  assert.equal(
+    current.state.processingRuns[basic].workflow,
+    "Awaiting Reviewer",
+  );
+  assert.equal(current.state.processingRuns[ot].workflow, "Draft");
+  assert.ok(
+    (await call("/dashboard", { user: 2 })).cycles[0].tasks.some(
+      ({ assigneeId }) => assigneeId === 2,
+    ),
+  );
+  await markRun(ot, "ot");
+  await decision(ot, "submit", "", { status: 409 });
+  await markRun(ot, "attendanceReport");
+  await markRun(ot, "calculations", true, { status: 400 });
+  await decision(basic, "forward", "Reviewed", { status: 403 });
+  await decision(basic, "return", "  ", { user: 2, status: 400 });
+  await decision(basic, "return", "Recheck attendance", { user: 2 });
+  assert.equal(
+    current.state.processingRuns[basic].reviewer.outcome,
+    "Returned",
+  );
+  await decision(basic, "submit");
+  const duplicateDecisionVersion = current.version;
+  await decision(basic, "forward", "Reviewed QA summary", { user: 2 });
+  await decision(basic, "forward", "Reviewed QA summary", {
+    user: 2,
+    version: duplicateDecisionVersion,
+    status: 409,
+  });
+  assert.equal(current.state.processingRuns[basic].reviewer.userId, 2);
+  await decision(basic, "approve", "Approved", { user: 2, status: 403 });
+  await decision(basic, "approve", "", { user: 3, status: 400 });
+  await decision(basic, "approve", "Approved", { user: 3 });
+  assert.equal(
+    current.state.processingRuns[basic].approvedVersion,
+    current.version,
+  );
+  assert.equal(current.approvedVersion, null);
+  await act({ action: "close" }, { status: 409 });
+  await markRun(basic, "advanceSalaryDeduction", false, { status: 409 });
+  await act({ action: "configure", config }, { status: 409 });
+  const earlyPayment = {
+    action: "payment",
+    type: basic,
+    value: {
+      status: "Paid",
+      paidDate: "2025-02-07",
+      reference: "QA EARLY PAYMENT",
+      documentId: null,
+    },
+  };
+  await act({ ...earlyPayment, type: ot }, { attachment, status: 409 });
+  await act(earlyPayment, { attachment });
+  assert.equal((await call("/dashboard")).cycles[0].payments[basic], "Paid");
+  await decision(ot, "submit");
+  const reviewerResponse = await decision(ot, "forward", "Reviewed OT", {
+    user: 2,
+  });
+  assert.deepEqual(reviewerResponse.state.payments, {});
+  await decision(ot, "reject", "", { user: 3, status: 400 });
+  await decision(ot, "reject", "Confirm OT", { user: 3 });
+  assert.equal(current.state.processingRuns[ot].approver.outcome, "Rejected");
+  await calculate(ot, 50000, 5000);
+  assert.deepEqual((await call("/dashboard")).summary.costing, {
+    earnings: 250000,
+    deductions: 45000,
+  });
+  await decision(ot, "submit");
+  await decision(ot, "forward", "Reviewed OT", { user: 2 });
+  await decision(ot, "approve", "Approved OT", { user: 3 });
+  assert.equal(current.state.processingRuns[ot].approver.userId, 3);
+  assert.equal(current.approvedVersion, current.version);
+  assert.equal((await call("/dashboard")).cycles[0].processing.percent, 100);
+  assert.ok(
+    (await call("/notifications")).reminders.some(
+      ({ message }) => message === "Overtime (OT) payment confirmation overdue",
+    ),
+  );
+  console.log(
+    "PASS: Phase 4 processing gate, required documents, reviewer/approver permissions, correction, rejection, and approval lock",
+  );
+
+  await act({ action: "close" }, { status: 409 });
+  const basePayment = {
+    status: "Paid",
+    paidDate: "2025-02-07",
+    reference: "QA-BASIC",
+    documentId: null,
+  };
+  await act(
+    { action: "payment", type: "Basic Salary", value: basePayment },
+    { status: 400 },
+  );
+  await act(
+    { action: "payment", type: "Basic Salary", value: basePayment },
+    { user: 2, attachment, status: 403 },
+  );
+  await act(
+    { action: "payment", type: "Basic Salary", value: basePayment },
+    { attachment },
+  );
+  await act(
+    {
+      action: "payment",
+      type: "Overtime (OT)",
+      value: { ...basePayment, status: "Partially Paid", reference: "QA-OT" },
+    },
+    { attachment },
+  );
+  const paymentView = (await call("/dashboard")).cycles[0];
+  assert.equal(paymentView.payments["Basic Salary"], "Paid");
+  assert.equal(paymentView.payments["Overtime (OT)"], "Partially Paid");
+  assert.equal(paymentView.status, "Attention Required");
+  await act(
+    { action: "exception", key: "payments", reason: "Documented reschedule" },
+    { status: 403 },
+  );
+  await act(
+    { action: "exception", key: "payments", reason: "Documented reschedule" },
+    { user: 7 },
+  );
+  const payslip = (status, issuedDate = null, documentId = null) => ({
+    action: "payslip",
+    staffId: "0001",
+    value: { status, issuedDate, documentId },
+  });
+  await act(payslip("Issued", "2025-02-07"), { status: 409 });
+  await act(payslip("Generated"), { status: 400 });
+  await act(payslip("Generated"), {
+    attachment: { ...attachment, name: "qa-payslip.pdf" },
+  });
+  const payslipDoc = current.state.payslips["0001"].documentId;
+  await act(payslip("Reviewed", null, payslipDoc));
+  await act(payslip("Issued", "2025-02-07", payslipDoc));
+  assert.ok(
+    (await call(cyclePath)).documents.some(({ id }) => id === payslipDoc),
+  );
+  const reviewerView = await call(cyclePath, { user: 2 });
+  assert.deepEqual(reviewerView.cycle.state.payslips, {});
+  assert.ok(!reviewerView.documents.some(({ id }) => id === payslipDoc));
+  const privateDownload = await fetch(
+    `${origin}${api}${cyclePath}/documents/${payslipDoc}`,
+    { headers: { Cookie: cookies[2] } },
+  );
+  assert.equal(privateDownload.status, 404);
+  const issue = {
+    type: "Payroll Queries",
+    description: "QA payroll query",
+    assignedId: 1,
+    action: "",
+    status: "Open",
+    resolvedDate: null,
+    documentId: null,
+  };
+  await act({ action: "issue", value: issue });
+  await mark("reconciliation", true, { status: 409 });
+  const issueId = Object.keys(current.state.issues)[0];
+  await act({
+    action: "issue",
+    id: issueId,
+    value: {
+      ...issue,
+      action: "Verified with HR",
+      status: "Resolved",
+      resolvedDate: "2025-02-10",
+    },
+  });
+  await mark("reconciliation");
+  const approvedVersion = current.approvedVersion;
+  await act({
+    action: "close",
+    reason: "QA closure after authorised exception",
+  });
+  assert.equal(current.state.workflow, "Closed");
+  assert.equal(current.approvedVersion, approvedVersion);
+  await act(payslip("Reviewed", null, payslipDoc), { status: 409 });
+  assert.equal((await call("/dashboard?status=Closed")).summary.completed, 1);
+  const closed = current;
+  const transfer = {
+    effectiveFrom: "2025-03-01",
+    rows: [
+      {
+        row: 2,
+        values: {
+          staffId: "0001",
+          fullName: "Alex Amended",
+          contractNumber: "CTR-2",
+          projectCode: "PR-2",
+        },
+      },
+    ],
+  };
+  const transferPreview = await post("/import/preview", transfer);
+  assert.equal(transferPreview.counts.updated, 1);
+  await post("/import/confirm", { ...transfer, token: transferPreview.token });
+  assert.deepEqual((await call(cyclePath)).cycle, closed);
+  const [transferred] = await call("/manpower");
+  assert.equal(transferred.profile.position, "Technician");
+  assert.equal(transferred.profile.projectCode, "PR-STAFF");
+  const { contracts } = await call("/dashboard");
+  assert.deepEqual(
+    contracts.find(({ number }) => number === "CTR-1"),
+    registeredContract,
+  );
+  assert.equal(
+    contracts.find(({ number }) => number === "CTR-2").projectCode,
+    "",
+  );
+  const transferredCycle = await post(
+    "/cycles",
+    {
+      contractNumber: "CTR-2",
+      period: "2025-03",
+      config: { ...config, cutoffStart: "2025-03-01", cutoffEnd: "2025-03-31" },
+    },
+    201,
+  );
+  assert.deepEqual(
+    transferredCycle.state.roster.map(({ staffId }) => staffId),
+    ["0001"],
+  );
+  console.log(
+    "PASS: Phase 5 separate payments, authorised exceptions, payslip privacy, issue resolution, closure and closed-cycle immutability",
+  );
+
+  await call("/audit", { user: 2, status: 403 });
+  const history = await call(`/audit?cycle=${cycle.id}`);
+  const closure = history.entries.find(({ action }) => action === "close");
+  assert.equal(closure.oldValue.status, "In Progress");
+  assert.equal(closure.newValue.status, "Closed");
+  assert.equal(closure.actorId, 1);
+  assert.equal(
+    history.entries[0].reason,
+    "QA closure after authorised exception",
+  );
+  assert.ok(history.next);
+  const older = await call(`/audit?cycle=${cycle.id}&before=${history.next}`);
+  assert.ok(older.entries.every(({ id }) => id < history.next));
+  const myInbox = await call("/notifications", { user: 2 });
+  assert.equal(myInbox.unread, 4);
+  assert.equal(myInbox.notifications.length, 4);
+  assert.equal((await call("/notifications", { user: 4 })).unread, 0);
+  const noticeId = myInbox.notifications[0].id;
+  await put(`/notifications/${noticeId}/read`, undefined, 404, 4);
+  await put(`/notifications/${noticeId}/read`, undefined, 204, 2);
+  assert.equal((await call("/notifications", { user: 2 })).unread, 3);
+  await put("/notifications/read", undefined, 204, 2);
+  assert.equal((await call("/notifications", { user: 2 })).unread, 0);
+  assert.equal((await call("/notifications")).unread, 4);
+  const largeImport = {
+    effectiveFrom: "2025-01-01",
+    rows: Array.from({ length: 1005 }, (_, index) => ({
+      row: index + 2,
+      values: {
+        staffId: `BULK-${index}`,
+        fullName: `Bulk QA ${index}`,
+        contractNumber: "BULK-CONTRACT",
+      },
+    })),
+  };
+  const largePreview = await post("/import/preview", largeImport);
+  assert.equal(largePreview.counts.new, 1005);
+  const importBody = { ...largeImport, token: largePreview.token };
+  const confirmations = await Promise.all(
+    Array.from({ length: 2 }, () =>
+      fetch(origin + api + "/import/confirm", {
+        method: "POST",
+        headers: { Cookie: cookies[1], "Content-Type": "application/json" },
+        body: JSON.stringify(importBody),
+      }),
+    ),
+  );
+  assert.deepEqual(
+    confirmations.map(({ status }) => status).sort(),
+    [200, 409],
+  );
+  const {
+    rows: [bulkCount],
+  } = await pool.query(
+    "SELECT count(*)::int AS count FROM ecs_payroll_assignments WHERE contract_number='BULK-CONTRACT'",
+  );
+  assert.equal(bulkCount.count, 1005);
+  console.log(
+    "PASS: Phase 6 audit pagination and status history, private notification inbox, and read tracking",
+  );
+
+  const legacy = await post("/cycles", { ...create, period: "2025-02" }, 201);
+  await pool.query(
+    "UPDATE ecs_payroll_cycles SET state = jsonb_set(state - 'processingRuns', '{timesheets,0001}', $2::jsonb) WHERE id = $1",
+    [legacy.id, JSON.stringify({ ...receipt, verified: false })],
+  );
+  const legacyPath = `/cycles/${legacy.id}`;
+  const legacyRollup = (await call(legacyPath)).summary;
+  assert.equal(legacyRollup.pre.done, 1);
+  assert.equal(legacyRollup.timesheets.submissionRate, 100);
+  await post(`${legacyPath}/actions`, {
+    version: legacy.version,
+    command: timesheet({ ...receipt, remarks: "Updated receipt note" }),
+  });
+  assert.deepEqual((await call(legacyPath)).cycle.state.timesheets["0001"], {
+    ...receipt,
+    verified: false,
+    remarks: "Updated receipt note",
+  });
+  console.log(
+    "PASS: Legacy receipt records retain their stored verification data and roll up by receipt.",
+  );
+
+  const historical = await post(
+    "/cycles",
+    { ...create, period: "2025-04" },
+    201,
+  );
+  const historicalState = structuredClone(closed.state);
+  delete historicalState.processingRuns[basic].checks.advanceSalaryDeduction;
+  delete historicalState.processingRuns[basic].checks.unpaidLeave;
+  delete historicalState.processingRuns[ot].checks.attendanceReport;
+  await pool.query(
+    "UPDATE ecs_payroll_cycles SET state = $2, approved_version = $3 WHERE id = $1",
+    [historical.id, historicalState, closed.approvedVersion],
+  );
+  const historicalDetails = await call(`/cycles/${historical.id}`);
+  assert.equal(historicalDetails.summary.processing.percent, 100);
+  assert.equal(historicalDetails.summary.processing.label, "Approved");
+  assert.equal(historicalDetails.cycle.approvedVersion, closed.approvedVersion);
+  assert.deepEqual(historicalDetails.cycle.state, historicalState);
+  console.log(
+    "PASS: Previously approved runs retain their original checklist data, totals and decisions.",
+  );
+} finally {
+  if (server && server.exitCode === null) {
+    server.kill();
+    await once(server, "exit");
+  }
+  await pool.end();
+  await test.close();
+}
