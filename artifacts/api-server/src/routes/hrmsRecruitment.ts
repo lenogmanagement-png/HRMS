@@ -1,3 +1,4 @@
+import { SQL_TODAY } from "../lib/sqlCalendar";
 import { malaysiaToday } from "@workspace/db/calendar";
 import { Router, type IRouter } from "express";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -475,7 +476,7 @@ router.get("/hrms/recruitment/summary", async (req, res): Promise<void> => {
     SELECT count(*)::int AS count
     FROM hrms_recruitment_requests
     WHERE ${scope} AND status = 'open'
-      AND deadline IS NOT NULL AND deadline < CURRENT_DATE
+      AND deadline IS NOT NULL AND deadline < ${SQL_TODAY}
   `);
   res.json({
     byStatus: byStatus.rows ?? byStatus,
