@@ -1,3 +1,4 @@
+import { SQL_TODAY } from "../lib/sqlCalendar";
 import { trainingDepartmentId } from "../lib/trainingDepartments";
 import { surveyParticipation } from "@workspace/db/survey-sections";
 import { surveyEsiSql, surveyParticipationSql } from "../lib/surveyScores";
@@ -233,11 +234,11 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
                   THEN ROUND(
                     (count(*) FILTER (
                        WHERE is_workforce AND is_attrition
-                         AND exit_date >= CURRENT_DATE - interval '12 months'
+                         AND exit_date >= ${SQL_TODAY} - interval '12 months'
                      )::numeric
                      / NULLIF(count(*) FILTER (WHERE is_active AND is_workforce), 0)) * 100, 1)
              END                                                                  AS attrition_rate,
-             ROUND(AVG(EXTRACT(YEAR FROM age(CURRENT_DATE, date_of_birth)))
+             ROUND(AVG(EXTRACT(YEAR FROM age(${SQL_TODAY}, date_of_birth)))
                    FILTER (WHERE is_active AND is_workforce
                              AND date_of_birth IS NOT NULL), 1)                   AS avg_age,
              /*
@@ -255,9 +256,9 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
               * zero, which would drag the average down for a missing field.
               */
              ROUND(AVG(
-                     (COALESCE(exit_date, CURRENT_DATE) - join_date)::numeric / 365.25
+                     (COALESCE(exit_date, ${SQL_TODAY}) - join_date)::numeric / 365.25
                    ) FILTER (WHERE is_workforce AND join_date IS NOT NULL
-                               AND COALESCE(exit_date, CURRENT_DATE) >= join_date), 1)
+                               AND COALESCE(exit_date, ${SQL_TODAY}) >= join_date), 1)
                                                                                   AS avg_tenure_years,
              count(*) FILTER (WHERE is_workforce AND join_date IS NOT NULL)::int  AS tenure_basis
       FROM w
@@ -327,10 +328,10 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       SELECT band, employment_type, count(*)::int AS value FROM (
         SELECT employment_type,
                CASE
-                 WHEN EXTRACT(YEAR FROM age(CURRENT_DATE, date_of_birth)) < 25 THEN '20-24'
-                 WHEN EXTRACT(YEAR FROM age(CURRENT_DATE, date_of_birth)) < 30 THEN '25-29'
-                 WHEN EXTRACT(YEAR FROM age(CURRENT_DATE, date_of_birth)) < 35 THEN '30-34'
-                 WHEN EXTRACT(YEAR FROM age(CURRENT_DATE, date_of_birth)) < 40 THEN '35-39'
+                 WHEN EXTRACT(YEAR FROM age(${SQL_TODAY}, date_of_birth)) < 25 THEN '20-24'
+                 WHEN EXTRACT(YEAR FROM age(${SQL_TODAY}, date_of_birth)) < 30 THEN '25-29'
+                 WHEN EXTRACT(YEAR FROM age(${SQL_TODAY}, date_of_birth)) < 35 THEN '30-34'
+                 WHEN EXTRACT(YEAR FROM age(${SQL_TODAY}, date_of_birth)) < 40 THEN '35-39'
                  ELSE '40+'
                END AS band
         FROM employees e
@@ -343,8 +344,8 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
   const headcountByYearQ = query(sql`
       WITH years AS (
         SELECT generate_series(
-          COALESCE(EXTRACT(YEAR FROM MIN(join_date))::int, EXTRACT(YEAR FROM CURRENT_DATE)::int),
-          EXTRACT(YEAR FROM CURRENT_DATE)::int
+          COALESCE(EXTRACT(YEAR FROM MIN(join_date))::int, EXTRACT(YEAR FROM ${SQL_TODAY})::int),
+          EXTRACT(YEAR FROM ${SQL_TODAY})::int
         ) AS yr FROM employees
       )
       SELECT y.yr::int AS year,
@@ -384,8 +385,8 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
   const hiresByMonthQ = query(sql`
       WITH months AS (
         SELECT generate_series(
-          date_trunc('month', CURRENT_DATE) - interval '23 months',
-          date_trunc('month', CURRENT_DATE),
+          date_trunc('month', ${SQL_TODAY}) - interval '23 months',
+          date_trunc('month', ${SQL_TODAY}),
           interval '1 month'
         )::date AS m
       )
@@ -412,8 +413,8 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
   const onboardingByDeptMonthQ = query(sql`
       WITH months AS (
         SELECT generate_series(
-          date_trunc('month', CURRENT_DATE) - interval '23 months',
-          date_trunc('month', CURRENT_DATE),
+          date_trunc('month', ${SQL_TODAY}) - interval '23 months',
+          date_trunc('month', ${SQL_TODAY}),
           interval '1 month'
         )::date AS m
       )
@@ -445,8 +446,8 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
   const headcountByDeptMonthQ = query(sql`
       WITH months AS (
         SELECT generate_series(
-          date_trunc('month', CURRENT_DATE) - interval '23 months',
-          date_trunc('month', CURRENT_DATE),
+          date_trunc('month', ${SQL_TODAY}) - interval '23 months',
+          date_trunc('month', ${SQL_TODAY}),
           interval '1 month'
         )::date AS m
       )
@@ -468,8 +469,8 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
   const headcountByDeptYearQ = query(sql`
       WITH years AS (
         SELECT generate_series(
-          COALESCE(EXTRACT(YEAR FROM MIN(join_date))::int, EXTRACT(YEAR FROM CURRENT_DATE)::int),
-          EXTRACT(YEAR FROM CURRENT_DATE)::int
+          COALESCE(EXTRACT(YEAR FROM MIN(join_date))::int, EXTRACT(YEAR FROM ${SQL_TODAY})::int),
+          EXTRACT(YEAR FROM ${SQL_TODAY})::int
         ) AS yr FROM employees
       )
       SELECT y.yr::text                      AS period,
@@ -549,12 +550,12 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       ),
       years AS (
         SELECT generate_series(
-          COALESCE((SELECT MIN(yr) FROM filled), EXTRACT(YEAR FROM CURRENT_DATE)::int),
+          COALESCE((SELECT MIN(yr) FROM filled), EXTRACT(YEAR FROM ${SQL_TODAY})::int),
           -- Always run to this year, so the axis ends at "now" even when the
           -- last successful hire was a while ago.
           GREATEST(
-            COALESCE((SELECT MAX(yr) FROM filled), EXTRACT(YEAR FROM CURRENT_DATE)::int),
-            EXTRACT(YEAR FROM CURRENT_DATE)::int
+            COALESCE((SELECT MAX(yr) FROM filled), EXTRACT(YEAR FROM ${SQL_TODAY})::int),
+            EXTRACT(YEAR FROM ${SQL_TODAY})::int
           )
         ) AS yr
       )
@@ -622,14 +623,14 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
              COALESCE(e.full_name, r.filled_name) AS filled_by,
              (r.status = 'open'
               AND r.deadline IS NOT NULL
-              AND r.deadline < CURRENT_DATE)      AS delayed,
+              AND r.deadline < ${SQL_TODAY})      AS delayed,
              CASE WHEN r.status = 'open'
                    AND r.deadline IS NOT NULL
-                   AND r.deadline < CURRENT_DATE
-                  THEN (CURRENT_DATE - r.deadline)::int
+                   AND r.deadline < ${SQL_TODAY}
+                  THEN (${SQL_TODAY} - r.deadline)::int
              END                                  AS days_late,
              CASE WHEN r.requested_date IS NOT NULL
-                  THEN (COALESCE(r.closed_date, CURRENT_DATE) - r.requested_date)::int
+                  THEN (COALESCE(r.closed_date, ${SQL_TODAY}) - r.requested_date)::int
              END AS age_days
       FROM hrms_recruitment_requests r
       LEFT JOIN hrms_departments d ON d.id = r.department_id
@@ -690,7 +691,7 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
       FROM hrms_departments d
       LEFT JOIN hrms_training_targets t
              ON t.department_id = d.id
-            AND t.year = EXTRACT(YEAR FROM CURRENT_DATE)::int
+            AND t.year = EXTRACT(YEAR FROM ${SQL_TODAY})::int
       LEFT JOIN (
         SELECT ${trainingDepartmentId(sql`e.department_id`)} AS department_id, count(*)::int AS headcount
         FROM employees e WHERE e.exit_date IS NULL ${trainingEmpFilter("e")}
@@ -769,7 +770,7 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
            FROM hrms_training_sessions
           WHERE status = 'completed'
             AND session_date IS NOT NULL
-            AND EXTRACT(YEAR FROM session_date) = EXTRACT(YEAR FROM CURRENT_DATE)
+            AND EXTRACT(YEAR FROM session_date) = EXTRACT(YEAR FROM ${SQL_TODAY})
         ) AS sessions_this_year,
         (SELECT count(DISTINCT tr.employee_id)::int
            FROM hrms_training_records tr

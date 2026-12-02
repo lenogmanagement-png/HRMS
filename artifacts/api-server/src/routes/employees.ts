@@ -1,5 +1,6 @@
 import { malaysiaToday, addDays } from "@workspace/db/calendar";
 import { Router, type IRouter } from "express";
+import { SQL_TODAY } from "../lib/sqlCalendar";
 import { and, eq, asc, desc, isNull, sql } from "drizzle-orm";
 import { z } from "zod/v4";
 import {
@@ -1012,15 +1013,15 @@ router.get("/hrms/attrition", async (req, res): Promise<void> => {
       count(*)::int AS total_exits,
       count(*) FILTER (WHERE exit_type IS DISTINCT FROM 'end_of_tenure')::int AS attrition_exits,
       count(*) FILTER (WHERE exit_type = 'end_of_tenure')::int AS tenure_end_exits,
-      count(*) FILTER (WHERE exit_date >= CURRENT_DATE - interval '12 months')::int AS exits_last_12m,
+      count(*) FILTER (WHERE exit_date >= ${SQL_TODAY} - interval '12 months')::int AS exits_last_12m,
       count(*) FILTER (
-        WHERE exit_date >= CURRENT_DATE - interval '12 months'
+        WHERE exit_date >= ${SQL_TODAY} - interval '12 months'
           AND exit_type IS DISTINCT FROM 'end_of_tenure'
           AND employment_type <> 'Intern'
       )::int AS attrition_last_12m,
       count(*) FILTER (WHERE true ${exitScope(sql.raw("exit_type"))})::int AS scoped_exits,
       count(*) FILTER (
-        WHERE exit_date >= CURRENT_DATE - interval '12 months'
+        WHERE exit_date >= ${SQL_TODAY} - interval '12 months'
           ${exitScope(sql.raw("exit_type"))}
       )::int AS scoped_last_12m,
       (SELECT count(*)::int FROM employees
