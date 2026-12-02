@@ -5,6 +5,7 @@ import {
   Redirect,
   useRoute,
 } from "wouter";
+import { lazy, Suspense } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -16,25 +17,37 @@ import type { ModuleKey } from "@/lib/auth-api";
 import Login from "@/pages/login";
 import DevLogin from "@/pages/dev-login";
 import AccountStatus from "@/pages/account-status";
-import AdminUsers from "@/pages/admin-users";
-import HrmsEmployees from "@/pages/hrms-employees";
-import HrmsReference from "@/pages/hrms-reference";
-import HrmsAttrition from "@/pages/hrms-attrition";
-import HrmsEndOfContract from "@/pages/hrms-end-of-contract";
-import HrmsTraining from "@/pages/hrms-training";
-import RrfChecklists from "@/pages/rrf-checklists";
-import RecruitmentWorkflow from "@/pages/recruitment-workflow";
-import HrmsRecruitment from "@/pages/hrms-recruitment";
-import HrmsSatisfaction from "@/pages/hrms-satisfaction";
-import HrmsDashboard from "@/pages/hrms-dashboard";
-import HrmsOrganisationChart from "@/pages/hrms-organisation-chart";
-import PayrollBatchWorkflow from "@/pages/payroll-batch-workflow";
-import IndependantContractorPayroll from "@/pages/independant-contractor-payroll";
-import DocumentSubmissionTracker from "@/pages/document-submission-tracker";
-import ExternalManpower from "@/pages/external-manpower";
-import ProjectLocations from "@/pages/project-locations";
 
 import { queryClient } from "@/lib/query-client";
+
+// Each page loads on first visit instead of all up front, so sign-in and the
+// first page are not held up by every other page (and by xlsx and jspdf,
+// which only some pages use).
+const AdminUsers = lazy(() => import("@/pages/admin-users"));
+const HrmsEmployees = lazy(() => import("@/pages/hrms-employees"));
+const HrmsReference = lazy(() => import("@/pages/hrms-reference"));
+const HrmsAttrition = lazy(() => import("@/pages/hrms-attrition"));
+const HrmsEndOfContract = lazy(() => import("@/pages/hrms-end-of-contract"));
+const HrmsTraining = lazy(() => import("@/pages/hrms-training"));
+const RrfChecklists = lazy(() => import("@/pages/rrf-checklists"));
+const RecruitmentWorkflow = lazy(() => import("@/pages/recruitment-workflow"));
+const HrmsRecruitment = lazy(() => import("@/pages/hrms-recruitment"));
+const HrmsSatisfaction = lazy(() => import("@/pages/hrms-satisfaction"));
+const HrmsDashboard = lazy(() => import("@/pages/hrms-dashboard"));
+const HrmsOrganisationChart = lazy(
+  () => import("@/pages/hrms-organisation-chart"),
+);
+const PayrollBatchWorkflow = lazy(
+  () => import("@/pages/payroll-batch-workflow"),
+);
+const IndependantContractorPayroll = lazy(
+  () => import("@/pages/independant-contractor-payroll"),
+);
+const DocumentSubmissionTracker = lazy(
+  () => import("@/pages/document-submission-tracker"),
+);
+const ExternalManpower = lazy(() => import("@/pages/external-manpower"));
+const ProjectLocations = lazy(() => import("@/pages/project-locations"));
 
 // Where a signed-out visitor was headed, so Lenog brings them back there.
 // The full browser path, base included, because the server redirects to it
@@ -67,7 +80,7 @@ function PublicRouter() {
 function SuperAdminRoute({
   component: Component,
 }: {
-  component: () => React.JSX.Element;
+  component: React.ComponentType;
 }) {
   const { user } = useAuth();
   if (user?.role !== "super_admin") return <NotFound />;
@@ -81,7 +94,7 @@ function ModuleRoute({
   component: Component,
 }: {
   moduleKey: ModuleKey;
-  component: () => React.JSX.Element;
+  component: React.ComponentType;
 }) {
   const { user } = useAuth();
   if (!user) return <NotFound />;
@@ -115,98 +128,108 @@ function HomeRedirect() {
   return <NotFound />;
 }
 
+function PageLoading() {
+  return <div className="p-8 text-muted-foreground">Loading…</div>;
+}
+
 function AuthenticatedRouter() {
   const [reportPopup] = useRoute(
     "/hr-administration/payroll-batches/:id/report",
   );
   if (reportPopup)
     return (
-      <Route path="/hr-administration/payroll-batches/:id/report">
-        <ModuleRoute
-          moduleKey="hr-administration"
-          component={PayrollBatchWorkflow}
-        />
-      </Route>
+      <Suspense fallback={<PageLoading />}>
+        <Route path="/hr-administration/payroll-batches/:id/report">
+          <ModuleRoute
+            moduleKey="hr-administration"
+            component={PayrollBatchWorkflow}
+          />
+        </Route>
+      </Suspense>
     );
   return (
     <AppLayout>
-      <Switch>
-        <Route path="/">
-          <HomeRedirect />
-        </Route>
-        <Route path="/hrms/dashboard">
-          <ModuleRoute moduleKey="hrms" component={HrmsDashboard} />
-        </Route>
-        <Route path="/hrms/employees">
-          <ModuleRoute moduleKey="hrms" component={HrmsEmployees} />
-        </Route>
-        <Route path="/hrms/organisation-chart">
-          <ModuleRoute moduleKey="hrms" component={HrmsOrganisationChart} />
-        </Route>
-        <Route path="/hrms/attrition">
-          <ModuleRoute moduleKey="hrms" component={HrmsAttrition} />
-        </Route>
-        <Route path="/hrms/end-of-contract">
-          <ModuleRoute moduleKey="hrms" component={HrmsEndOfContract} />
-        </Route>
-        <Route path="/hrms/reference">
-          <ModuleRoute moduleKey="hrms" component={HrmsReference} />
-        </Route>
-        <Route path="/hrms/training">
-          <ModuleRoute moduleKey="hrms" component={HrmsTraining} />
-        </Route>
-        <Route path="/hrms/recruitment/checklists"><ModuleRoute moduleKey="hrms" component={RrfChecklists}/></Route>
-        <Route path="/hrms/recruitment/:section/:id?">
-          <ModuleRoute moduleKey="hrms" component={RecruitmentWorkflow} />
-        </Route>
-        <Route path="/hrms/recruitment">
-          <ModuleRoute moduleKey="hrms" component={HrmsRecruitment} />
-        </Route>
-        <Route path="/hrms/satisfaction">
-          <ModuleRoute moduleKey="hrms" component={HrmsSatisfaction} />
-        </Route>
-        <Route path="/admin/users">
-          <SuperAdminRoute component={AdminUsers} />
-        </Route>
-        <Route path="/hr-administration">
-          <Redirect to="/hr-administration/independant-contractor-payroll" />
-        </Route>
-        <Route path="/hr-administration/independant-contractor-payroll">
-          <ModuleRoute
-            moduleKey="hr-administration"
-            component={IndependantContractorPayroll}
-          />
-        </Route>
-        <Route path="/hr-administration/external/document-submissions">
-          <ModuleRoute
-            moduleKey="hr-administration"
-            component={DocumentSubmissionTracker}
-          />
-        </Route>
-        <Route path="/hr-administration/external/manpower">
-          <ModuleRoute
-            moduleKey="hr-administration"
-            component={ExternalManpower}
-          />
-        </Route>
-        <Route path="/hr-administration/external/project-locations">
-          <ModuleRoute
-            moduleKey="hr-administration"
-            component={ProjectLocations}
-          />
-        </Route>
-        {/* Signed-in users hitting /login etc. just land on the dashboard. */}
-        <Route path="/login">
-          <Redirect to="/" />
-        </Route>
-        <Route path="/dev-login">
-          <Redirect to="/" />
-        </Route>
-        <Route path="/account-status">
-          <Redirect to="/" />
-        </Route>
-        <Route component={NotFound} />
-      </Switch>
+      <Suspense fallback={<PageLoading />}>
+        <Switch>
+          <Route path="/">
+            <HomeRedirect />
+          </Route>
+          <Route path="/hrms/dashboard">
+            <ModuleRoute moduleKey="hrms" component={HrmsDashboard} />
+          </Route>
+          <Route path="/hrms/employees">
+            <ModuleRoute moduleKey="hrms" component={HrmsEmployees} />
+          </Route>
+          <Route path="/hrms/organisation-chart">
+            <ModuleRoute moduleKey="hrms" component={HrmsOrganisationChart} />
+          </Route>
+          <Route path="/hrms/attrition">
+            <ModuleRoute moduleKey="hrms" component={HrmsAttrition} />
+          </Route>
+          <Route path="/hrms/end-of-contract">
+            <ModuleRoute moduleKey="hrms" component={HrmsEndOfContract} />
+          </Route>
+          <Route path="/hrms/reference">
+            <ModuleRoute moduleKey="hrms" component={HrmsReference} />
+          </Route>
+          <Route path="/hrms/training">
+            <ModuleRoute moduleKey="hrms" component={HrmsTraining} />
+          </Route>
+          <Route path="/hrms/recruitment/checklists">
+            <ModuleRoute moduleKey="hrms" component={RrfChecklists} />
+          </Route>
+          <Route path="/hrms/recruitment/:section/:id?">
+            <ModuleRoute moduleKey="hrms" component={RecruitmentWorkflow} />
+          </Route>
+          <Route path="/hrms/recruitment">
+            <ModuleRoute moduleKey="hrms" component={HrmsRecruitment} />
+          </Route>
+          <Route path="/hrms/satisfaction">
+            <ModuleRoute moduleKey="hrms" component={HrmsSatisfaction} />
+          </Route>
+          <Route path="/admin/users">
+            <SuperAdminRoute component={AdminUsers} />
+          </Route>
+          <Route path="/hr-administration">
+            <Redirect to="/hr-administration/independant-contractor-payroll" />
+          </Route>
+          <Route path="/hr-administration/independant-contractor-payroll">
+            <ModuleRoute
+              moduleKey="hr-administration"
+              component={IndependantContractorPayroll}
+            />
+          </Route>
+          <Route path="/hr-administration/external/document-submissions">
+            <ModuleRoute
+              moduleKey="hr-administration"
+              component={DocumentSubmissionTracker}
+            />
+          </Route>
+          <Route path="/hr-administration/external/manpower">
+            <ModuleRoute
+              moduleKey="hr-administration"
+              component={ExternalManpower}
+            />
+          </Route>
+          <Route path="/hr-administration/external/project-locations">
+            <ModuleRoute
+              moduleKey="hr-administration"
+              component={ProjectLocations}
+            />
+          </Route>
+          {/* Signed-in users hitting /login etc. just land on the dashboard. */}
+          <Route path="/login">
+            <Redirect to="/" />
+          </Route>
+          <Route path="/dev-login">
+            <Redirect to="/" />
+          </Route>
+          <Route path="/account-status">
+            <Redirect to="/" />
+          </Route>
+          <Route component={NotFound} />
+        </Switch>
+      </Suspense>
     </AppLayout>
   );
 }
