@@ -1,3 +1,4 @@
+import { SQL_TODAY } from "../lib/sqlCalendar";
 import { trainingDepartmentId } from "../lib/trainingDepartments";
 import { Router, type IRouter } from "express";
 import { eq, asc, desc, sql } from "drizzle-orm";
@@ -492,7 +493,7 @@ router.get("/hrms/training/expiring", async (req, res): Promise<void> => {
            c.hse_certificate_key AS hse_certificate_key,
            tr.completed_date,
            tr.expiry_date,
-           (tr.expiry_date - CURRENT_DATE) AS days_remaining
+           (tr.expiry_date - ${SQL_TODAY}) AS days_remaining
     FROM hrms_training_records tr
     JOIN employees e      ON e.id = tr.employee_id
     JOIN hrms_courses c   ON c.id = tr.course_id
@@ -502,7 +503,7 @@ router.get("/hrms/training/expiring", async (req, res): Promise<void> => {
       AND e.exit_date IS NULL
       -- Cast is required: a bare bound parameter is untyped here, and
       -- Postgres cannot resolve "date + unknown".
-      AND tr.expiry_date <= CURRENT_DATE + CAST(${window} AS integer)
+      AND tr.expiry_date <= ${SQL_TODAY} + CAST(${window} AS integer)
     ORDER BY tr.expiry_date ASC
   `);
   res.json(rows.rows ?? rows);

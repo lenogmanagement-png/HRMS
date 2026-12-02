@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@workspace/db";
+import { tablesReady } from "./schemaReady";
 
 /** Accept plain or grouped RM amounts, without rounding away invalid precision. */
 export const trainingPriceInput = z
@@ -23,10 +24,7 @@ export const trainingPriceInput = z
   .optional();
 
 export async function trainingPriceStorageReady(
-  reader: Pick<typeof db, "execute">,
+  _reader?: Pick<typeof db, "execute">,
 ) {
-  const result = await reader.execute(
-    sql`SELECT to_regclass('hrms_training_record_prices') IS NOT NULL AS ready`,
-  );
-  return (result.rows[0] as { ready: boolean }).ready;
+  return tablesReady("hrms_training_record_prices");
 }

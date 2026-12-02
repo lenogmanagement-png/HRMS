@@ -8,7 +8,7 @@ export const sessionsTable = pgTable("sessions", {
     .notNull()
     .defaultNow(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
-  // Updated on every authenticated request (see getUserBySessionToken).
+  // Refreshed by authenticated requests, at most once a minute (see getUserBySessionToken).
   // A session is invalidated if this goes stale for 12 hours, even if
   // expiresAt (the absolute 7-day cap) hasn't been reached yet — whichever
   // limit hits first wins.

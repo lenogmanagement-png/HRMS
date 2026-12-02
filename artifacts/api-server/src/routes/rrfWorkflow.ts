@@ -1,3 +1,4 @@
+import { malaysiaToday } from "@workspace/db/calendar";
 import { Router, raw, type IRouter, type Request } from "express";
 import { and, eq, desc, sql, inArray } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
@@ -11,6 +12,7 @@ import {
 } from "../lib/recruitmentDelegation";
 import { validSignatureImage } from "../lib/signature-image";
 import { validateRecruitmentDocument } from "../lib/recruitmentWorkflow";
+import { tablesReady } from "../lib/schemaReady";
 const router: IRouter = Router(),
   base = "/hrms/recruitment/rrf-workflow";
 router.use(base, requireModule("hrms"), (_q, r, n) => {
@@ -18,10 +20,7 @@ router.use(base, requireModule("hrms"), (_q, r, n) => {
   n();
 });
 router.use(base, async (_req, res, next) => {
-  const ready = await S.db.execute(
-    sql`select to_regclass('hrms_rrf_flows') is not null as ready`,
-  );
-  if (!ready.rows[0]?.ready) {
+  if (!(await tablesReady("hrms_rrf_flows"))) {
     res.status(503).json({
       error:
         "The additive seven-stage recruitment migration is required. Run the reviewed recruitment migration installer for this environment.",
@@ -1525,7 +1524,7 @@ router.post(base + "/requests/:id/actions/:action", async (req, res) => {
           "Required onboarding items are outstanding",
         );
         must(
-          p.joinedOn <= new Date().toISOString().slice(0, 10),
+          p.joinedOn <= malaysiaToday(),
           "Joining confirmation cannot be in the future",
         );
         await updateCandidate({
@@ -1741,7 +1740,7 @@ router.post(base + "/requests/:id/actions/:action", async (req, res) => {
             .update(S.hrmsRecruitmentRequestsTable)
             .set({
               status: "completed",
-              closedDate: new Date().toISOString().slice(0, 10),
+              closedDate: malaysiaToday(),
               updatedAt: new Date(),
             })
             .where(eq(S.hrmsRecruitmentRequestsTable.id, r.id));

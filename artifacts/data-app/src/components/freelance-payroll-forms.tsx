@@ -1,3 +1,4 @@
+import { malaysiaToday } from "@workspace/db/calendar";
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -60,7 +61,7 @@ export function PayrollField({
   );
 }
 function payrollForm(year: number, existing?: PayrollRecord): PayrollInput {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = malaysiaToday();
 
   if (existing) {
     const { projectCode: _projectCode, ...editableDetails } = existing.details;

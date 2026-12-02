@@ -1,3 +1,4 @@
+import { malaysiaToday } from "@workspace/db/calendar";
 import { useState, useMemo } from "react";
 import { Link } from "wouter";
 import { useForm } from "react-hook-form";
@@ -169,7 +170,7 @@ function clean<T extends Record<string, unknown>>(v: T) {
   return out;
 }
 
-const TODAY = () => new Date().toISOString().slice(0, 10);
+const TODAY = () => malaysiaToday();
 
 /** A blank employment period, for both the add and the edit-in-place forms. */
 const EMPTY_PERIOD = {

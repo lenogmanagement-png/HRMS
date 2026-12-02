@@ -1,3 +1,4 @@
+import { malaysiaToday } from "@workspace/db/calendar";
 import { Lock } from "lucide-react";
 import RecruitmentAdminModeButton from "./recruitment-admin-mode-button";
 import {
@@ -406,7 +407,7 @@ export default function RrfWorkflowDialog({
       name: "requestedDate",
       label: "Requested date",
       type: "date",
-      value: new Date().toISOString().slice(0, 10),
+      value: malaysiaToday(),
     },
     { name: "deadline", label: "Required by", type: "date", required: false },
     {
@@ -1465,7 +1466,7 @@ export default function RrfWorkflowDialog({
                                   {t.dueDate ?? "—"}
                                   {t.dueDate &&
                                   t.dueDate <
-                                    new Date().toISOString().slice(0, 10) &&
+                                    malaysiaToday() &&
                                   !["completed", "not_applicable"].includes(
                                     t.status,
                                   )

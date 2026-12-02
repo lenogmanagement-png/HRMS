@@ -1,3 +1,5 @@
+import { SQL_TODAY } from "../lib/sqlCalendar";
+import { malaysiaToday } from "@workspace/db/calendar";
 import { Router, type IRouter } from "express";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import {
@@ -21,6 +23,7 @@ import {
   recruitmentRequestTargetAllowed,
 } from "../lib/recruitmentAccess";
 import { recruitmentReferenceOrder } from "../lib/recruitment-order";
+import { tablesReady } from "../lib/schemaReady";
 
 const router: IRouter = Router();
 
@@ -31,10 +34,7 @@ router.use("/hrms/recruitment", (_req, res, next) => {
 });
 
 async function managedRrf(id: number) {
-  const ready = await db.execute(
-    sql`select to_regclass('hrms_rrf_flows') is not null as ready`,
-  );
-  if (!ready.rows[0]?.ready) return false;
+  if (!(await tablesReady("hrms_rrf_flows"))) return false;
   const [flow] = await db
     .select({ id: rrfFlows.id })
     .from(rrfFlows)
@@ -109,7 +109,7 @@ type Row = {
 
 /** Time-to-fill is derived on read so it can never disagree with the dates. */
 function shape(r: Row) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = malaysiaToday();
   return {
     ...r,
     daysToFill: daysToFill(r.requestedDate, r.closedDate),
@@ -153,11 +153,9 @@ function shape(r: Row) {
 }
 
 async function withFulfilments<T extends { id: number }>(rows: T[]) {
-  const ready = await db.execute(
-    sql`select to_regclass('hrms_recruitment_fulfilments') is not null as ready`,
-  );
+  const ready = await tablesReady("hrms_recruitment_fulfilments");
   const children =
-    ready.rows[0]?.ready && rows.length
+    ready && rows.length
       ? await db
           .select({
             rrfId: recruitmentFulfilments.rrfId,
@@ -179,11 +177,9 @@ async function withFulfilments<T extends { id: number }>(rows: T[]) {
             ),
           )
       : [];
-  const flowReady = await db.execute(
-    sql`select to_regclass('hrms_rrf_flows') is not null as ready`,
-  );
+  const flowReady = await tablesReady("hrms_rrf_flows");
   const flows =
-    flowReady.rows[0]?.ready && rows.length
+    flowReady && rows.length
       ? await db
           .select({
             rrfId: rrfFlows.rrfId,
@@ -333,7 +329,7 @@ router.patch(
       !merged.closedDate &&
       existing.status !== "completed"
     ) {
-      merged.closedDate = new Date().toISOString().slice(0, 10);
+      merged.closedDate = malaysiaToday();
     }
     const parsed = insertHrmsRecruitmentRequestSchema.safeParse(merged);
     if (!parsed.success) {
@@ -480,7 +476,7 @@ router.get("/hrms/recruitment/summary", async (req, res): Promise<void> => {
     SELECT count(*)::int AS count
     FROM hrms_recruitment_requests
     WHERE ${scope} AND status = 'open'
-      AND deadline IS NOT NULL AND deadline < CURRENT_DATE
+      AND deadline IS NOT NULL AND deadline < ${SQL_TODAY}
   `);
   res.json({
     byStatus: byStatus.rows ?? byStatus,
