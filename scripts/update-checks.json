@@ -1,0 +1,6 @@
+{
+  "checks": [
+    { "name": "Typecheck", "cmd": "pnpm run typecheck" },
+    { "name": "API unit tests", "cmd": "pnpm --filter ./artifacts/api-server run test" }
+  ]
+}
