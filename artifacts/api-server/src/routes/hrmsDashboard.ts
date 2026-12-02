@@ -17,6 +17,7 @@ import { recruitmentRequestScope } from "../lib/recruitmentAccess";
 import { recruitmentReferenceOrder } from "../lib/recruitment-order";
 import { gradeByDepartmentQuery } from "../lib/grade-by-department";
 import { workBaseCountsQuery } from "../lib/work-base-counts";
+import { tablesReady } from "../lib/schemaReady";
 
 const router: IRouter = Router();
 
@@ -616,10 +617,8 @@ router.get("/hrms/dashboard", async (req, res): Promise<void> => {
    * and stops at the closed date for anything that is not — an on-hold request
    * raised eight months ago is the one worth looking at first.
    */
-  const sevenStageReady = await db.execute(
-    sql`select to_regclass('hrms_rrf_flows') is not null as ready`,
-  );
-  const remainingHeads = sevenStageReady.rows[0]?.ready
+  const sevenStageReady = await tablesReady("hrms_rrf_flows");
+  const remainingHeads = sevenStageReady
     ? sql`CASE WHEN EXISTS(select 1 from hrms_rrf_flows wf where wf.rrf_id=r.id) THEN greatest(0,r.headcount-(select count(*)::int from hrms_recruitment_fulfilments ff where ff.rrf_id=r.id)-CASE WHEN (r.filled_employee_id is not null and not exists(select 1 from hrms_recruitment_fulfilments lf where lf.rrf_id=r.id and lf.employee_id=r.filled_employee_id)) or (r.filled_employee_id is null and r.filled_name is not null and r.filled_name <> '') THEN 1 ELSE 0 END) ELSE r.headcount END`
     : sql`r.headcount`;
   const openRequisitions = rowsOf(

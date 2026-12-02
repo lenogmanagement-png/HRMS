@@ -11,6 +11,7 @@ import {
 } from "../lib/recruitmentDelegation";
 import { validSignatureImage } from "../lib/signature-image";
 import { validateRecruitmentDocument } from "../lib/recruitmentWorkflow";
+import { tablesReady } from "../lib/schemaReady";
 const router: IRouter = Router(),
   base = "/hrms/recruitment/rrf-workflow";
 router.use(base, requireModule("hrms"), (_q, r, n) => {
@@ -18,10 +19,7 @@ router.use(base, requireModule("hrms"), (_q, r, n) => {
   n();
 });
 router.use(base, async (_req, res, next) => {
-  const ready = await S.db.execute(
-    sql`select to_regclass('hrms_rrf_flows') is not null as ready`,
-  );
-  if (!ready.rows[0]?.ready) {
+  if (!(await tablesReady("hrms_rrf_flows"))) {
     res.status(503).json({
       error:
         "The additive seven-stage recruitment migration is required. Run the reviewed recruitment migration installer for this environment.",

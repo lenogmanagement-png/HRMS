@@ -21,6 +21,7 @@ import {
   canDeleteEmployee,
 } from "../middlewares/auth";
 import { annualTrainingAnalytics } from "../lib/trainingAnalytics";
+import { tablesReady } from "../lib/schemaReady";
 const router: IRouter = Router();
 router.use("/hrms/dashboard/training", requireModule("hrms"));
 const yearSchema = z.coerce.number().int().min(2024).max(2100);
@@ -28,11 +29,8 @@ const money = z.preprocess(
   (v) => String(v),
   z.string().regex(/^\d{1,12}(?:\.\d{1,2})?$/),
 );
-async function storageReady(reader: Pick<typeof db, "execute">) {
-  const result = await reader.execute(
-    sql`SELECT to_regclass('hrms_training_budgets') IS NOT NULL AND to_regclass('hrms_training_cost_allocations') IS NOT NULL AS ready`,
-  );
-  return (result.rows[0] as { ready: boolean }).ready;
+async function storageReady(_reader?: Pick<typeof db, "execute">) {
+  return tablesReady("hrms_training_budgets", "hrms_training_cost_allocations");
 }
 router.get("/hrms/dashboard/training", async (req, res) => {
   const parsed = z

@@ -19,6 +19,7 @@ import {
   date,
 } from "../lib/recruitmentWorkflow";
 import type { WorkflowAction } from "../lib/recruitmentWorkflow";
+import { tablesReady } from "../lib/schemaReady";
 const router: IRouter = Router();
 router.use("/hrms/recruitment", requireModule("hrms"));
 router.use("/hrms/recruitment", (_req, res, next) => {
@@ -551,8 +552,7 @@ router.post(base + "/applications", async (req, res) => {
       .where(eq(S.companiesTable.id, input.companyId));
     must(company?.active === 1, "Choose an active hiring company");
     if (input.rrfId) {
-      const ready=await tx.execute(sql`select to_regclass('hrms_rrf_flows') is not null as ready`);
-      if(ready.rows[0]?.ready){const [flow]=await tx.select().from(S.rrfFlows).where(eq(S.rrfFlows.rrfId,input.rrfId));must(!flow,"Use the candidate form inside this RRF's seven-stage workflow");}
+      if(await tablesReady("hrms_rrf_flows")){const [flow]=await tx.select().from(S.rrfFlows).where(eq(S.rrfFlows.rrfId,input.rrfId));must(!flow,"Use the candidate form inside this RRF's seven-stage workflow");}
       const [rrf] = await tx
         .select()
         .from(S.hrmsRecruitmentRequestsTable)

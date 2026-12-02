@@ -7,6 +7,7 @@ import {
   hrmsSurveyRoundsTable as rounds,
 } from "@workspace/db";
 import { requireModule } from "../middlewares/auth";
+import { tablesReady } from "../lib/schemaReady";
 
 const idSchema = z.coerce.number().int().positive().max(2147483647);
 const inputSchema = z
@@ -44,10 +45,7 @@ const databaseStore: SurveyActionStore = {
     );
   },
   async ready() {
-    const result = await db.execute(
-      sql`SELECT to_regclass('hrms_survey_improvement_actions') IS NOT NULL AS ready`,
-    );
-    return result.rows[0]?.ready === true;
+    return tablesReady("hrms_survey_improvement_actions");
   },
   async list(roundId) {
     return db
