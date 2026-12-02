@@ -7,7 +7,7 @@ import {
   emptyPayslip,
   issueStates,
   issueTypes,
-  paymentStates,
+  paymentStatus,
   payslipStates,
   postChecks,
   type CycleRollup,
@@ -53,8 +53,6 @@ function PaymentEditor({
   type,
   run,
 }: EditorProps & { type: RunType; run: Payment }) {
-  const [status, setStatus] = useState(run.status);
-  const needsProof = status !== "Not Paid";
   return (
     <ActionForm
       label="Save payment run"
@@ -64,9 +62,8 @@ function PaymentEditor({
             action: "payment",
             type,
             value: {
-              status,
+              scheduledDate: formString(form, "scheduledDate"),
               paidDate: formString(form, "paidDate") || null,
-              reference: formString(form, "reference"),
               documentId: retainedFile(form, run.documentId),
             },
           },
@@ -75,39 +72,24 @@ function PaymentEditor({
         close();
       }}
     >
-      <Field label="Payment status">
-        <select
-          name="status"
-          className={selectClass}
-          value={status}
-          onChange={(event) =>
-            setStatus(event.target.value as Payment["status"])
-          }
-        >
-          {paymentStates.map((value) => (
-            <option key={value}>{value}</option>
-          ))}
-        </select>
-      </Field>
       <TextField
-        label="Payment date"
+        label="Scheduled payment date"
+        name="scheduledDate"
+        type="date"
+        value={stage.details.cycle.config.schedule[type] ?? ""}
+        required
+      />
+      <TextField
+        label="Actual payment date"
         name="paidDate"
         type="date"
         max={malaysiaToday()}
         value={run.paidDate ?? ""}
-        required={needsProof}
-      />
-      <TextField
-        label="Payment reference"
-        name="reference"
-        value={run.reference}
-        required={needsProof}
       />
       <AttachmentField
         details={stage.details}
         id={run.documentId}
-        label="Payment evidence"
-        required={needsProof}
+        label="Payment evidence (optional)"
       />
     </ActionForm>
   );
@@ -281,7 +263,7 @@ export function PostPayroll({
   const close = () => setEditor(null);
   const postDone = {
     payments: config.runTypes.every(
-      (type) => state.payments[type]?.status === "Paid",
+      (type) => paymentStatus(state.payments[type]) === "Paid",
     ),
     payslips: state.roster.every(
       ({ staffId }) => state.payslips[staffId]?.status === "Issued",
@@ -308,7 +290,7 @@ export function PostPayroll({
         )}
         {approved && !details.operator && (
           <p className="text-sm text-muted-foreground">
-            Payroll HR manages payment evidence, payslips and issues.
+            Payroll HR manages payment dates, payslips and issues.
           </p>
         )}
         {details.operator && (approved || state.processingRuns) && (
@@ -327,19 +309,17 @@ export function PostPayroll({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h4 className="font-medium">{type}</h4>
-                      <Status
-                        value={runApproved ? run.status : "Awaiting approval"}
-                      />
+                      <Status value={paymentStatus(run)} />
                     </div>
                     <dl className="grid grid-cols-2 gap-1 text-xs">
-                      <dt className="text-muted-foreground">Scheduled date</dt>
-                      <dd>{config.schedule[type] ?? "—"}</dd>
-                      <dt className="text-muted-foreground">Payment date</dt>
-                      <dd>{run.paidDate ?? "—"}</dd>
                       <dt className="text-muted-foreground">
-                        Payment reference
+                        Scheduled payment date
                       </dt>
-                      <dd className="break-all">{run.reference || "—"}</dd>
+                      <dd>{config.schedule[type] ?? "—"}</dd>
+                      <dt className="text-muted-foreground">
+                        Actual payment date
+                      </dt>
+                      <dd>{run.paidDate ?? "—"}</dd>
                     </dl>
                     <DocumentLink details={details} id={run.documentId} />
                     {canWrite && runApproved && state.workflow !== "Closed" && (

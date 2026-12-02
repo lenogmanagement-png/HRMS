@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { malaysiaToday } from "@workspace/db/calendar";
 import {
   ecsPath,
   hasSubmittedRun,
   isDraft,
   rollup,
+  trackerDeletionConfirmation,
   type Cycle,
   type CycleDetails,
 } from "@workspace/db/ecs-payroll";
@@ -18,7 +19,15 @@ import { EditDialog, type Editor, type SaveAction } from "./cycle-fields";
 import { PostPayroll } from "./post-payroll";
 import { Processing } from "./processing";
 import { PrePayroll } from "./pre-payroll";
-import { ErrorText, Panel, ProgressBar, Status } from "./shared";
+import {
+  ActionForm,
+  ErrorText,
+  formString,
+  Panel,
+  ProgressBar,
+  Status,
+  TextField,
+} from "./shared";
 
 export function EcsWorkspace({
   id,
@@ -63,6 +72,7 @@ function CycleContent({
 }) {
   const { cycle } = details;
   const qc = useQueryClient();
+  const [, navigate] = useLocation();
   const [showHistory, setShowHistory] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   const close = () => setEditor(null);
@@ -92,6 +102,9 @@ function CycleContent({
   const summary = details.operator
     ? rollup(cycle, malaysiaToday())
     : details.summary;
+  const closed = cycle.state.workflow === "Closed";
+  const canDelete =
+    canWrite && details.operator && (!closed || details.canAuthorizeExceptions);
   return (
     <>
       <Panel
@@ -125,6 +138,49 @@ function CycleContent({
               }
             >
               Cycle settings
+            </Button>
+          )}
+          {canDelete && (
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => {
+                const confirmation = trackerDeletionConfirmation(cycle);
+                setEditor({
+                  title: "Delete Payroll Tracker",
+                  description: `${closed ? "Closed payroll tracker. " : ""}Contract ${cycle.contractNumber} · Payroll month ${cycle.period}. This permanently deletes the tracker and its associated records.`,
+                  form: (
+                    <ActionForm
+                      label="Permanently delete tracker"
+                      onSave={async (form) => {
+                        const answer = formString(form, "confirmation");
+                        if (answer !== confirmation)
+                          throw new Error(
+                            "Enter the exact contract number and payroll month.",
+                          );
+                        await ecsRequest(`/cycles/${cycle.id}`, "DELETE", {
+                          version: cycle.version,
+                          confirmation: answer,
+                        });
+                        void qc.invalidateQueries({
+                          queryKey: ecsKey,
+                          refetchType: "none",
+                        });
+                        close();
+                        navigate(ecsPath);
+                      }}
+                    >
+                      <TextField
+                        label={`Type ${confirmation} to confirm deletion`}
+                        name="confirmation"
+                        required
+                      />
+                    </ActionForm>
+                  ),
+                });
+              }}
+            >
+              Delete Payroll Tracker
             </Button>
           )}
         </div>

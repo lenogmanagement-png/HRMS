@@ -54,7 +54,7 @@ export type Manpower = z.infer<typeof manpowerSchema>;
 
 export const runTypes = ["Basic Salary", "Overtime (OT)"] as const;
 export type RunType = (typeof runTypes)[number];
-export const paymentStates = ["Not Paid", "Partially Paid", "Paid"] as const;
+export const paymentStates = ["Not Paid", "Paid"] as const;
 export const payslipStates = [
   "Not Generated",
   "Generated",
@@ -264,19 +264,20 @@ export const inputSchema = z.object({
   remarks: notes.min(1),
   documentId: docId,
 });
-export const paymentSchema = z
-  .object({
-    status: z.enum(paymentStates),
-    paidDate: date.nullable(),
-    reference: textField,
-    documentId: docId,
-  })
-  .refine(
-    (row) =>
-      row.status === "Not Paid" ||
-      !!(row.paidDate && row.reference && row.documentId),
-    "Enter the payment date, reference and evidence",
-  );
+export const payrollInputCategories = [
+  "Unpaid Leave",
+  "Advance Salary Deduction",
+] as const;
+const manpowerInputSchema = z.object({
+  category: z.enum(payrollInputCategories),
+  staffId: code,
+  remarks: notes,
+});
+export const paymentSchema = z.object({
+  scheduledDate: date,
+  paidDate: date.nullable(),
+  documentId: docId.optional(),
+});
 export const payslipSchema = z
   .object({
     status: z.enum(payslipStates),
@@ -363,6 +364,13 @@ export const commandSchema = z.discriminatedUnion("action", [
     value: paymentSchema,
   }),
   z.object({
+    action: z.literal("manpowerInput"),
+    id: z.uuid().optional(),
+    value: manpowerInputSchema,
+  }),
+  z.object({ action: z.literal("removeManpowerInput"), id: z.uuid() }),
+  z.object({ action: z.literal("noManpowerInputs"), confirmed: z.boolean() }),
+  z.object({
     action: z.literal("payslip"),
     staffId: code,
     value: payslipSchema,
@@ -377,7 +385,12 @@ export type Command = z.infer<typeof commandSchema>;
 export type Timesheet = z.infer<typeof timesheetSchema>;
 export type PayrollCheck = z.infer<typeof checkSchema>;
 export type PayrollInput = z.infer<typeof inputSchema>;
-export type Payment = z.infer<typeof paymentSchema>;
+export type Payment = { paidDate: string | null; documentId?: string | null };
+export type ManpowerInput = z.infer<typeof manpowerInputSchema>;
+export type ManpowerInputs = {
+  entries: Record<string, ManpowerInput>;
+  noInputRequired: boolean;
+};
 export type Payslip = z.infer<typeof payslipSchema>;
 export type Issue = z.infer<typeof issueSchema>;
 export type RunCalculation = z.infer<typeof calculationSchema>;
@@ -436,6 +449,7 @@ export type ProcessingRun = {
   workflow: Exclude<Workflow, "Closed">;
   checks: Partial<Record<(typeof processingEditKeys)[number], PayrollCheck>>;
   calculation?: RunCalculation;
+  payrollInputs?: ManpowerInputs;
   discrepancies: Record<string, Discrepancy>;
   reviewer?: Decision;
   approver?: Decision;
@@ -464,6 +478,11 @@ export function runCheckStatus(
 ): "Complete" | "Pending" | "Not tracked" {
   switch (key) {
     case "payrollInputs": {
+      if (run.payrollInputs)
+        return run.payrollInputs.noInputRequired ||
+          Object.keys(run.payrollInputs.entries).length > 0
+          ? "Complete"
+          : "Pending";
       const inputs = basicPayrollInputChecks.map((input) =>
         runCheckStatus(run, input, type),
       );
@@ -549,11 +568,11 @@ export const emptyCheck: PayrollCheck = {
   documentId: null,
 };
 export const emptyPayment: Payment = {
-  status: "Not Paid",
   paidDate: null,
-  reference: "",
-  documentId: null,
 };
+export const paymentStatus = (
+  payment?: Payment,
+): (typeof paymentStates)[number] => (payment?.paidDate ? "Paid" : "Not Paid");
 export const emptyPayslip: Payslip = {
   status: "Not Generated",
   issuedDate: null,
@@ -607,6 +626,9 @@ export type CycleDetails = {
   users: AccountOption[];
   documents: DocumentLabel[];
 };
+export const trackerDeletionConfirmation = (
+  cycle: Pick<Cycle, "contractNumber" | "period">,
+) => `${cycle.contractNumber} ${cycle.period}`;
 export type DashboardFilter = {
   year?: string;
   month?: string;
@@ -645,7 +667,7 @@ export type CycleRollup = {
     submissionRate: number;
   };
   payslips: { expected: number; issued: number };
-  payments: Partial<Record<(typeof runTypes)[number], Payment["status"]>>;
+  payments: Partial<Record<RunType, ReturnType<typeof paymentStatus>>>;
   runWorkflows?: Partial<
     Record<RunType, ProcessingRun["workflow"] | "On Hold">
   >;
@@ -757,10 +779,7 @@ export function rollup(cycle: Cycle, today: string): CycleRollup {
   )
     processing.label = "In Review";
   const payments = Object.fromEntries(
-    config.runTypes.map((type) => [
-      type,
-      state.payments[type]?.status ?? "Not Paid",
-    ]),
+    config.runTypes.map((type) => [type, paymentStatus(state.payments[type])]),
   ) as CycleRollup["payments"];
   const unpaidRuns = config.runTypes.filter(
     (type) => payments[type] !== "Paid",

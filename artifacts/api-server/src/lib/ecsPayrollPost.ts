@@ -67,8 +67,27 @@ export function applyPostCommand(
       if (command.value.paidDate && command.value.paidDate > today)
         throw new PayrollError(400, "Payment date cannot be in the future.");
       const previous = state.payments[command.type] ?? emptyPayment;
-      state.payments[command.type] = command.value;
-      amend(changes, command.type, previous, command.value);
+      const scheduledDate = config.schedule[command.type];
+      const documentId =
+        command.value.documentId === undefined
+          ? (previous.documentId ?? null)
+          : command.value.documentId;
+      config.schedule[command.type] = command.value.scheduledDate;
+      state.payments[command.type] = {
+        ...previous,
+        paidDate: command.value.paidDate,
+        documentId,
+      };
+      amend(
+        changes,
+        command.type,
+        {
+          scheduledDate,
+          paidDate: previous.paidDate,
+          documentId: previous.documentId ?? null,
+        },
+        { ...command.value, documentId },
+      );
       break;
     }
     case "payslip": {

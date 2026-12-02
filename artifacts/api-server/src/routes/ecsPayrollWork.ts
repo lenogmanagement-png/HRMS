@@ -6,6 +6,7 @@ import { db, ecsCycles, ecsDocuments, type PublicUser } from "@workspace/db";
 import { malaysiaToday } from "@workspace/db/calendar";
 import {
   commandSchema,
+  basicPayrollInputChecks,
   emptyCheck,
   MAX_PAYROLL_FILE_BYTES,
   positiveId,
@@ -83,6 +84,13 @@ async function refreshRoster(tx: Transaction, cycle: Cycle, changes: Changes) {
     );
   const roster = await snapshotRoster(tx, cycle.contractNumber, cycle.config);
   const next = new Set(roster.map(({ staffId }) => staffId));
+  const inputEntries =
+    cycle.state.processingRuns?.["Basic Salary"]?.payrollInputs?.entries ?? {};
+  if (Object.values(inputEntries).some(({ staffId }) => !next.has(staffId)))
+    throw new PayrollError(
+      409,
+      "Remove payroll inputs for staff who would leave this roster before refreshing it.",
+    );
   for (const [staffId, value] of Object.entries(cycle.state.timesheets)) {
     if (next.has(staffId)) continue;
     if (value.received || value.remarks)
@@ -184,6 +192,82 @@ async function applyCommand(
     case "removeInput":
       updateInput(cycle, actor, command, changes);
       break;
+    case "manpowerInput":
+    case "removeManpowerInput":
+    case "noManpowerInputs": {
+      const type = "Basic Salary";
+      const run = processingRun(cycle, type)!;
+      requireRunDraft(cycle, actor, run);
+      if (rollup(cycle, malaysiaToday()).pre.percent !== 100)
+        throw new PayrollError(
+          409,
+          "Complete pre-payroll before recording manpower payroll inputs.",
+        );
+      if (runHasHold(run))
+        throw new PayrollError(
+          409,
+          "Resolve the discrepancies before recording manpower payroll inputs.",
+        );
+      const previous = run.payrollInputs;
+      const next = {
+        entries: { ...previous?.entries },
+        noInputRequired: previous?.noInputRequired ?? false,
+      };
+      if (command.action === "noManpowerInputs") {
+        if (command.confirmed && Object.keys(next.entries).length)
+          throw new PayrollError(
+            409,
+            "Remove the recorded manpower inputs before confirming none are required.",
+          );
+        next.noInputRequired = command.confirmed;
+        amend(
+          changes,
+          "Basic Salary · no payroll inputs required",
+          previous?.noInputRequired,
+          command.confirmed,
+        );
+      } else {
+        const id = command.id ?? randomUUID();
+        const before = next.entries[id];
+        if (command.id && !before)
+          throw new PayrollError(404, "Manpower payroll input not found.");
+        if (command.action === "removeManpowerInput") {
+          delete next.entries[id];
+          amend(changes, id, before, null);
+        } else {
+          const { value } = command;
+          if (!state.roster.some(({ staffId }) => staffId === value.staffId))
+            throw new PayrollError(
+              400,
+              "Select manpower from this payroll tracker’s roster.",
+            );
+          if (
+            Object.entries(next.entries).some(
+              ([existingId, input]) =>
+                existingId !== id &&
+                input.category === value.category &&
+                input.staffId === value.staffId,
+            )
+          )
+            throw new PayrollError(
+              409,
+              "This staff member is already listed in this payroll input category.",
+            );
+          next.entries[id] = value;
+          amend(changes, id, before, value, value.remarks);
+          amend(
+            changes,
+            "Basic Salary · no payroll inputs required",
+            next.noInputRequired,
+            false,
+          );
+          next.noInputRequired = false;
+        }
+      }
+      run.payrollInputs = next;
+      finishRunChecklist(cycle, type, run, changes);
+      break;
+    }
     case "check": {
       const { key, value } = command;
       const processing = processingEditKeys.some((item) => item === key);
@@ -218,6 +302,11 @@ async function applyCommand(
           );
       }
       if (run && command.type) {
+        if (basicPayrollInputChecks.some((item) => item === key))
+          throw new PayrollError(
+            400,
+            "Use the manpower payroll inputs for this category.",
+          );
         const runKey = runEditableChecks[command.type].find(
           (item) => item === key,
         );

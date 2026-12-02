@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
-  basicPayrollInputChecks,
   emptyProcessingRun,
   isDraft,
   legacyProcessingEditKeys,
@@ -21,6 +20,7 @@ import {
   type RunType,
 } from "@workspace/db/ecs-payroll";
 import { fileAttachment } from "@/lib/ecs-payroll-api";
+import { ManpowerPayrollInputs } from "./manpower-inputs";
 import {
   ActionForm,
   Field,
@@ -425,9 +425,12 @@ function RunProcessing({
           </div>
         </div>
         {key === "payrollInputs" && (
-          <ul className="ml-3 mt-2 divide-y border-l pl-3">
-            {basicPayrollInputChecks.map(checklistRow)}
-          </ul>
+          <ManpowerPayrollInputs
+            data={run?.payrollInputs}
+            roster={state.roster}
+            editable={canEdit && !hold}
+            save={save}
+          />
         )}
       </li>
     );

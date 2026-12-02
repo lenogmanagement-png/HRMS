@@ -346,7 +346,6 @@ try {
   await mark("inputs");
   await mark("preReview");
   assert.equal((await call("/dashboard")).cycles[0].pre.label, "Ready");
-  await markRun(basic, "advanceSalaryDeduction");
   assert.equal((await call("/dashboard")).cycles[0].processing.done, 0);
   const ready = (await call("/dashboard")).cycles[0];
   assert.equal(ready.pre.label, "Ready");
@@ -377,7 +376,7 @@ try {
   const held = (await call("/dashboard")).cycles[0];
   assert.equal(held.status, "Attention Required");
   assert.equal(held.runWorkflows[basic], "On Hold");
-  await markRun(basic, "advanceSalaryDeduction", true, { status: 409 });
+  await act({ action: "noManpowerInputs", confirmed: true }, { status: 409 });
   await markRun(basic, "attendance", true, { status: 400 });
   await markRun(ot, "unpaidLeave", true, { status: 400 });
   await markRun(ot, "attendance");
@@ -421,10 +420,55 @@ try {
   assert.equal(confirmation.actorId, 1);
   assert.ok(Number.isFinite(Date.parse(confirmation.at)));
   assert.equal(confirmation.newValue.value.done, true);
-  await markRun(basic, "advanceSalaryDeduction");
+  const leave = {
+    action: "manpowerInput",
+    value: { category: "Unpaid Leave", staffId: "0001", remarks: "QA leave" },
+  };
+  await act(
+    { ...leave, value: { ...leave.value, staffId: "NOT-ON-ROSTER" } },
+    { status: 400 },
+  );
+  await act(leave);
+  const [leaveId] = Object.keys(
+    current.state.processingRuns[basic].payrollInputs.entries,
+  );
+  await act(leave, { status: 409 });
+  await act({ action: "noManpowerInputs", confirmed: true }, { status: 409 });
+  await act({
+    ...leave,
+    id: leaveId,
+    value: { ...leave.value, remarks: "Amended leave" },
+  });
+  const advance = {
+    ...leave,
+    value: { ...leave.value, category: "Advance Salary Deduction" },
+  };
+  await act(advance);
+  assert.equal(
+    Object.keys(
+      (await call(cyclePath)).cycle.state.processingRuns[basic].payrollInputs
+        .entries,
+    ).length,
+    2,
+  );
+  await act({ action: "removeManpowerInput", id: leaveId });
+  const [advanceId] = Object.keys(
+    current.state.processingRuns[basic].payrollInputs.entries,
+  );
+  await act({ action: "removeManpowerInput", id: advanceId });
   assert.equal((await call("/dashboard")).cycles[0].processing.done, 2);
+  await act({ action: "noManpowerInputs", confirmed: true });
+  assert.equal(
+    (await call(cyclePath)).cycle.state.processingRuns[basic].payrollInputs
+      .noInputRequired,
+    true,
+  );
+  await act(leave);
+  assert.equal(
+    current.state.processingRuns[basic].payrollInputs.noInputRequired,
+    false,
+  );
   await decision(basic, "submit", "", { status: 409 });
-  await markRun(basic, "unpaidLeave");
   const preparedBasics = (await call("/dashboard")).cycles[0].processing;
   assert.equal(preparedBasics.done, 3);
   assert.equal(preparedBasics.total, 10);
@@ -447,16 +491,14 @@ try {
   assert.equal(current.state.processingRuns[ot].workflow, "Draft");
   assert.equal(current.approvedVersion, null);
   await act({ action: "close" }, { status: 409 });
-  await markRun(basic, "advanceSalaryDeduction", false, { status: 409 });
+  await act({ action: "noManpowerInputs", confirmed: true }, { status: 409 });
   await act({ action: "configure", config }, { status: 409 });
   const earlyPayment = {
     action: "payment",
     type: basic,
     value: {
-      status: "Paid",
+      scheduledDate: "2025-02-07",
       paidDate: "2025-02-07",
-      reference: "QA EARLY PAYMENT",
-      documentId: null,
     },
   };
   await act({ ...earlyPayment, type: ot }, { attachment, status: 409 });
@@ -504,36 +546,50 @@ try {
   );
 
   await act({ action: "close" }, { status: 409 });
-  const basePayment = {
-    status: "Paid",
-    paidDate: "2025-02-07",
-    reference: "QA-BASIC",
-    documentId: null,
-  };
-  await act(
-    { action: "payment", type: "Basic Salary", value: basePayment },
-    { status: 400 },
-  );
-  await act(
-    { action: "payment", type: "Basic Salary", value: basePayment },
-    { user: 2, attachment, status: 403 },
-  );
-  await act(
-    { action: "payment", type: "Basic Salary", value: basePayment },
-    { attachment },
-  );
+  const basePayment = { scheduledDate: "2025-02-08", paidDate: "2025-02-07" };
   await act(
     {
       action: "payment",
-      type: "Overtime (OT)",
-      value: { ...basePayment, status: "Partially Paid", reference: "QA-OT" },
+      type: basic,
+      value: { ...basePayment, paidDate: "2099-01-01" },
     },
-    { attachment },
+    { status: 400 },
   );
+  await act(
+    { action: "payment", type: basic, value: basePayment },
+    { user: 2, status: 403 },
+  );
+  await act({ action: "payment", type: basic, value: basePayment });
+  await act({
+    action: "payment",
+    type: ot,
+    value: { scheduledDate: "2025-02-12", paidDate: null },
+  });
+  const paymentDetails = (await call(cyclePath)).cycle;
+  assert.equal(paymentDetails.config.schedule[basic], "2025-02-08");
+  assert.equal(paymentDetails.config.schedule[ot], "2025-02-12");
+  assert.equal(paymentDetails.state.payments[basic].paidDate, "2025-02-07");
+  assert.equal(paymentDetails.state.payments[ot].paidDate, null);
+  const paymentAudit = (await call(`/audit?cycle=${cycle.id}`)).entries.find(
+    ({ action, subject }) => action === "payment" && subject === ot,
+  );
+  assert.equal(paymentAudit.actorId, 1);
+  assert.ok(Number.isFinite(Date.parse(paymentAudit.at)));
   const paymentView = (await call("/dashboard")).cycles[0];
-  assert.equal(paymentView.payments["Basic Salary"], "Paid");
-  assert.equal(paymentView.payments["Overtime (OT)"], "Partially Paid");
+  assert.equal(paymentView.payments[basic], "Paid");
+  assert.equal(paymentView.payments[ot], "Not Paid");
   assert.equal(paymentView.status, "Attention Required");
+  await act({
+    action: "payment",
+    type: ot,
+    value: { scheduledDate: "2025-02-12", paidDate: "2025-02-13" },
+  });
+  assert.equal((await call("/dashboard")).cycles[0].payments[ot], "Paid");
+  await act({
+    action: "payment",
+    type: ot,
+    value: { scheduledDate: "2025-02-12", paidDate: null },
+  });
   await act(
     { action: "exception", key: "payments", reason: "Documented reschedule" },
     { status: 403 },
@@ -739,6 +795,7 @@ try {
     201,
   );
   const historicalState = structuredClone(closed.state);
+  delete historicalState.processingRuns[basic].payrollInputs;
   delete historicalState.processingRuns[basic].checks.advanceSalaryDeduction;
   delete historicalState.processingRuns[basic].checks.unpaidLeave;
   delete historicalState.processingRuns[basic].checks.calculations;
@@ -776,6 +833,79 @@ try {
   assert.deepEqual(historicalDetails.cycle.state, historicalState);
   console.log(
     "PASS: Previously approved runs retain their original checklist data, totals and decisions.",
+  );
+
+  let disposableTracker = await post(
+    "/cycles",
+    { ...create, period: "2025-06" },
+    201,
+  );
+  const disposablePath = `/cycles/${disposableTracker.id}`;
+  async function changeDisposable(command, file) {
+    disposableTracker = await post(`${disposablePath}/actions`, {
+      version: disposableTracker.version,
+      command,
+      attachment: file,
+    });
+  }
+  await changeDisposable(timesheet(receipt), attachment);
+  for (const key of ["roster", "inputs", "preReview"])
+    await changeDisposable({
+      action: "check",
+      key,
+      value: { done: true, remarks: "", documentId: null },
+    });
+  await changeDisposable(leave);
+  assert.equal(
+    Object.keys(
+      disposableTracker.state.processingRuns[basic].payrollInputs.entries,
+    ).length,
+    1,
+  );
+  await pool.query(
+    "INSERT INTO ecs_payroll_notifications (cycle_id, recipient_id, message) VALUES ($1, 1, 'Draft fixture')",
+    [disposableTracker.id],
+  );
+  const remove = (path, body, status = 204, user = 1) =>
+    call(path, { method: "DELETE", body, status, user });
+  const confirmed = {
+    version: disposableTracker.version,
+    confirmation: "CTR-1 2025-06",
+  };
+  const masterBeforeDeletion = await call("/manpower");
+  await remove(disposablePath, { ...confirmed, confirmation: "CTR-1" }, 400);
+  await remove(disposablePath, { ...confirmed, version: 1 }, 409);
+  await remove(disposablePath, confirmed, 403, 4);
+  await remove(disposablePath, confirmed);
+  await call(disposablePath, { status: 404 });
+  const leftovers = await pool.query(
+    `SELECT (SELECT count(*)::int FROM ecs_payroll_documents WHERE cycle_id=$1) AS documents,
+            (SELECT count(*)::int FROM ecs_payroll_audit WHERE cycle_id=$1) AS audit,
+            (SELECT count(*)::int FROM ecs_payroll_notifications WHERE cycle_id=$1) AS notifications`,
+    [disposableTracker.id],
+  );
+  assert.deepEqual(leftovers.rows[0], {
+    documents: 0,
+    audit: 0,
+    notifications: 0,
+  });
+  const historicalPath = `/cycles/${historical.id}`;
+  const historicalConfirmation = {
+    version: historicalDetails.cycle.version,
+    confirmation: "CTR-1 2025-04",
+  };
+  await remove(historicalPath, historicalConfirmation, 403);
+  await remove(historicalPath, historicalConfirmation, 204, 7);
+  await call(historicalPath, { status: 404 });
+  assert.deepEqual(await call("/manpower"), masterBeforeDeletion);
+  assert.deepEqual((await call(cyclePath)).cycle, closed);
+  assert.ok(
+    !(await call("/dashboard")).cycles.some(
+      ({ id }) => id === disposableTracker.id || id === historical.id,
+    ),
+  );
+  console.log(
+    "PASS: Tracker deletion confirmation, closed-tracker restriction, atomic cleanup and preservation of master records and other cycles.",
   );
 } finally {
   if (server && server.exitCode === null) {

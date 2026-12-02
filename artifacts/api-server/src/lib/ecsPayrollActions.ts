@@ -148,7 +148,8 @@ export function updateInput(
 }
 
 export function documentReference(command: Command) {
-  if ("value" in command) return command.value.documentId;
+  if ("value" in command && "documentId" in command.value)
+    return command.value.documentId;
   return command.action === "document" ? command.documentId : null;
 }
 

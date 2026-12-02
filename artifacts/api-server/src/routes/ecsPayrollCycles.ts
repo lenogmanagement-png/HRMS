@@ -15,9 +15,11 @@ import { z } from "zod/v4";
 import {
   db,
   ecsAssignments,
+  ecsAudit,
   ecsContracts,
   ecsCycles,
   ecsDocuments,
+  ecsNotifications,
   usersTable,
   type PublicUser,
 } from "@workspace/db";
@@ -33,6 +35,7 @@ import {
   positiveId,
   rollup,
   sumCosting,
+  trackerDeletionConfirmation,
   type AccountOption,
   type Cycle,
   type CycleConfig,
@@ -386,6 +389,50 @@ router.post("/cycles", requirePayrollOperator, async (req, res) => {
     return saved;
   });
   res.status(201).json(cycle);
+});
+
+router.delete("/cycles/:id", requirePayrollOperator, async (req, res) => {
+  const id = cycleIdSchema.parse(req.params.id);
+  const input = z
+    .object({ version: positiveId, confirmation: z.string().trim().max(220) })
+    .parse(req.body);
+  await db.transaction(async (tx) => {
+    const [cycle] = await tx
+      .select()
+      .from(ecsCycles)
+      .where(eq(ecsCycles.id, id))
+      .for("update");
+    if (!cycle) throw new PayrollError(404, "Payroll tracker not found.");
+    if (cycle.state.workflow === "Closed" && req.user!.role !== "super_admin")
+      throw new PayrollError(
+        403,
+        "Only a super admin can delete a closed payroll tracker.",
+      );
+    if (cycle.version !== input.version)
+      throw new PayrollError(
+        409,
+        "The payroll tracker has changed. Refresh it before deleting.",
+      );
+    if (input.confirmation !== trackerDeletionConfirmation(cycle))
+      throw new PayrollError(
+        400,
+        "Enter the exact contract number and payroll month to confirm deletion.",
+      );
+
+    await tx.delete(ecsNotifications).where(eq(ecsNotifications.cycleId, id));
+    await tx.delete(ecsDocuments).where(eq(ecsDocuments.cycleId, id));
+    await tx.delete(ecsAudit).where(eq(ecsAudit.cycleId, id));
+    await tx.delete(ecsCycles).where(eq(ecsCycles.id, id));
+    await audit(
+      tx,
+      req.user!,
+      "delete payroll tracker",
+      trackerDeletionConfirmation(cycle),
+      { trackerId: id, workflow: cycle.state.workflow },
+      null,
+    );
+  });
+  res.sendStatus(204);
 });
 
 router.get("/cycles/:id", async (req, res) => {
