@@ -701,10 +701,13 @@ router.patch("/hrms/employees/:id/edp", requireHrSuperAdmin, async (req, res): P
 });
 
 router.get("/hrms/employees", async (req, res): Promise<void> => {
-  const rows = await baseQuery().orderBy(asc(employeesTable.empCode));
   const includeExited = req.query["includeExited"] === "true";
-  const shaped = rows.map((r) => shape(r as EmployeeRow));
-  res.json(includeExited ? shaped : shaped.filter((r) => r.active));
+  // Active means no exit date (see `shape`); filter in SQL so exited staff
+  // are not fetched and shaped only to be dropped.
+  const rows = await baseQuery()
+    .where(includeExited ? undefined : isNull(employeesTable.exitDate))
+    .orderBy(asc(employeesTable.empCode));
+  res.json(rows.map((r) => shape(r as EmployeeRow)));
 });
 
 router.get("/hrms/employees/:id", async (req, res): Promise<void> => {
