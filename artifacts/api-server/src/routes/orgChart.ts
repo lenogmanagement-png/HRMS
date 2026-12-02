@@ -35,6 +35,7 @@ import {
 } from "../lib/orgChartMatching";
 import { matchingRuleSchema } from "../lib/orgChart";
 import type { OrgMatchOptions, OrgMatchReport } from "@workspace/db/org-chart";
+import { tablesReady } from "../lib/schemaReady";
 
 const router = Router(),
   base = "/hrms/organisation-chart";
@@ -96,12 +97,13 @@ const handle =
       });
     }
   };
-const ready = async () => {
-  const r = await db.execute(
-    sql`select (to_regclass('hrms_org_positions') is not null and to_regclass('hrms_org_assignments') is not null and to_regclass('hrms_org_change_sets') is not null and to_regclass('hrms_org_audit_events') is not null) as ready`,
+const ready = () =>
+  tablesReady(
+    "hrms_org_positions",
+    "hrms_org_assignments",
+    "hrms_org_change_sets",
+    "hrms_org_audit_events",
   );
-  return r.rows[0]?.ready === true;
-};
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 async function state(tx: Tx) {
   const positions = (await tx.select().from(P)) as OrgPosition[];

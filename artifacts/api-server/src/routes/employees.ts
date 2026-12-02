@@ -1,3 +1,4 @@
+import { malaysiaToday, addDays } from "@workspace/db/calendar";
 import { Router, type IRouter } from "express";
 import { and, eq, asc, desc, isNull, sql } from "drizzle-orm";
 import { z } from "zod/v4";
@@ -448,13 +449,11 @@ router.patch("/hrms/grades/:id", async (req, res): Promise<void> => {
 
 // ─── Employment history ────────────────────────────────────────────────
 
-const TODAY = () => new Date().toISOString().slice(0, 10);
+const TODAY = () => malaysiaToday();
 
 /** The calendar day before `d`, as YYYY-MM-DD. */
 function dayBefore(d: string): string {
-  const t = new Date(d + "T00:00:00");
-  t.setDate(t.getDate() - 1);
-  return t.toISOString().slice(0, 10);
+  return addDays(d, -1);
 }
 
 const isDate = (v: unknown): v is string =>
@@ -701,10 +700,13 @@ router.patch("/hrms/employees/:id/edp", requireHrSuperAdmin, async (req, res): P
 });
 
 router.get("/hrms/employees", async (req, res): Promise<void> => {
-  const rows = await baseQuery().orderBy(asc(employeesTable.empCode));
   const includeExited = req.query["includeExited"] === "true";
-  const shaped = rows.map((r) => shape(r as EmployeeRow));
-  res.json(includeExited ? shaped : shaped.filter((r) => r.active));
+  // Active means no exit date (see `shape`); filter in SQL so exited staff
+  // are not fetched and shaped only to be dropped.
+  const rows = await baseQuery()
+    .where(includeExited ? undefined : isNull(employeesTable.exitDate))
+    .orderBy(asc(employeesTable.empCode));
+  res.json(rows.map((r) => shape(r as EmployeeRow)));
 });
 
 router.get("/hrms/employees/:id", async (req, res): Promise<void> => {
@@ -861,7 +863,7 @@ router.delete("/hrms/employees/:id", async (req, res): Promise<void> => {
   const exitDate =
     typeof req.body?.exitDate === "string"
       ? req.body.exitDate
-      : new Date().toISOString().slice(0, 10);
+      : malaysiaToday();
   const exitType = (EXIT_TYPES as readonly string[]).includes(req.body?.exitType)
     ? (req.body.exitType as string)
     : "resignation";

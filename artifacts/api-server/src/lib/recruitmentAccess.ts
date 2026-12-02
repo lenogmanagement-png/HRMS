@@ -1,3 +1,4 @@
+import { tablesReady } from "./schemaReady";
 import { and, eq, or, sql, type SQL } from "drizzle-orm";
 import { db, recruitmentAssignments, type PublicUser } from "@workspace/db";
 /** Before workflow rollout, retain the original RRF register. After migration, fail closed by company/department. */
@@ -8,10 +9,7 @@ export async function recruitmentRequestScope(
 ): Promise<SQL> {
   if (user.role === "super_admin" || (!write && user.role === "hr_super_admin"))
     return sql`true`;
-  const ready = await db.execute(
-    sql`select to_regclass('hrms_recruitment_role_assignments') is not null as ready`,
-  );
-  if (!ready.rows[0]?.ready) return sql`true`;
+  if (!(await tablesReady("hrms_recruitment_role_assignments"))) return sql`true`;
   const grants = await db
     .select()
     .from(recruitmentAssignments)
@@ -30,11 +28,9 @@ export async function recruitmentRequestScope(
       : ["hr", "administrator", "hod", "requester", "c_level"]
     ).includes(g.responsibility),
   );
-  const sevenReady = await db.execute(
-    sql`select to_regclass('hrms_rrf_flows') is not null as ready`,
-  );
+  const sevenReady = await tablesReady("hrms_rrf_flows");
   const delegated =
-    !write && sevenReady.rows[0]?.ready
+    !write && sevenReady
       ? sql`(exists(select 1 from hrms_rrf_flows f join hrms_rrf_candidate_flows c on c.flow_id=f.id join hrms_rrf_recommendations v on v.candidate_flow_id=c.id where f.rrf_id=${sql.raw(alias + ".id")} and v.reviewer_id=${user.id}) OR exists(select 1 from hrms_rrf_flows f where f.rrf_id=${sql.raw(alias + ".id")} and f.approver_id=${user.id}))`
       : sql`false`;
   return (
@@ -54,10 +50,7 @@ export async function recruitmentRequestTargetAllowed(
   departmentId: number | null | undefined,
 ) {
   if (user.role === "super_admin") return true;
-  const ready = await db.execute(
-    sql`select to_regclass('hrms_recruitment_role_assignments') is not null as ready`,
-  );
-  if (!ready.rows[0]?.ready) return true;
+  if (!(await tablesReady("hrms_recruitment_role_assignments"))) return true;
   const grants = await db
     .select()
     .from(recruitmentAssignments)

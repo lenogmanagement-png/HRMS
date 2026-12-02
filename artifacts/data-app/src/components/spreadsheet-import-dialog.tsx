@@ -69,8 +69,12 @@ export const parseDate = (v: string): string => {
       return `${d.y}-${String(d.m).padStart(2, "0")}-${String(d.d).padStart(2, "0")}`;
     }
   }
+  // `new Date("11/1/26")` is local midnight; toISOString() would turn that
+  // into the previous day for anyone east of UTC (all of Malaysia). Read the
+  // calendar date back from the same local fields it was parsed into.
   const d = new Date(raw);
-  return isNaN(d.getTime()) ? raw : d.toISOString().slice(0, 10);
+  if (isNaN(d.getTime())) return raw;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
 type ParsedRow = { _row: number; _error?: string } & Record<string, string>;

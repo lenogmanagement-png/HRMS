@@ -26,6 +26,7 @@ import {
   kickOdosSync,
   odosSyncStatus,
 } from "../lib/odosSync";
+import { cachedReady, tablesReady } from "../lib/schemaReady";
 
 // External Administration, inside the HR Administration module: the external
 // manpower master table and the project locations people are attached to.
@@ -45,12 +46,12 @@ router.use(
   requireModule("hr-administration"),
   async (_req, res, next) => {
     res.setHeader("Cache-Control", "private, no-store");
-    const ready = await db.execute(
-      sql`SELECT to_regclass('external_manpower') IS NOT NULL
-        AND to_regclass('project_locations') IS NOT NULL
-        AND to_regclass('odos_sync_outbox') IS NOT NULL AS ready`,
+    const ready = await tablesReady(
+      "external_manpower",
+      "project_locations",
+      "odos_sync_outbox",
     );
-    if (!ready.rows[0]?.ready) {
+    if (!ready) {
       res.status(503).json({
         error:
           "Manpower database storage is not ready yet. Contact your system administrator to complete setup.",
@@ -106,10 +107,13 @@ router.get(`${base}/odos-sync`, async (req, res) => {
 
 // Tracker responses deliberately contain only the identity and contract fields.
 router.use(`${base}/document-submissions`, async (_req, res, next) => {
-  const ready = await db.execute(
-    sql`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='external_document_submissions' AND column_name='status') AND to_regclass('external_contracts') IS NOT NULL AND to_regclass('external_contract_placements') IS NOT NULL AS ready`,
-  );
-  if (!ready.rows[0]?.ready) {
+  const ready = await cachedReady("document-submissions", async () => {
+    const r = await db.execute(
+      sql`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='external_document_submissions' AND column_name='status') AND to_regclass('external_contracts') IS NOT NULL AND to_regclass('external_contract_placements') IS NOT NULL AS ready`,
+    );
+    return r.rows[0]?.ready === true;
+  });
+  if (!ready) {
     res.status(503).json({
       error:
         "Document tracker storage is not ready. Run the External Administration migration.",

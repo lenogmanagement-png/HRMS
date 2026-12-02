@@ -1,3 +1,4 @@
+import { malaysiaToday } from "@workspace/db/calendar";
 import {
   CARD_WIDTH,
   lines,
@@ -128,7 +129,7 @@ export async function exportOrgChart(
       : "LENOG-Organisation-Chart-") +
     label.replace(/[^a-zA-Z0-9]+/g, "-").slice(0, 70) +
     "-" +
-    new Date().toISOString().slice(0, 10);
+    malaysiaToday();
   const svg = chartSvg(layout, new Set(), false, { label });
   if (kind === "png") {
     const scale = Math.min(
