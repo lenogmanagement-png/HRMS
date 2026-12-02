@@ -1,3 +1,4 @@
+import { malaysiaToday, malaysiaDate } from "@workspace/db/calendar";
 import { Router, raw, type IRouter } from "express";
 import { and, eq, desc, sql, inArray } from "drizzle-orm";
 import { z } from "zod/v4";
@@ -643,9 +644,9 @@ router.get(base + "/applications", async (req, res) => {
       (req.query.status && a.status !== req.query.status) ||
       (req.query.rrfId && a.rrfId !== Number(req.query.rrfId)) ||
       (req.query.from &&
-        a.createdAt.toISOString().slice(0, 10) < String(req.query.from)) ||
+        malaysiaDate(a.createdAt) < String(req.query.from)) ||
       (req.query.to &&
-        a.createdAt.toISOString().slice(0, 10) > String(req.query.to))
+        malaysiaDate(a.createdAt) > String(req.query.to))
     )
       continue;
     let myInterview = false;
@@ -1749,7 +1750,7 @@ router.post(base + "/applications/:id/actions/:action", async (req, res) => {
           "Signatory approval is required before offer issuance",
         );
         must(
-          !o.expiresOn || o.expiresOn >= new Date().toISOString().slice(0, 10),
+          !o.expiresOn || o.expiresOn >= malaysiaToday(),
           "Offer has expired",
         );
         must(
@@ -1811,7 +1812,7 @@ router.post(base + "/applications/:id/actions/:action", async (req, res) => {
         if (p.decision === "accepted") {
           must(
             !o.expiresOn ||
-              o.expiresOn >= new Date().toISOString().slice(0, 10),
+              o.expiresOn >= malaysiaToday(),
             "Offer has expired; prepare a revised offer",
           );
           must(p.signedDocumentId, "Signed offer is required");
@@ -1906,7 +1907,7 @@ router.post(base + "/applications/:id/actions/:action", async (req, res) => {
                 .set({
                   status: "completed",
                   closedDate:
-                    rrf.closedDate ?? new Date().toISOString().slice(0, 10),
+                    rrf.closedDate ?? malaysiaToday(),
                   updatedAt: new Date(),
                 })
                 .where(eq(S.hrmsRecruitmentRequestsTable.id, rrf.id));
@@ -2105,7 +2106,7 @@ router.post(base + "/applications/:id/actions/:action", async (req, res) => {
     }
     if (action === "confirm-joining") {
       must(
-        p.joinedOn <= new Date().toISOString().slice(0, 10),
+        p.joinedOn <= malaysiaToday(),
         "Joining confirmation cannot be future dated",
       );
       const [prev] = await tx
@@ -2355,7 +2356,7 @@ router.post(base + "/applications/:id/actions/:action", async (req, res) => {
             .set({
               status: "completed",
               closedDate:
-                rrf.closedDate ?? accept.createdAt.toISOString().slice(0, 10),
+                rrf.closedDate ?? malaysiaDate(accept.createdAt),
               updatedAt: new Date(),
             })
             .where(eq(S.hrmsRecruitmentRequestsTable.id, rrf.id));
@@ -2415,7 +2416,7 @@ async function validateCommunicationTarget(
       "Offer must be the current approved version awaiting issuance",
     );
     must(
-      !o.expiresOn || o.expiresOn >= new Date().toISOString().slice(0, 10),
+      !o.expiresOn || o.expiresOn >= malaysiaToday(),
       "Offer has expired; revise it before issuance",
     );
   } else {
@@ -2713,7 +2714,7 @@ router.post(base + "/communications/:id/acknowledge", async (req, res) => {
 });
 router.post(base + "/workflow/overdue-notifications", async (req, res) => {
   const gs = await grants(req.user!.id),
-    today = new Date().toISOString().slice(0, 10);
+    today = malaysiaToday();
   let created = 0;
   const apps = await S.db
     .select()
@@ -2797,7 +2798,7 @@ router.get(base + "/workflow/overview", async (req, res) => {
     )
       apps.push(a);
   const ids = apps.map((a) => a.id),
-    today = new Date().toISOString().slice(0, 10);
+    today = malaysiaToday();
   const tasks = ids.length
     ? await S.db
         .select()

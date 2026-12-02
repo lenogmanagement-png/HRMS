@@ -1,3 +1,4 @@
+import { malaysiaToday, addDays } from "@workspace/db/calendar";
 import { Router, type IRouter } from "express";
 import { and, eq, asc, desc, isNull, sql } from "drizzle-orm";
 import { z } from "zod/v4";
@@ -448,13 +449,11 @@ router.patch("/hrms/grades/:id", async (req, res): Promise<void> => {
 
 // ─── Employment history ────────────────────────────────────────────────
 
-const TODAY = () => new Date().toISOString().slice(0, 10);
+const TODAY = () => malaysiaToday();
 
 /** The calendar day before `d`, as YYYY-MM-DD. */
 function dayBefore(d: string): string {
-  const t = new Date(d + "T00:00:00");
-  t.setDate(t.getDate() - 1);
-  return t.toISOString().slice(0, 10);
+  return addDays(d, -1);
 }
 
 const isDate = (v: unknown): v is string =>
@@ -864,7 +863,7 @@ router.delete("/hrms/employees/:id", async (req, res): Promise<void> => {
   const exitDate =
     typeof req.body?.exitDate === "string"
       ? req.body.exitDate
-      : new Date().toISOString().slice(0, 10);
+      : malaysiaToday();
   const exitType = (EXIT_TYPES as readonly string[]).includes(req.body?.exitType)
     ? (req.body.exitType as string)
     : "resignation";

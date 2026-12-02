@@ -1,3 +1,4 @@
+import { malaysiaToday } from "@workspace/db/calendar";
 import type { Request, Response, NextFunction, RequestHandler } from "express";
 import {
   getUserBySessionToken,
@@ -33,7 +34,7 @@ function toPublicUser<
 const lastCheckInDate = new Map<number, string>();
 
 function todayKey(): string {
-  return new Date().toISOString().slice(0, 10);
+  return malaysiaToday();
 }
 
 function recordDailyCheckIn(userId: number): void {

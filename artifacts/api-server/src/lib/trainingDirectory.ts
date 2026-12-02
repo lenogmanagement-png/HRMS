@@ -1,3 +1,4 @@
+import { malaysiaToday } from "@workspace/db/calendar";
 export interface DirectoryRecord {
   id: number;
   sessionId: number | null;
@@ -39,7 +40,7 @@ function reportingDate(record: DirectoryRecord) {
 export function selectTrainingAttendance(
   history: DirectoryRecord[],
   year: number,
-  today = new Date().toISOString().slice(0, 10),
+  today = malaysiaToday(),
 ) {
   const attended = history.filter(
     (r) =>
@@ -84,7 +85,7 @@ export function summarizeTraining(
   history: DirectoryRecord[],
   year: number,
   target: number | null,
-  today = new Date().toISOString().slice(0, 10),
+  today = malaysiaToday(),
 ) {
   const unique = selectTrainingAttendance(history, year, today);
   const completedHours =

@@ -1,3 +1,4 @@
+import { malaysiaToday } from "@workspace/db/calendar";
 import {
   trainingEmploymentAt,
   trainingWithinEmployment,
@@ -136,7 +137,7 @@ router.get("/hrms/training/directory", async (req, res) => {
     })
     .from(hrmsTrainingTargetsTable)
     .where(eq(hrmsTrainingTargetsTable.year, year));
-  const today = new Date().toISOString().slice(0, 10);
+  const today = malaysiaToday();
   const cutoff = `${year}-12-31` < today ? `${year}-12-31` : today;
   const history = await db
     .select({

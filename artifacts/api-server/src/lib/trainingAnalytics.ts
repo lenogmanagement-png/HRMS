@@ -1,3 +1,4 @@
+import { malaysiaToday } from "@workspace/db/calendar";
 import {
   trainingEmploymentAt,
   trainingWithinEmployment,
@@ -71,7 +72,7 @@ export function annualTrainingAnalytics(
   input: TrainingAnalyticsInput,
   year: number,
   filters: AnalyticsFilters = {},
-  today = new Date().toISOString().slice(0, 10),
+  today = malaysiaToday(),
 ) {
   const cutoff = `${year}-12-31` < today ? `${year}-12-31` : today;
   const grouping = trainingDepartments(input.departments);

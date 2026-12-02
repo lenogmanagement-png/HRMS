@@ -1,6 +1,12 @@
 import { Router, type IRouter } from "express";
 import { eq, gte, desc } from "drizzle-orm";
 import { db, usersTable, loginLogsTable } from "@workspace/db";
+import {
+  addDays,
+  malaysiaDate,
+  malaysiaDayStart,
+  malaysiaToday,
+} from "@workspace/db/calendar";
 import { SESSION_COOKIE_NAME, requireSuperAdmin } from "../middlewares/auth";
 
 /* Sign-in and sign-out happen only through Lenog (routes/ssoAuth.ts).
@@ -94,9 +100,12 @@ router.get(
   requireSuperAdmin,
   async (req, res): Promise<void> => {
     const days = Math.min(31, Math.max(1, Number(req.query["days"]) || 14));
-    const since = new Date();
-    since.setHours(0, 0, 0, 0);
-    since.setDate(since.getDate() - (days - 1));
+    // Days are Malaysia calendar days. The server runs in UTC, so grouping
+    // by the UTC date put anyone active before 8 AM on the previous day.
+    const today = malaysiaToday();
+    const dates: string[] = [];
+    for (let i = days - 1; i >= 0; i--) dates.push(addDays(today, -i));
+    const since = malaysiaDayStart(dates[0]!);
 
     const users = await db
       .select()
@@ -114,18 +123,11 @@ router.get(
     // dateKey (YYYY-MM-DD) -> userId -> earliest login time that day
     const firstLoginByDateAndUser = new Map<string, Map<number, Date>>();
     for (const log of logs) {
-      const dateKey = log.loggedInAt.toISOString().slice(0, 10);
+      const dateKey = malaysiaDate(log.loggedInAt);
       if (!firstLoginByDateAndUser.has(dateKey))
         firstLoginByDateAndUser.set(dateKey, new Map());
       const byUser = firstLoginByDateAndUser.get(dateKey)!;
       if (!byUser.has(log.userId)) byUser.set(log.userId, log.loggedInAt);
-    }
-
-    const dates: string[] = [];
-    for (let i = 0; i < days; i++) {
-      const d = new Date(since);
-      d.setDate(d.getDate() + i);
-      dates.push(d.toISOString().slice(0, 10));
     }
 
     const result = users.map((u) => ({

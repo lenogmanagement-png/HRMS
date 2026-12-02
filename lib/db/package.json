@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./org-chart": "./src/org-chart.ts",
+    "./calendar": "./src/calendar.ts",
     ".": "./src/index.ts",
     "./schema": "./src/schema/index.ts",
     "./survey-sections": "./src/survey-sections.ts",

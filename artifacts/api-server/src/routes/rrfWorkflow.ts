@@ -1,3 +1,4 @@
+import { malaysiaToday } from "@workspace/db/calendar";
 import { Router, raw, type IRouter, type Request } from "express";
 import { and, eq, desc, sql, inArray } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
@@ -1523,7 +1524,7 @@ router.post(base + "/requests/:id/actions/:action", async (req, res) => {
           "Required onboarding items are outstanding",
         );
         must(
-          p.joinedOn <= new Date().toISOString().slice(0, 10),
+          p.joinedOn <= malaysiaToday(),
           "Joining confirmation cannot be in the future",
         );
         await updateCandidate({
@@ -1739,7 +1740,7 @@ router.post(base + "/requests/:id/actions/:action", async (req, res) => {
             .update(S.hrmsRecruitmentRequestsTable)
             .set({
               status: "completed",
-              closedDate: new Date().toISOString().slice(0, 10),
+              closedDate: malaysiaToday(),
               updatedAt: new Date(),
             })
             .where(eq(S.hrmsRecruitmentRequestsTable.id, r.id));

@@ -1,3 +1,4 @@
+import { malaysiaDate, malaysiaToday } from "@workspace/db/calendar";
 import { EDUCATION_LEVELS, EMPLOYMENT_TYPES } from "@workspace/db/schema";
 
 /** Read-only workforce reporting. Directory dates define membership; effective
@@ -53,7 +54,7 @@ const valid = (s: string | null): s is string =>
   Number.isFinite(day(s)) &&
   new Date(day(s)).toISOString().slice(0, 10) === s;
 const dateOf = (v: Date | string) =>
-  v instanceof Date ? v.toISOString().slice(0, 10) : String(v).slice(0, 10);
+  v instanceof Date ? malaysiaDate(v) : String(v).slice(0, 10);
 const age = (dob: string, at: string) =>
   Number(at.slice(0, 4)) -
   Number(dob.slice(0, 4)) -
@@ -63,7 +64,7 @@ export function workforceYearReport(
   input: ReportingInput,
   year: number,
   filters: WorkforceFilters = {},
-  today = new Date().toISOString().slice(0, 10),
+  today = malaysiaToday(),
 ) {
   const future = year > Number(today.slice(0, 4));
   const cutoff = future

@@ -1,3 +1,4 @@
+import { malaysiaToday } from "@workspace/db/calendar";
 import { Router, type IRouter } from "express";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import {
@@ -107,7 +108,7 @@ type Row = {
 
 /** Time-to-fill is derived on read so it can never disagree with the dates. */
 function shape(r: Row) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = malaysiaToday();
   return {
     ...r,
     daysToFill: daysToFill(r.requestedDate, r.closedDate),
@@ -327,7 +328,7 @@ router.patch(
       !merged.closedDate &&
       existing.status !== "completed"
     ) {
-      merged.closedDate = new Date().toISOString().slice(0, 10);
+      merged.closedDate = malaysiaToday();
     }
     const parsed = insertHrmsRecruitmentRequestSchema.safeParse(merged);
     if (!parsed.success) {
