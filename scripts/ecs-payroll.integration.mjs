@@ -407,65 +407,44 @@ try {
         ...options,
       },
     );
-  await calculate(basic, 200000, 40000);
+  await markRun(basic, "calculations");
+  const calculationRun = (await call(cyclePath)).cycle.state.processingRuns[
+    basic
+  ];
+  assert.equal(calculationRun.checks.calculations.done, true);
+  assert.equal(calculationRun.checks.calculations.documentId, null);
+  assert.equal(calculationRun.calculation, undefined);
+  const confirmation = (await call(`/audit?cycle=${cycle.id}`)).entries.find(
+    ({ action, subject }) =>
+      action === "check" && subject === `${basic} · calculations`,
+  );
+  assert.equal(confirmation.actorId, 1);
+  assert.ok(Number.isFinite(Date.parse(confirmation.at)));
+  assert.equal(confirmation.newValue.value.done, true);
   await markRun(basic, "advanceSalaryDeduction");
   assert.equal((await call("/dashboard")).cycles[0].processing.done, 2);
-  await act(
-    { action: "document", label: "Payroll summary", documentId: null },
-    { attachment: { ...attachment, name: "summary.pdf" } },
-  );
   await decision(basic, "submit", "", { status: 409 });
   await markRun(basic, "unpaidLeave");
   const preparedBasics = (await call("/dashboard")).cycles[0].processing;
   assert.equal(preparedBasics.done, 3);
-  assert.equal(preparedBasics.total, 9);
-  await act(
-    {
-      action: "check",
-      type: basic,
-      key: "summaryApproval",
-      value: { done: true, remarks: "", documentId: null },
-    },
-    { status: 400 },
-  );
-  await decision(basic, "submit");
+  assert.equal(preparedBasics.total, 10);
+  await markRun(basic, "summaryReview", true, { user: 2, status: 403 });
+  await markRun(basic, "summaryReview");
+  const reviewedVersion = current.version;
+  await markRun(basic, "summaryReview");
+  assert.equal(current.version, reviewedVersion);
+  assert.equal(current.state.processingRuns[basic].workflow, "Draft");
   assert.equal(
-    current.state.processingRuns[basic].workflow,
-    "Awaiting Reviewer",
+    current.state.processingRuns[basic].checks.summaryApproval,
+    undefined,
   );
-  assert.equal(current.state.processingRuns[ot].workflow, "Draft");
-  assert.ok(
-    (await call("/dashboard", { user: 2 })).cycles[0].tasks.some(
-      ({ assigneeId }) => assigneeId === 2,
-    ),
-  );
-  await markRun(ot, "ot");
-  await decision(ot, "submit", "", { status: 409 });
-  await markRun(ot, "attendanceReport");
-  await markRun(ot, "calculations", true, { status: 400 });
-  await decision(basic, "forward", "Reviewed", { status: 403 });
-  await decision(basic, "return", "  ", { user: 2, status: 400 });
-  await decision(basic, "return", "Recheck attendance", { user: 2 });
-  assert.equal(
-    current.state.processingRuns[basic].reviewer.outcome,
-    "Returned",
-  );
-  await decision(basic, "submit");
-  const duplicateDecisionVersion = current.version;
-  await decision(basic, "forward", "Reviewed QA summary", { user: 2 });
-  await decision(basic, "forward", "Reviewed QA summary", {
-    user: 2,
-    version: duplicateDecisionVersion,
-    status: 409,
-  });
-  assert.equal(current.state.processingRuns[basic].reviewer.userId, 2);
-  await decision(basic, "approve", "Approved", { user: 2, status: 403 });
-  await decision(basic, "approve", "", { user: 3, status: 400 });
-  await decision(basic, "approve", "Approved", { user: 3 });
+  await markRun(basic, "summaryApproval");
+  assert.equal(current.state.processingRuns[basic].workflow, "Approved");
   assert.equal(
     current.state.processingRuns[basic].approvedVersion,
     current.version,
   );
+  assert.equal(current.state.processingRuns[ot].workflow, "Draft");
   assert.equal(current.approvedVersion, null);
   await act({ action: "close" }, { status: 409 });
   await markRun(basic, "advanceSalaryDeduction", false, { status: 409 });
@@ -483,32 +462,45 @@ try {
   await act({ ...earlyPayment, type: ot }, { attachment, status: 409 });
   await act(earlyPayment, { attachment });
   assert.equal((await call("/dashboard")).cycles[0].payments[basic], "Paid");
-  await decision(ot, "submit");
-  const reviewerResponse = await decision(ot, "forward", "Reviewed OT", {
-    user: 2,
-  });
-  assert.deepEqual(reviewerResponse.state.payments, {});
-  await decision(ot, "reject", "", { user: 3, status: 400 });
-  await decision(ot, "reject", "Confirm OT", { user: 3 });
-  assert.equal(current.state.processingRuns[ot].approver.outcome, "Rejected");
+  await markRun(ot, "ot");
   await calculate(ot, 50000, 5000);
   assert.deepEqual((await call("/dashboard")).summary.costing, {
-    earnings: 250000,
-    deductions: 45000,
+    earnings: 50000,
+    deductions: 5000,
   });
-  await decision(ot, "submit");
-  await decision(ot, "forward", "Reviewed OT", { user: 2 });
-  await decision(ot, "approve", "Approved OT", { user: 3 });
-  assert.equal(current.state.processingRuns[ot].approver.userId, 3);
+  await markRun(ot, "summaryApproval");
+  await markRun(ot, "summaryReview");
+  await markRun(ot, "attendanceReport");
+  assert.equal(current.state.processingRuns[ot].workflow, "Draft");
+  await markRun(ot, "calculations");
+  assert.equal(current.state.processingRuns[ot].workflow, "Approved");
+  assert.equal(current.state.workflow, "Approved");
   assert.equal(current.approvedVersion, current.version);
   assert.equal((await call("/dashboard")).cycles[0].processing.percent, 100);
+  assert.deepEqual(
+    (await call(cyclePath, { user: 2 })).cycle.state.payments,
+    {},
+  );
+  const confirmationAudit = (await call(`/audit?cycle=${cycle.id}`)).entries;
+  for (const operation of [basic, ot]) {
+    for (const key of ["calculations", "summaryReview", "summaryApproval"]) {
+      const entries = confirmationAudit.filter(
+        ({ action, subject }) =>
+          action === "check" && subject === `${operation} · ${key}`,
+      );
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0].actorId, 1);
+      assert.ok(Number.isFinite(Date.parse(entries[0].at)));
+      assert.equal(entries[0].newValue.value.done, true);
+    }
+  }
   assert.ok(
     (await call("/notifications")).reminders.some(
       ({ message }) => message === "Overtime (OT) payment confirmation overdue",
     ),
   );
   console.log(
-    "PASS: Phase 4 processing gate, required documents, reviewer/approver permissions, correction, rejection, and approval lock",
+    "PASS: Phase 4 manual run confirmations, independent approvals, audit and payment gates",
   );
 
   await act({ action: "close" }, { status: 409 });
@@ -667,17 +659,21 @@ try {
   assert.ok(history.next);
   const older = await call(`/audit?cycle=${cycle.id}&before=${history.next}`);
   assert.ok(older.entries.every(({ id }) => id < history.next));
+  await pool.query(
+    "INSERT INTO ecs_payroll_notifications (cycle_id, recipient_id, message) VALUES ($1, 2, 'Earlier review notification')",
+    [cycle.id],
+  );
   const myInbox = await call("/notifications", { user: 2 });
-  assert.equal(myInbox.unread, 4);
-  assert.equal(myInbox.notifications.length, 4);
+  assert.equal(myInbox.unread, 1);
+  assert.equal(myInbox.notifications.length, 1);
   assert.equal((await call("/notifications", { user: 4 })).unread, 0);
   const noticeId = myInbox.notifications[0].id;
   await put(`/notifications/${noticeId}/read`, undefined, 404, 4);
   await put(`/notifications/${noticeId}/read`, undefined, 204, 2);
-  assert.equal((await call("/notifications", { user: 2 })).unread, 3);
+  assert.equal((await call("/notifications", { user: 2 })).unread, 0);
   await put("/notifications/read", undefined, 204, 2);
   assert.equal((await call("/notifications", { user: 2 })).unread, 0);
-  assert.equal((await call("/notifications")).unread, 4);
+  assert.equal((await call("/notifications")).unread, 0);
   const largeImport = {
     effectiveFrom: "2025-01-01",
     rows: Array.from({ length: 1005 }, (_, index) => ({
@@ -745,7 +741,30 @@ try {
   const historicalState = structuredClone(closed.state);
   delete historicalState.processingRuns[basic].checks.advanceSalaryDeduction;
   delete historicalState.processingRuns[basic].checks.unpaidLeave;
+  delete historicalState.processingRuns[basic].checks.calculations;
+  historicalState.processingRuns[basic].calculation = {
+    ...historicalState.processingRuns[ot].calculation,
+    reference: "Legacy basic calculation",
+  };
   delete historicalState.processingRuns[ot].checks.attendanceReport;
+  delete historicalState.processingRuns[ot].checks.calculations;
+  for (const type of [basic, ot]) {
+    const historicalRun = historicalState.processingRuns[type];
+    delete historicalRun.checks.summaryReview;
+    delete historicalRun.checks.summaryApproval;
+    historicalRun.reviewer = {
+      userId: 2,
+      at: "2025-02-07T01:00:00.000Z",
+      reason: "Reviewed",
+      outcome: "Forwarded",
+    };
+    historicalRun.approver = {
+      userId: 3,
+      at: "2025-02-07T02:00:00.000Z",
+      reason: "Approved",
+      outcome: "Approved",
+    };
+  }
   await pool.query(
     "UPDATE ecs_payroll_cycles SET state = $2, approved_version = $3 WHERE id = $1",
     [historical.id, historicalState, closed.approvedVersion],

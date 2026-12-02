@@ -105,19 +105,29 @@ export const legacyProcessingEditKeys = [
   "ot",
   "calculations",
 ] as const;
+export const basicPayrollInputChecks = [
+  "advanceSalaryDeduction",
+  "unpaidLeave",
+] as const;
+const overtimeChecks = ["attendance", "ot", "attendanceReport"] as const;
+export const summaryCheckKeys = ["summaryReview", "summaryApproval"] as const;
+export const manualRunConfirmations = [
+  "calculations",
+  ...summaryCheckKeys,
+] as const;
 export const runEditableChecks = {
-  "Basic Salary": ["advanceSalaryDeduction", "unpaidLeave"],
-  "Overtime (OT)": ["attendance", "ot", "attendanceReport"],
+  "Basic Salary": [...basicPayrollInputChecks, ...manualRunConfirmations],
+  "Overtime (OT)": [...overtimeChecks, ...manualRunConfirmations],
 } as const;
 export const runPreparationChecks = {
   "Basic Salary": ["payrollInputs", "calculations"],
-  "Overtime (OT)": runEditableChecks["Overtime (OT)"],
+  "Overtime (OT)": [...overtimeChecks, "calculations"],
 } as const;
-export const summaryCheckKeys = ["summaryReview", "summaryApproval"] as const;
 export const processingEditKeys = [
   ...legacyProcessingEditKeys,
-  ...runEditableChecks["Basic Salary"],
+  ...basicPayrollInputChecks,
   "attendanceReport",
+  ...summaryCheckKeys,
 ] as const;
 export type ProcessingCheckKey = keyof typeof processingChecks;
 export const editableChecks = [
@@ -450,23 +460,36 @@ export function runHasHold(run: ProcessingRun) {
 export function runCheckStatus(
   run: ProcessingRun,
   key: ProcessingCheckKey,
+  type: RunType,
 ): "Complete" | "Pending" | "Not tracked" {
   switch (key) {
     case "payrollInputs": {
-      const inputs = runEditableChecks["Basic Salary"].map((input) =>
-        runCheckStatus(run, input),
+      const inputs = basicPayrollInputChecks.map((input) =>
+        runCheckStatus(run, input, type),
       );
       if (inputs.every((status) => status === "Complete")) return "Complete";
       return inputs.includes("Pending") ? "Pending" : "Not tracked";
     }
     case "summaryReview":
-      return run.workflow === "Awaiting Approver" || run.workflow === "Approved"
+      return run.checks.summaryReview?.done ||
+        run.workflow === "Awaiting Approver" ||
+        run.workflow === "Approved"
         ? "Complete"
         : "Pending";
     case "summaryApproval":
-      return run.workflow === "Approved" ? "Complete" : "Pending";
+      return run.checks.summaryApproval?.done || run.workflow === "Approved"
+        ? "Complete"
+        : "Pending";
     case "calculations":
-      return run.calculation ? "Complete" : "Pending";
+      if (
+        run.checks.calculations?.done ??
+        (type === "Basic Salary" && !!run.calculation)
+      )
+        return "Complete";
+      return run.checks.calculations === undefined &&
+        run.workflow === "Approved"
+        ? "Not tracked"
+        : "Pending";
     default:
       if (run.checks[key]?.done) return "Complete";
       // Earlier submitted runs did not capture these checks.
@@ -482,13 +505,8 @@ export function runCheckStatus(
   }
 }
 
-export function runReadyForReview(type: RunType, run: ProcessingRun) {
-  return (
-    !runHasHold(run) &&
-    runPreparationChecks[type].every(
-      (key) => runCheckStatus(run, key) === "Complete",
-    )
-  );
+export function runChecklistComplete(type: RunType, run: ProcessingRun) {
+  return !runHasHold(run) && runProcessingFlags(type, run).every(Boolean);
 }
 
 export function runProcessingProgress(type: RunType, run: ProcessingRun) {
@@ -497,7 +515,7 @@ export function runProcessingProgress(type: RunType, run: ProcessingRun) {
 
 function runProcessingFlags(type: RunType, run: ProcessingRun) {
   return [...runPreparationChecks[type], ...summaryCheckKeys]
-    .map((key) => runCheckStatus(run, key))
+    .map((key) => runCheckStatus(run, key, type))
     .filter((status) => status !== "Not tracked")
     .map((status) => status === "Complete");
 }
@@ -901,23 +919,6 @@ export function rollup(cycle: Cycle, today: string): CycleRollup {
     }
   }
   if (runs && state.workflow !== "Closed" && pre.percent === 100) {
-    const missingDocuments =
-      !state.exceptions.documents &&
-      config.requiredDocs.some(
-        (label) => !Object.hasOwn(state.documents, label),
-      );
-    if (missingDocuments)
-      tasks.push({
-        section: "processing",
-        label: "Required documents missing",
-        urgent: false,
-      });
-    if (!config.reviewerId || !config.approverId)
-      tasks.push({
-        section: "processing",
-        label: "Assign a reviewer and approver",
-        urgent: false,
-      });
     for (const [type, run] of runs) {
       const { workflow } = run;
       const hold = runHasHold(run);
@@ -925,19 +926,13 @@ export function rollup(cycle: Cycle, today: string): CycleRollup {
         workflow === "Awaiting Reviewer" || workflow === "Awaiting Approver";
       const correction = workflow === "Returned" || workflow === "Rejected";
       if (workflow === "Approved") continue;
-      const ready = runReadyForReview(type, run);
       const label = hold
         ? "On hold pending discrepancy resolution"
         : decisionDue
           ? `Payroll summary awaiting ${workflow === "Awaiting Reviewer" ? "reviewer" : "approver"}`
           : correction
             ? "Payroll summary needs correction"
-            : ready &&
-                !missingDocuments &&
-                config.reviewerId &&
-                config.approverId
-              ? "Payroll summary ready to submit"
-              : "Processing checks outstanding";
+            : "Processing checks outstanding";
       tasks.push({
         section: "processing",
         label: `${type} · ${label}`,

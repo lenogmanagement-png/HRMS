@@ -11,8 +11,10 @@ import {
   positiveId,
   processingEditKeys,
   legacyProcessingEditKeys,
+  manualRunConfirmations,
   rollup,
   runHasHold,
+  runCheckStatus,
   runEditableChecks,
   type Command,
   type Cycle,
@@ -40,6 +42,7 @@ import {
 import { applyPostCommand, isPostAction } from "../lib/ecsPayrollPost";
 import {
   decide,
+  finishRunChecklist,
   processingRun,
   requireRunDraft,
   submitForReview,
@@ -185,7 +188,18 @@ async function applyCommand(
       const { key, value } = command;
       const processing = processingEditKeys.some((item) => item === key);
       const run = processing ? processingRun(cycle, command.type) : undefined;
-      if (run) requireRunDraft(cycle, actor, run);
+      const confirmation = manualRunConfirmations.some((item) => item === key);
+      if (run && confirmation) {
+        if (!isPayrollOperator(actor))
+          throw new PayrollError(403, "Payroll HR access is required.");
+        if (run.workflow === "Approved")
+          throw new PayrollError(409, "This payment run version is locked.");
+        if (!value.done || value.documentId)
+          throw new PayrollError(
+            400,
+            "Confirm completion of this checklist item.",
+          );
+      } else if (run) requireRunDraft(cycle, actor, run);
       else requireDraft(cycle, actor);
       if (!processing && !["roster", "inputs", "preReview"].includes(key))
         throw new PayrollError(400, "Choose a payroll checklist item.");
@@ -204,11 +218,6 @@ async function applyCommand(
           );
       }
       if (run && command.type) {
-        if (command.type === "Basic Salary" && key === "calculations")
-          throw new PayrollError(
-            400,
-            "Record payroll totals and attach the calculated summary.",
-          );
         const runKey = runEditableChecks[command.type].find(
           (item) => item === key,
         );
@@ -222,7 +231,11 @@ async function applyCommand(
             409,
             "Resolve the payment run discrepancies before completing this check.",
           );
-        const previous = run.checks[runKey] ?? emptyCheck;
+        const previous =
+          run.checks[runKey] ??
+          (runCheckStatus(run, runKey, command.type) === "Complete"
+            ? { ...emptyCheck, done: true }
+            : emptyCheck);
         run.checks[runKey] = value;
         amend(
           changes,
@@ -231,6 +244,7 @@ async function applyCommand(
           value,
           value.remarks,
         );
+        finishRunChecklist(cycle, command.type, run, changes);
         break;
       }
       if (processing && !legacyProcessingEditKeys.some((item) => item === key))

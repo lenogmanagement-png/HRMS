@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { malaysiaToday } from "@workspace/db/calendar";
 import {
+  emptyCheck,
   emptyTimesheet,
   hasSubmittedRun,
   isDraft,
   runEditableChecks,
+  runCheckStatus,
   runTypes,
   type Command,
   type Cycle,
@@ -78,13 +80,17 @@ export function resetRunChecks(
   reason: string,
 ) {
   for (const key of runEditableChecks[type]) {
-    const before = run.checks[key];
+    const before =
+      run.checks[key] ??
+      (key === "calculations" && runCheckStatus(run, key, type) === "Complete"
+        ? { ...emptyCheck, done: true }
+        : undefined);
     if (!before?.done) continue;
     const after = { ...before, done: false };
     run.checks[key] = after;
     amend(changes, `${type} · ${key}`, before, after, reason);
   }
-  if (run.calculation) {
+  if (type === "Overtime (OT)" && run.calculation) {
     amend(changes, `${type} · calculation`, run.calculation, null, reason);
     delete run.calculation;
   }

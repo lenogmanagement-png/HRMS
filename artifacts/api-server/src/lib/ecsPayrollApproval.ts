@@ -4,8 +4,7 @@ import {
   isDraft,
   legacyProcessingEditKeys,
   rollup,
-  runHasHold,
-  runReadyForReview,
+  runChecklistComplete,
   type Cycle,
   type Decision,
   type ProcessingRun,
@@ -57,6 +56,26 @@ function updateCycleWorkflow(cycle: Cycle) {
     ).find((workflow) => workflows.includes(workflow)) ?? "Draft";
 }
 
+export function finishRunChecklist(
+  cycle: Cycle,
+  type: RunType,
+  run: ProcessingRun,
+  changes: Changes,
+) {
+  if (run.workflow === "Approved" || !runChecklistComplete(type, run)) return;
+  const previous = {
+    workflow: run.workflow,
+    approvedVersion: run.approvedVersion,
+  };
+  run.workflow = "Approved";
+  run.approvedVersion = cycle.version + 1;
+  updateCycleWorkflow(cycle);
+  amend(changes, `${type} · processing status`, previous, {
+    workflow: run.workflow,
+    approvedVersion: run.approvedVersion,
+  });
+}
+
 export function submitForReview(
   cycle: Cycle,
   actor: PublicUser,
@@ -66,23 +85,21 @@ export function submitForReview(
 ) {
   const { state, config } = cycle;
   const run = processingRun(cycle, type);
-  if (run) requireRunDraft(cycle, actor, run);
-  else requireDraft(cycle, actor);
+  if (run)
+    throw new PayrollError(
+      409,
+      "Use the checklist to record review and approval for this payment run.",
+    );
+  requireDraft(cycle, actor);
   const target = run ?? state;
   if (rollup(cycle, malaysiaToday()).pre.percent !== 100)
     throw new PayrollError(
       409,
       "Complete pre-payroll before submitting for review.",
     );
-  if (run && runHasHold(run))
-    throw new PayrollError(
-      409,
-      "Resolve the payment run discrepancies before submitting.",
-    );
-  const ready =
-    run && type
-      ? runReadyForReview(type, run)
-      : legacyProcessingEditKeys.every((key) => state.checks[key]?.done);
+  const ready = legacyProcessingEditKeys.every(
+    (key) => state.checks[key]?.done,
+  );
   if (!ready)
     throw new PayrollError(
       409,
@@ -120,7 +137,6 @@ export function submitForReview(
   delete target.reviewer;
   delete target.approver;
   target.workflow = "Awaiting Reviewer";
-  if (run) updateCycleWorkflow(cycle);
   amend(
     changes,
     type ?? "payroll summary",

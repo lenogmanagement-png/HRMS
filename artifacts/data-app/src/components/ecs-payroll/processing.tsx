@@ -2,17 +2,17 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  basicPayrollInputChecks,
   emptyProcessingRun,
   isDraft,
   legacyProcessingEditKeys,
+  manualRunConfirmations,
   processingChecks,
   processingEditKeys,
   runCheckStatus,
-  runEditableChecks,
   runHasHold,
   runPreparationChecks,
   runProcessingProgress,
-  runReadyForReview,
   summaryCheckKeys,
   type CycleRollup,
   type Discrepancy,
@@ -91,6 +91,8 @@ function RunProcessing({
   const canEdit =
     prepReady &&
     (run ? canWrite && details.operator && isDraft(workflow) : editable);
+  const canConfirm =
+    prepReady && canWrite && details.operator && run && workflow !== "Approved";
   const reviewerTurn =
     canWrite &&
     workflow === "Awaiting Reviewer" &&
@@ -104,9 +106,7 @@ function RunProcessing({
     config.requiredDocs.every((label) => Object.hasOwn(state.documents, label));
   const canSubmit =
     canEdit &&
-    (run && type
-      ? runReadyForReview(type, run)
-      : legacyProcessingEditKeys.every((key) => state.checks[key]?.done)) &&
+    legacyProcessingEditKeys.every((key) => state.checks[key]?.done) &&
     docsComplete &&
     !!config.reviewerId &&
     !!config.approverId;
@@ -311,12 +311,18 @@ function RunProcessing({
       key === "summaryReview" &&
       ["Awaiting Approver", "Approved", "Closed"].includes(workflow);
     const approved = key === "summaryApproval" && approvedVersion != null;
-    const status = run
-      ? runCheckStatus(run, key)
-      : item?.done || reviewed || approved
-        ? "Complete"
-        : "Pending";
+    const status =
+      run && type
+        ? runCheckStatus(run, key, type)
+        : item?.done || reviewed || approved
+          ? "Complete"
+          : "Pending";
 
+    const confirmation =
+      type != null && manualRunConfirmations.some((item) => item === key);
+    const canUpdate =
+      editKey &&
+      (confirmation ? canConfirm && !hold && status === "Pending" : canEdit);
     return (
       <li key={key} className="py-2 text-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -361,14 +367,38 @@ function RunProcessing({
                   Update payroll totals
                 </Button>
               )}
-            {canEdit && editKey && (
+            {canUpdate && (
               <Button
                 variant="ghost"
                 size="sm"
                 aria-label={`Update ${label}`}
                 onClick={() => {
-                  if (type && key === "calculations") {
-                    editCalculation(type);
+                  if (confirmation) {
+                    setEditor({
+                      title: label,
+                      form: (
+                        <ActionForm
+                          label="Mark complete"
+                          onSave={async () => {
+                            await save({
+                              action: "check",
+                              key: editKey,
+                              type,
+                              value: {
+                                done: true,
+                                remarks: "",
+                                documentId: null,
+                              },
+                            });
+                            close();
+                          }}
+                        >
+                          <p className="text-sm">
+                            Confirm that this checklist item is complete.
+                          </p>
+                        </ActionForm>
+                      ),
+                    });
                     return;
                   }
                   setEditor({
@@ -396,7 +426,7 @@ function RunProcessing({
         </div>
         {key === "payrollInputs" && (
           <ul className="ml-3 mt-2 divide-y border-l pl-3">
-            {runEditableChecks["Basic Salary"].map(checklistRow)}
+            {basicPayrollInputChecks.map(checklistRow)}
           </ul>
         )}
       </li>
@@ -576,7 +606,7 @@ function RunProcessing({
           </div>
         )}
         <div className="flex flex-wrap gap-2">
-          {canEdit && (
+          {!run && canEdit && (
             <Button
               disabled={!canSubmit}
               onClick={() => decision("submit", "Submit for review")}
