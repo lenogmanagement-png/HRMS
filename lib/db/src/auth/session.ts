@@ -1,11 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { eq, lt } from "drizzle-orm";
+import { eq, lt, or } from "drizzle-orm";
 import { db } from "../client";
 import { sessionsTable } from "../schema/sessions";
 import { usersTable, type User } from "../schema/users";
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days — absolute cap
 const INACTIVITY_TIMEOUT_MS = 12 * 60 * 60 * 1000; // 12 hours — auto-logout if idle
+const ACTIVITY_WRITE_INTERVAL_MS = 60 * 1000; // refresh lastActiveAt at most once a minute
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000; // sweep dead sessions at most hourly
 
 /**
  * `ttlMs` shortens the absolute cap for this one session (it can never
@@ -33,46 +35,78 @@ export async function createSession(
  * distinguish which reason to the caller, since the handling is
  * identical: treat as unauthenticated.
  *
- * On success, lastActiveAt is bumped to now — this is what makes the
+ * On success, lastActiveAt is bumped to now (at most once a minute) — this is what makes the
  * 12-hour window a sliding one tied to actual activity, not a fixed
  * countdown from login.
  */
 export async function getUserBySessionToken(
   token: string,
 ): Promise<User | null> {
-  const [session] = await db
-    .select()
+  // One round trip for the common case: the session and its user together.
+  // This runs on every authenticated request, so it is worth keeping lean.
+  const [row] = await db
+    .select({
+      expiresAt: sessionsTable.expiresAt,
+      lastActiveAt: sessionsTable.lastActiveAt,
+      user: usersTable,
+    })
     .from(sessionsTable)
+    .innerJoin(usersTable, eq(usersTable.id, sessionsTable.userId))
     .where(eq(sessionsTable.token, token));
-  if (!session) return null;
+  if (!row) return null;
 
   const now = Date.now();
-  const inactiveFor = now - session.lastActiveAt.getTime();
+  const inactiveFor = now - row.lastActiveAt.getTime();
   if (
-    session.expiresAt.getTime() < now ||
+    row.expiresAt.getTime() < now ||
     inactiveFor > INACTIVITY_TIMEOUT_MS
   ) {
     await db.delete(sessionsTable).where(eq(sessionsTable.token, token));
     return null;
   }
 
-  await db
-    .update(sessionsTable)
-    .set({ lastActiveAt: new Date() })
-    .where(eq(sessionsTable.token, token));
+  // Sliding window, but written at most once a minute per session rather
+  // than on every request. A page load fires several API calls at once; the
+  // 12-hour inactivity limit does not need second-level precision.
+  if (inactiveFor > ACTIVITY_WRITE_INTERVAL_MS) {
+    await db
+      .update(sessionsTable)
+      .set({ lastActiveAt: new Date(now) })
+      .where(eq(sessionsTable.token, token));
+    maybePruneSessions(now);
+  }
 
-  const [user] = await db
-    .select()
-    .from(usersTable)
-    .where(eq(usersTable.id, session.userId));
-  return user ?? null;
+  return row.user;
+}
+
+// Expired sessions are otherwise only removed when their own cookie comes
+// back, so a session whose browser never returns would stay forever.
+let lastPruneAt = 0;
+function maybePruneSessions(now: number): void {
+  if (now - lastPruneAt < PRUNE_INTERVAL_MS) return;
+  lastPruneAt = now;
+  pruneExpiredSessions().catch(() => {
+    // Housekeeping only; never let it affect the request.
+  });
 }
 
 export async function destroySession(token: string): Promise<void> {
   await db.delete(sessionsTable).where(eq(sessionsTable.token, token));
 }
 
-/** Best-effort cleanup of expired sessions. Safe to call opportunistically. */
+/**
+ * Best-effort cleanup of dead sessions: past the absolute cap, or idle past
+ * the inactivity limit. Either one already makes the session unusable.
+ * Safe to call opportunistically.
+ */
 export async function pruneExpiredSessions(): Promise<void> {
-  await db.delete(sessionsTable).where(lt(sessionsTable.expiresAt, new Date()));
+  const now = Date.now();
+  await db
+    .delete(sessionsTable)
+    .where(
+      or(
+        lt(sessionsTable.expiresAt, new Date(now)),
+        lt(sessionsTable.lastActiveAt, new Date(now - INACTIVITY_TIMEOUT_MS)),
+      ),
+    );
 }
