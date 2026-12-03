@@ -1303,7 +1303,11 @@ try {
   assert.match(removedPreview.rows[0].detail, /removed from the Master List/);
   await put(
     "/manpower/DELETE-OLD",
-    { profile: oldRecord.profile, version: null, effectiveFrom: today },
+    {
+      profile: oldRecord.profile,
+      version: oldRecord.version,
+      effectiveFrom: today,
+    },
     409,
   );
   assert.deepEqual(
@@ -1358,6 +1362,98 @@ try {
   );
   console.log(
     "PASS: Manpower deletion, permission and version checks, re-import protection, and preserved payroll history.",
+  );
+
+  const restoreOld = {
+    profile: oldRecord.profile,
+    version: null,
+    effectiveFrom: today,
+  };
+  const tooEarly = await put(
+    "/manpower/DELETE-OLD",
+    { ...restoreOld, effectiveFrom: oldRecord.effectiveFrom },
+    400,
+  );
+  assert.match(tooEarly.error, new RegExp(today));
+  await put("/manpower/DELETE-OLD", restoreOld);
+  await put("/manpower/DELETE-OLD", restoreOld, 409);
+  await put("/manpower/DELETE-TODAY", {
+    profile: { ...sameDayRecord.profile, contractNumber: "RESTORE-TEST" },
+    version: null,
+    effectiveFrom: today,
+  });
+  const [restoredOld, restoredSameDay] = await lookup([
+    "DELETE-OLD",
+    "DELETE-TODAY",
+  ]);
+  assert.deepEqual(restoredOld.profile, oldRecord.profile);
+  assert.equal(restoredOld.version, oldRecord.version + 2);
+  assert.equal(restoredSameDay.profile.contractNumber, "RESTORE-TEST");
+  assert.equal(restoredSameDay.version, sameDayRecord.version + 2);
+  const restoredAssignments = (
+    await pool.query(`
+    SELECT staff_id, contract_number, effective_until::text, superseded
+    FROM ecs_payroll_assignments
+    WHERE staff_id IN ('DELETE-OLD', 'DELETE-TODAY')
+    ORDER BY staff_id, effective_from, revision
+  `)
+  ).rows;
+  assert.deepEqual(restoredAssignments, [
+    {
+      staff_id: "DELETE-OLD",
+      contract_number: deleteContract,
+      effective_until: today,
+      superseded: false,
+    },
+    {
+      staff_id: "DELETE-OLD",
+      contract_number: deleteContract,
+      effective_until: null,
+      superseded: false,
+    },
+    {
+      staff_id: "DELETE-TODAY",
+      contract_number: deleteContract,
+      effective_until: null,
+      superseded: true,
+    },
+    {
+      staff_id: "DELETE-TODAY",
+      contract_number: "RESTORE-TEST",
+      effective_until: null,
+      superseded: false,
+    },
+  ]);
+  const restoredCycle = await post(
+    "/cycles",
+    {
+      contractNumber: "RESTORE-TEST",
+      period: nextCutoff.period,
+      config: nextCutoff.config,
+    },
+    201,
+  );
+  assert.deepEqual(
+    restoredCycle.state.roster.map(({ staffId }) => staffId),
+    ["DELETE-TODAY"],
+  );
+  assert.deepEqual(
+    (await call(`/cycles/${oldSnapshot.id}`)).cycle,
+    oldSnapshot,
+  );
+  assert.deepEqual((await call(`/cycles/${nextCutoff.id}`)).cycle, nextCutoff);
+  const restores = (await call("/audit")).entries.filter(
+    ({ action }) => action === "restore manpower",
+  );
+  assert.deepEqual(
+    restores.map(({ subject, oldValue }) => [subject, oldValue.removedOn]),
+    [
+      ["DELETE-TODAY", today],
+      ["DELETE-OLD", today],
+    ],
+  );
+  console.log(
+    "PASS: Manual Add restores archived Staff IDs, preserves assignment revisions and saved payroll rosters, and records the restoration.",
   );
 
   if (process.argv.includes("--browser")) {

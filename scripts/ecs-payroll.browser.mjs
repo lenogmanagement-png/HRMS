@@ -322,6 +322,26 @@ export async function testEcsPayrollInBrowser(
       "PASS: Chromium cancels and confirms manpower deletion and shows its audit entry.",
     );
 
+    await click("ECS Manpower Master List", 'nav[aria-label="ECS payroll"] a');
+    await click("Add manpower");
+    await hasText("Add ECS manpower");
+    await setField('input[name="staffId"]', "BROWSER-NEW");
+    await setField('input[name="fullName"]', "Browser Starter");
+    await setField('input[name="contractNumber"]', "CTR-3");
+    await click("Save manpower");
+    await hasText("BROWSER-NEW was added to the Master List.");
+    await waitFor(
+      () =>
+        evaluate(`!!document.querySelector(${JSON.stringify(deleteButton)})`),
+      "restored staff row",
+    );
+    await click("Audit history", "a");
+    await click("restore manpower", "summary span:first-child");
+    await hasText('"removedOn":');
+    console.log(
+      "PASS: Chromium re-adds a removed Staff ID using Add manpower.",
+    );
+
     await click("Dashboard", 'nav[aria-label="ECS payroll"] a');
     await click("Create payroll cycle");
     await hasText("Cut-off start");

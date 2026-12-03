@@ -25,7 +25,6 @@ import {
   type ImportKind,
   type ImportPreview,
   type Manpower,
-  type MasterRecord,
 } from "@workspace/db/ecs-payroll";
 import {
   audit,
@@ -56,13 +55,14 @@ const batchSchema = z.object({
   token: z.uuid().optional(),
 });
 type Batch = z.infer<typeof batchSchema>;
+type StoredManpower = typeof ecsManpower.$inferSelect;
 
-function assignmentProfile(profile: Manpower) {
-  const { identity, ...assignment } = profile;
+function assignmentProfile(profile: StoredManpower["profile"]) {
+  const { identity, removedOn, ...assignment } = profile;
   return assignment;
 }
 
-type PersonChange = { profile: Manpower; previous?: MasterRecord };
+type PersonChange = { profile: Manpower; previous?: StoredManpower };
 const chunkSize = 500;
 const previewLifetime = 30 * 60 * 1000;
 
@@ -105,13 +105,15 @@ async function savePeople(
   for (const { profile, previous } of updates) {
     const assignment = assignmentProfile(profile);
     const oldAssignment = previous && assignmentProfile(previous.profile);
-    const changed = !previous || !isDeepStrictEqual(assignment, oldAssignment);
+    const removedOn = previous?.profile.removedOn;
+    const changed =
+      !previous || removedOn || !isDeepStrictEqual(assignment, oldAssignment);
     const { staffId, contractNumber } = profile;
     const from = changed ? effectiveFrom : previous!.effectiveFrom;
     const version = (previous?.version ?? 0) + 1;
     people.push({ staffId, profile, effectiveFrom: from, version });
     if (changed) {
-      if (previous) {
+      if (previous && !removedOn) {
         if (previous.effectiveFrom === effectiveFrom) superseding.push(staffId);
         else ending.push(staffId);
       }
@@ -126,10 +128,18 @@ async function savePeople(
     logs.push(
       auditRecord(
         actor,
-        previous ? "amend manpower" : "add manpower",
+        removedOn
+          ? "restore manpower"
+          : previous
+            ? "amend manpower"
+            : "add manpower",
         staffId,
         previous
-          ? { ...oldAssignment, effectiveFrom: previous.effectiveFrom }
+          ? {
+              ...oldAssignment,
+              effectiveFrom: previous.effectiveFrom,
+              removedOn,
+            }
           : null,
         {
           ...assignment,
@@ -182,7 +192,7 @@ async function savePeople(
 
 function prepareImport(
   batch: Batch,
-  existing: (typeof ecsManpower.$inferSelect)[],
+  existing: StoredManpower[],
   actorId: number,
 ) {
   const byId = new Map(existing.map((row) => [row.profile.staffId, row]));
@@ -217,7 +227,8 @@ function prepareImport(
       detail = "Staff ID appears more than once in this file";
     } else if (previous?.profile.removedOn) {
       kind = "invalid";
-      detail = "This Staff ID was removed from the Master List.";
+      detail =
+        "This Staff ID was removed from the Master List. Use Add manpower to restore it.";
     } else if (missing.length) {
       kind = "invalid";
       detail = `Missing ${missing.map((field) => masterFields[field]).join(", ")}`;
@@ -459,28 +470,30 @@ router.put("/manpower/:staffId", async (req, res) => {
       .select()
       .from(ecsManpower)
       .where(eq(ecsManpower.staffId, staffId));
-    if (previous?.profile.removedOn)
-      throw new PayrollError(
-        409,
-        "This Staff ID was removed from the Master List.",
-      );
-    if ((previous?.version ?? null) !== input.version) {
+    const removedOn = previous?.profile.removedOn;
+    const expectedVersion = removedOn ? null : (previous?.version ?? null);
+    if (expectedVersion !== input.version) {
       throw new PayrollError(
         409,
         "This record has changed or the Staff ID already exists. Refresh and try again.",
       );
     }
-    if (previous && input.effectiveFrom < previous.effectiveFrom) {
+    const earliest = removedOn ?? previous?.effectiveFrom;
+    if (earliest && input.effectiveFrom < earliest) {
       throw new PayrollError(
         400,
-        `Use an effective date on or after ${previous.effectiveFrom}.`,
+        `Use an effective date on or after ${earliest}.`,
       );
     }
     const profile = {
       ...input.profile,
       projectCode: previous?.profile.projectCode ?? "",
     };
-    if (!previous || !isDeepStrictEqual(profile, previous.profile)) {
+    if (
+      !previous ||
+      removedOn ||
+      !isDeepStrictEqual(profile, previous.profile)
+    ) {
       await savePeople(
         tx,
         req.user!,
