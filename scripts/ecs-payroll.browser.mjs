@@ -222,6 +222,48 @@ export async function testEcsPayrollInBrowser(api, session) {
 
     await command("Network.enable");
     await command("Runtime.enable");
+    await click("ECS Manpower Master List", 'nav[aria-label="ECS payroll"] a');
+    const dateButton = (id) =>
+      `button[aria-label^="Change effective date for ${id},"]`;
+    await waitFor(
+      () =>
+        evaluate(`(() => {
+      const button = document.querySelector(${JSON.stringify(dateButton("BROWSER-NEW"))});
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`),
+      "row effective date",
+    );
+    await setField('input[name="effectiveFrom"]', "2025-08-17");
+    await click("Save effective date");
+    await hasText("Effective date updated for 1 staff member.");
+    await click("2025-08-17", dateButton("BROWSER-NEW"));
+    await click("Close", '[role="dialog"] button');
+    for (const id of ["BROWSER-NEW", "NEW-STAFF"]) {
+      assert.ok(
+        await evaluate(`(() => {
+        const checkbox = document.querySelector(${JSON.stringify(`input[aria-label="Select ${id}"]`)});
+        if (!checkbox) return false;
+        checkbox.click();
+        return checkbox.checked;
+      })()`),
+      );
+    }
+    await click("Change effective date (2)");
+    await setField('input[name="effectiveFrom"]', "2025-10-20");
+    await click("Save effective date");
+    await hasText("Effective date updated for 2 staff members.");
+    await waitFor(
+      () =>
+        evaluate(`[${JSON.stringify(dateButton("BROWSER-NEW"))}, ${JSON.stringify(dateButton("NEW-STAFF"))}]
+        .every(selector => document.querySelector(selector)?.textContent.trim() === "2025-10-20")`),
+      "both updated dates",
+    );
+    console.log(
+      "PASS: Chromium changes an effective date directly and applies a shared date to selected staff.",
+    );
+
     await click("Dashboard", 'nav[aria-label="ECS payroll"] a');
     await click("Create payroll cycle");
     async function setField(selector, value) {

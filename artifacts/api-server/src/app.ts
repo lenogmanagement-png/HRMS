@@ -49,9 +49,12 @@ app.use(
 app.use("/api/admin/users", express.json({ limit: "512kb" }));
 app.use("/api/admin/odos-sync/import", express.json({ limit: "2mb" }));
 const defaultJson = express.json();
-const ecsLargeBody = new RegExp(`^/api${ecsPath}/(?:import/[^/]+|cycles/[^/]+/actions)/?$`, "i");
+const ecsLargeBody = new RegExp(
+  `^/api${ecsPath}/(?:import/[^/]+|manpower/effective-date|cycles/[^/]+/actions)/?$`,
+  "i",
+);
 app.use((req, res, next) => {
-  // The ECS import and attachment parsers run behind module authorization.
+  // The ECS parsers for larger requests run behind module authorization.
   if (ecsLargeBody.test(req.path)) return next();
   return defaultJson(req, res, next);
 });

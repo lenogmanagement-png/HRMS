@@ -24,7 +24,13 @@ import {
   type MasterField,
   type MasterRecord,
 } from "@workspace/db/ecs-payroll";
-import { cellClass, headingClass, selectClass } from "./shared";
+import {
+  ActionForm,
+  cellClass,
+  headingClass,
+  selectClass,
+  TextField,
+} from "./shared";
 import { ecsKey, ecsRequest } from "@/lib/ecs-payroll-api";
 
 const dateFields = new Set<MasterField>(["joined", "left"]);
@@ -427,7 +433,7 @@ function ManualForm({
           </label>
         ))}
         <label className="space-y-1 text-sm">
-          Effective date
+          {record ? "Effective date for profile changes" : "Effective date"}
           <Input
             name="effectiveFrom"
             type="date"
@@ -450,6 +456,77 @@ function ManualForm({
   );
 }
 
+function EffectiveDateForm({
+  records,
+  onSaved,
+}: {
+  records: MasterRecord[];
+  onSaved: (updated: number) => void;
+}) {
+  return (
+    <ActionForm
+      label="Save effective date"
+      onSave={async (form) => {
+        const { updated } = await ecsRequest<{ updated: number }>(
+          "/manpower/effective-date",
+          "POST",
+          {
+            effectiveFrom: form.get("effectiveFrom"),
+            records: records.map(({ profile, version }) => ({
+              staffId: profile.staffId,
+              version,
+            })),
+          },
+        );
+        onSaved(updated);
+      }}
+    >
+      <TextField
+        label="New effective date"
+        name="effectiveFrom"
+        type="date"
+        value={records.length === 1 ? records[0].effectiveFrom : ""}
+        max={malaysiaToday()}
+        required
+      />
+      <div className="max-h-64 overflow-auto rounded border">
+        <table className="w-full text-sm">
+          <thead className={headingClass}>
+            <tr>
+              {[
+                "Staff ID",
+                "Full name",
+                "Contract Number",
+                "Current effective date",
+              ].map((label) => (
+                <th key={label} className={cellClass}>
+                  {label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y">
+            {records.map(({ profile, effectiveFrom }) => (
+              <tr key={profile.staffId}>
+                {[
+                  profile.staffId,
+                  profile.fullName,
+                  profile.contractNumber,
+                  effectiveFrom,
+                ].map((value, index) => (
+                  <td key={index} className={cellClass}>
+                    {value}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </ActionForm>
+  );
+}
+
 export function EcsMaster({ canWrite }: { canWrite: boolean }) {
   const qc = useQueryClient();
   const query = useQuery({
@@ -457,14 +534,33 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
     queryFn: () => ecsRequest<MasterRecord[]>("/manpower"),
   });
   const [editing, setEditing] = useState<
-    MasterRecord | "new" | "import" | null
+    MasterRecord | { dateRecords: MasterRecord[] } | "new" | "import" | null
   >(null);
   const [search, setSearch] = useState("");
+  const [selected, setSelected] = useState(new Set<string>());
+  const [dateResult, setDateResult] = useState("");
+  const editRecord = editing && typeof editing === "object" ? editing : null;
+  const dateRecords =
+    editRecord && "dateRecords" in editRecord ? editRecord.dateRecords : null;
+  const manualRecord =
+    editRecord && "profile" in editRecord ? editRecord : undefined;
   const rows = query.data?.filter(({ profile }) =>
     `${profile.staffId} ${profile.fullName} ${profile.contractNumber}`
       .toLowerCase()
       .includes(search.trim().toLowerCase()),
   );
+  const selectedRecords =
+    query.data?.filter(({ profile }) => selected.has(profile.staffId)) ?? [];
+  function selectRecords(records: MasterRecord[], checked: boolean) {
+    setSelected((current) => {
+      const next = new Set(current);
+      for (const { profile } of records) {
+        if (checked) next.add(profile.staffId);
+        else next.delete(profile.staffId);
+      }
+      return next;
+    });
+  }
   function refresh() {
     void qc.invalidateQueries({ queryKey: ecsKey });
   }
@@ -493,13 +589,33 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
           )}
         </div>
       </div>
-      <Input
-        className="max-w-sm"
-        aria-label="Search manpower"
-        placeholder="Search name, Staff ID or contract"
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-      />
+      <div className="flex flex-wrap items-center gap-3">
+        <Input
+          className="max-w-sm"
+          aria-label="Search manpower"
+          placeholder="Search name, Staff ID or contract"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        {canWrite && selectedRecords.length > 0 && (
+          <>
+            <Button
+              variant="outline"
+              onClick={() => setEditing({ dateRecords: selectedRecords })}
+            >
+              Change effective date ({selectedRecords.length})
+            </Button>
+            <Button variant="ghost" onClick={() => setSelected(new Set())}>
+              Clear selection
+            </Button>
+          </>
+        )}
+      </div>
+      {dateResult && (
+        <p role="status" className="text-sm">
+          {dateResult}
+        </p>
+      )}
       <Card className="overflow-auto">
         {query.isPending ? (
           <p className="p-6 text-sm">Loading manpower…</p>
@@ -515,6 +631,18 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
           <table className="w-full text-sm">
             <thead className={headingClass}>
               <tr>
+                {canWrite && (
+                  <th className={cellClass}>
+                    <input
+                      type="checkbox"
+                      aria-label="Select all matching manpower"
+                      checked={rows.every(({ profile }) =>
+                        selected.has(profile.staffId),
+                      )}
+                      onChange={(e) => selectRecords(rows, e.target.checked)}
+                    />
+                  </th>
+                )}
                 {[
                   "Staff ID",
                   "Full name",
@@ -535,18 +663,44 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
                 const p = row.profile;
                 return (
                   <tr key={p.staffId}>
+                    {canWrite && (
+                      <td className={cellClass}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${p.staffId}`}
+                          checked={selected.has(p.staffId)}
+                          onChange={(e) =>
+                            selectRecords([row], e.target.checked)
+                          }
+                        />
+                      </td>
+                    )}
                     {[
                       p.staffId,
                       p.fullName,
                       p.contractNumber,
                       p.position,
                       p.employmentStatus,
-                      row.effectiveFrom,
                     ].map((value, index) => (
                       <td key={index} className={cellClass}>
                         {value || "—"}
                       </td>
                     ))}
+                    <td className={cellClass}>
+                      {canWrite ? (
+                        <Button
+                          type="button"
+                          variant="link"
+                          className="h-auto p-0"
+                          aria-label={`Change effective date for ${p.staffId}, currently ${row.effectiveFrom}`}
+                          onClick={() => setEditing({ dateRecords: [row] })}
+                        >
+                          {row.effectiveFrom}
+                        </Button>
+                      ) : (
+                        row.effectiveFrom
+                      )}
+                    </td>
                     {canWrite && (
                       <td className={cellClass}>
                         <Button
@@ -574,24 +728,42 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
         <DialogContent className="ecs-payroll-theme max-h-[90vh] overflow-auto text-foreground sm:max-w-3xl">
           <DialogHeader>
             <DialogTitle>
-              {editing === "import"
-                ? "Import ECS manpower"
-                : editing === "new"
-                  ? "Add ECS manpower"
-                  : "Edit ECS manpower"}
+              {dateRecords
+                ? "Change effective date"
+                : editing === "import"
+                  ? "Import ECS manpower"
+                  : editing === "new"
+                    ? "Add ECS manpower"
+                    : "Edit ECS manpower"}
             </DialogTitle>
             <DialogDescription>
-              {editing === "import"
-                ? "Map columns from the first worksheet, then preview and confirm. Use the assignment start or change date for the payroll cut-off. Text dates can use YYYY-MM-DD or DD/MM/YYYY. Staff absent from the workbook and unmapped optional fields retain their existing values."
-                : "The effective date applies to the assignment and profile used for future roster snapshots."}
+              {dateRecords
+                ? "Apply one date to the selected staff members’ current assignments. This date is used when creating new payroll rosters."
+                : editing === "import"
+                  ? "Map columns from the first worksheet, then preview and confirm. Use the assignment start or change date for the payroll cut-off. Text dates can use YYYY-MM-DD or DD/MM/YYYY. Staff absent from the workbook and unmapped optional fields retain their existing values."
+                  : "The effective date applies to the assignment and profile used for future roster snapshots."}
             </DialogDescription>
           </DialogHeader>
-          {editing === "import" ? (
+          {dateRecords ? (
+            <EffectiveDateForm
+              records={dateRecords}
+              onSaved={(updated) => {
+                setDateResult(
+                  updated === 0
+                    ? "The selected effective dates are already set."
+                    : `Effective date updated for ${updated} staff ${updated === 1 ? "member" : "members"}.`,
+                );
+                selectRecords(dateRecords, false);
+                refresh();
+                setEditing(null);
+              }}
+            />
+          ) : editing === "import" ? (
             <ImportForm onSaved={refresh} />
           ) : (
             editing && (
               <ManualForm
-                record={editing === "new" ? undefined : editing}
+                record={manualRecord}
                 onSaved={() => {
                   refresh();
                   setEditing(null);

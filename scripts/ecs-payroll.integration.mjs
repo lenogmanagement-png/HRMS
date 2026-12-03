@@ -1075,6 +1075,131 @@ try {
   console.log(
     "PASS: Cycle creation reports missing assignment storage and succeeds with the same payload after migration.",
   );
+  const datePath = "/manpower/effective-date";
+  const lookup = async (ids) =>
+    (await call("/manpower")).filter(({ profile }) =>
+      ids.includes(profile.staffId),
+    );
+  const dateRecords = (people) =>
+    people.map(({ profile, version }) => ({
+      staffId: profile.staffId,
+      version,
+    }));
+  const targets = ["0001", "NEW-STAFF"];
+  const beforeCorrection = await lookup(targets);
+  const correction = {
+    effectiveFrom: "2025-02-15",
+    records: dateRecords(beforeCorrection.slice(0, 1)),
+  };
+  await post(datePath, correction, 403, 4);
+  assert.deepEqual(await post(datePath, correction), { updated: 1 });
+  await post(datePath, correction, 409);
+  const afterCorrection = await lookup(targets);
+  assert.equal(afterCorrection[0].effectiveFrom, "2025-02-15");
+  assert.deepEqual(afterCorrection[0].profile, beforeCorrection[0].profile);
+  const februaryCycle = await post(
+    "/cycles",
+    {
+      contractNumber: "CTR-3",
+      period: "2025-02",
+      config: { ...config, cutoffStart: "2025-02-01", cutoffEnd: "2025-02-28" },
+    },
+    201,
+  );
+  assert.deepEqual(
+    februaryCycle.state.roster.map(({ staffId }) => staffId),
+    ["0001"],
+  );
+  const batchDate = {
+    records: dateRecords(afterCorrection),
+    effectiveFrom: "2025-04-04",
+  };
+  await post(datePath, { ...batchDate, effectiveFrom: "2025-02-01" }, 400);
+  assert.deepEqual(await lookup(targets), afterCorrection);
+  assert.deepEqual(await post(datePath, batchDate), { updated: 2 });
+  const afterBatch = await lookup(targets);
+  assert.ok(
+    afterBatch.every(
+      ({ effectiveFrom }) => effectiveFrom === batchDate.effectiveFrom,
+    ),
+  );
+  assert.deepEqual(
+    await post(datePath, { ...batchDate, records: dateRecords(afterBatch) }),
+    { updated: 0 },
+  );
+  const correctedAssignments = (
+    await pool.query(`
+    SELECT contract_number, effective_from::text, effective_until::text, superseded
+    FROM ecs_payroll_assignments WHERE staff_id='0001' AND effective_from >= '2025-02-01'
+    ORDER BY effective_from, revision
+  `)
+  ).rows;
+  assert.deepEqual(correctedAssignments, [
+    {
+      contract_number: "CTR-1",
+      effective_from: "2025-02-01",
+      effective_until: "2025-03-01",
+      superseded: true,
+    },
+    {
+      contract_number: "CTR-1",
+      effective_from: "2025-02-01",
+      effective_until: "2025-02-15",
+      superseded: true,
+    },
+    {
+      contract_number: "CTR-1",
+      effective_from: "2025-02-01",
+      effective_until: "2025-04-04",
+      superseded: false,
+    },
+    {
+      contract_number: "CTR-3",
+      effective_from: "2025-02-15",
+      effective_until: null,
+      superseded: true,
+    },
+    {
+      contract_number: "CTR-2",
+      effective_from: "2025-03-01",
+      effective_until: null,
+      superseded: true,
+    },
+    {
+      contract_number: "CTR-3",
+      effective_from: "2025-03-01",
+      effective_until: null,
+      superseded: true,
+    },
+    {
+      contract_number: "CTR-3",
+      effective_from: "2025-04-04",
+      effective_until: null,
+      superseded: false,
+    },
+  ]);
+  const dateAudit = (await call("/audit")).entries.filter(
+    ({ action }) => action === "change manpower effective date",
+  );
+  assert.equal(dateAudit.length, 3);
+  assert.equal(
+    dateAudit.filter(({ newValue }) => newValue.effectiveFrom === "2025-04-04")
+      .length,
+    2,
+  );
+  assert.deepEqual(
+    (await call(`/cycles/${februaryCycle.id}`)).cycle,
+    februaryCycle,
+  );
+  assert.deepEqual(
+    (await call(`/cycles/${correctedCycle.id}`)).cycle,
+    correctedCycle,
+  );
+  assert.deepEqual(await call(cyclePath), closedWorkspace);
+  console.log(
+    "PASS: Single and batch effective-date changes, assignment boundaries, audit, stale edits, and saved payroll rosters.",
+  );
+
   if (process.argv.includes("--browser")) {
     const { testEcsPayrollInBrowser } =
       await import("./ecs-payroll.browser.mjs");

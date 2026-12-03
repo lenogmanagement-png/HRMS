@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Router, json } from "express";
-import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod/v4";
 import {
   db,
@@ -20,6 +20,7 @@ import {
   manpowerSchema,
   masterFields,
   masterFieldKeys,
+  positiveId,
   requiredMasterFields,
   type ImportKind,
   type ImportPreview,
@@ -285,6 +286,153 @@ router.get("/manpower", async (_req, res) => {
     await db.select().from(ecsManpower).orderBy(asc(ecsManpower.staffId)),
   );
 });
+
+router.post(
+  "/manpower/effective-date",
+  json({ limit: "8mb" }),
+  async (req, res) => {
+    const { effectiveFrom, records } = z
+      .object({
+        effectiveFrom: effectiveDate,
+        records: z
+          .array(z.object({ staffId: code, version: positiveId }))
+          .min(1)
+          .max(5000),
+      })
+      .parse(req.body);
+    const ids = records.map(({ staffId }) => staffId);
+    if (new Set(ids).size !== ids.length)
+      throw new PayrollError(400, "Select each Staff ID once.");
+
+    const updated = await db.transaction(async (tx) => {
+      await lockMaster(tx);
+      const people = await tx
+        .select()
+        .from(ecsManpower)
+        .where(inArray(ecsManpower.staffId, ids));
+      const byId = new Map(people.map((person) => [person.staffId, person]));
+      for (const { staffId, version } of records) {
+        if (byId.get(staffId)?.version !== version)
+          throw new PayrollError(
+            409,
+            `${staffId} has changed. Refresh the Master List and try again.`,
+          );
+      }
+      const changes = people.filter(
+        (person) => person.effectiveFrom !== effectiveFrom,
+      );
+      if (!changes.length) return 0;
+
+      await requireAssignmentRevisions(tx);
+      const assignmentHistory = await tx
+        .select()
+        .from(ecsAssignments)
+        .where(
+          and(
+            inArray(
+              ecsAssignments.staffId,
+              changes.map(({ staffId }) => staffId),
+            ),
+            eq(ecsAssignments.superseded, false),
+          ),
+        )
+        .orderBy(desc(ecsAssignments.from));
+      type Assignment = typeof ecsAssignments.$inferSelect;
+      const latest = new Map<string, Assignment[]>();
+      for (const assignment of assignmentHistory) {
+        const history = latest.get(assignment.staffId) ?? [];
+        if (history.length < 2) history.push(assignment);
+        latest.set(assignment.staffId, history);
+      }
+
+      for (let offset = 0; offset < changes.length; offset += chunkSize) {
+        const chunk = changes.slice(offset, offset + chunkSize);
+        const archived: Assignment[] = [];
+        const revised: (typeof ecsAssignments.$inferInsert)[] = [];
+        const logs: (typeof ecsAudit.$inferInsert)[] = [];
+        for (const person of chunk) {
+          const { staffId, profile, version } = person;
+          const [current, previous] = latest.get(staffId) ?? [];
+          if (
+            !current ||
+            current.until !== null ||
+            current.from !== person.effectiveFrom ||
+            current.contractNumber !== profile.contractNumber
+          )
+            throw new PayrollError(
+              409,
+              `${staffId} has inconsistent assignment dates. Check the assignment history before changing the effective date.`,
+            );
+          if (previous) {
+            const contiguous = previous.until === current.from;
+            if (
+              effectiveFrom <= previous.from ||
+              previous.until === null ||
+              (!contiguous && effectiveFrom < previous.until)
+            )
+              throw new PayrollError(
+                400,
+                `${staffId} has a prior assignment starting ${previous.from}. Choose an effective date that keeps the assignments in order and avoids overlap.`,
+              );
+            if (contiguous) {
+              archived.push(previous);
+              revised.push({
+                ...previous,
+                until: effectiveFrom,
+                revision: version + 1,
+              });
+            }
+          }
+          archived.push(current);
+          revised.push({
+            ...current,
+            from: effectiveFrom,
+            revision: version + 1,
+          });
+          logs.push(
+            auditRecord(
+              req.user!,
+              "change manpower effective date",
+              staffId,
+              {
+                contractNumber: profile.contractNumber,
+                effectiveFrom: current.from,
+              },
+              { contractNumber: profile.contractNumber, effectiveFrom },
+            ),
+          );
+        }
+        // Keep the original ranges as superseded revisions, including the end
+        // date of an adjacent assignment when its boundary moves.
+        const keys = archived.map(
+          ({ staffId, from }) => sql`(${staffId}::text, ${from}::date)`,
+        );
+        await tx
+          .update(ecsAssignments)
+          .set({ superseded: true })
+          .where(
+            and(
+              eq(ecsAssignments.superseded, false),
+              sql`(${ecsAssignments.staffId}, ${ecsAssignments.from}) IN (${sql.join(keys, sql`, `)})`,
+            ),
+          );
+        await tx.insert(ecsAssignments).values(revised);
+        await tx
+          .update(ecsManpower)
+          .set({ effectiveFrom, version: sql`${ecsManpower.version} + 1` })
+          .where(
+            inArray(
+              ecsManpower.staffId,
+              chunk.map(({ staffId }) => staffId),
+            ),
+          );
+        await tx.insert(ecsAudit).values(logs);
+      }
+      return changes.length;
+    });
+    res.json({ updated });
+  },
+);
 
 router.put("/manpower/:staffId", async (req, res) => {
   const staffId = code.parse(req.params.staffId);
