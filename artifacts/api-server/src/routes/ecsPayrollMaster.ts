@@ -1,7 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Router, json } from "express";
-import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  or,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod/v4";
 import {
   db,
@@ -38,8 +50,8 @@ import {
 
 const router = Router();
 const effectiveDate = date.refine(
-  (value) => value <= malaysiaToday(),
-  "Enter an effective date on or before today",
+  (value) => !value.startsWith("0000-"),
+  "Enter an effective date with a year from 0001 to 9999",
 );
 const rowInput = z.object({
   row: z.number().int().min(2),
@@ -357,11 +369,11 @@ router.post(
         )
         .orderBy(desc(ecsAssignments.from));
       type Assignment = typeof ecsAssignments.$inferSelect;
-      const latest = new Map<string, Assignment[]>();
+      const historyByStaffId = new Map<string, Assignment[]>();
       for (const assignment of assignmentHistory) {
-        const history = latest.get(assignment.staffId) ?? [];
-        if (history.length < 2) history.push(assignment);
-        latest.set(assignment.staffId, history);
+        const history = historyByStaffId.get(assignment.staffId) ?? [];
+        history.push(assignment);
+        historyByStaffId.set(assignment.staffId, history);
       }
 
       for (let offset = 0; offset < changes.length; offset += chunkSize) {
@@ -371,7 +383,7 @@ router.post(
         const logs: (typeof ecsAudit.$inferInsert)[] = [];
         for (const person of chunk) {
           const { staffId, profile, version } = person;
-          const [current, previous] = latest.get(staffId) ?? [];
+          const [current, ...previous] = historyByStaffId.get(staffId) ?? [];
           if (
             !current ||
             current.until !== null ||
@@ -382,25 +394,30 @@ router.post(
               409,
               `${staffId} has inconsistent assignment dates. Check the assignment history before changing the effective date.`,
             );
-          if (previous) {
-            const contiguous = previous.until === current.from;
-            if (
-              effectiveFrom <= previous.from ||
-              previous.until === null ||
-              (!contiguous && effectiveFrom < previous.until)
-            )
-              throw new PayrollError(
-                400,
-                `${staffId} has a prior assignment starting ${previous.from}. Choose an effective date that keeps the assignments in order and avoids overlap.`,
-              );
-            if (contiguous) {
-              archived.push(previous);
+          const affectedAssignments = [];
+          for (const [index, assignment] of previous.entries()) {
+            const displaced = assignment.from >= effectiveFrom;
+            const adjustEnd =
+              assignment.until === null ||
+              assignment.until > effectiveFrom ||
+              (index === 0 && assignment.until === current.from);
+            if (!displaced && !adjustEnd) continue;
+            archived.push(assignment);
+            if (!displaced) {
               revised.push({
-                ...previous,
+                ...assignment,
                 until: effectiveFrom,
                 revision: version + 1,
               });
             }
+            affectedAssignments.push({
+              contractNumber: assignment.contractNumber,
+              effectiveFrom: assignment.from,
+              previousEnd: assignment.until,
+              ...(displaced
+                ? { superseded: true }
+                : { effectiveUntil: effectiveFrom }),
+            });
           }
           archived.push(current);
           revised.push({
@@ -417,25 +434,34 @@ router.post(
                 contractNumber: profile.contractNumber,
                 effectiveFrom: current.from,
               },
-              { contractNumber: profile.contractNumber, effectiveFrom },
+              {
+                contractNumber: profile.contractNumber,
+                effectiveFrom,
+                ...(affectedAssignments.length ? { affectedAssignments } : {}),
+              },
             ),
           );
         }
         // Keep the original ranges as superseded revisions, including the end
         // date of an adjacent assignment when its boundary moves.
-        const keys = archived.map(
-          ({ staffId, from }) => sql`(${staffId}::text, ${from}::date)`,
-        );
-        await tx
-          .update(ecsAssignments)
-          .set({ superseded: true })
-          .where(
-            and(
-              eq(ecsAssignments.superseded, false),
-              sql`(${ecsAssignments.staffId}, ${ecsAssignments.from}) IN (${sql.join(keys, sql`, `)})`,
-            ),
-          );
-        await tx.insert(ecsAssignments).values(revised);
+        for (let start = 0; start < archived.length; start += chunkSize) {
+          const keys = archived
+            .slice(start, start + chunkSize)
+            .map(({ staffId, from }) => sql`(${staffId}::text, ${from}::date)`);
+          await tx
+            .update(ecsAssignments)
+            .set({ superseded: true })
+            .where(
+              and(
+                eq(ecsAssignments.superseded, false),
+                sql`(${ecsAssignments.staffId}, ${ecsAssignments.from}) IN (${sql.join(keys, sql`, `)})`,
+              ),
+            );
+        }
+        for (let start = 0; start < revised.length; start += chunkSize)
+          await tx
+            .insert(ecsAssignments)
+            .values(revised.slice(start, start + chunkSize));
         await tx
           .update(ecsManpower)
           .set({ effectiveFrom, version: sql`${ecsManpower.version} + 1` })
@@ -527,30 +553,41 @@ router.delete("/manpower/:staffId", async (req, res) => {
 
     await requireAssignmentRevisions(tx);
     const removedOn = malaysiaToday();
-    // Same-day removals retain a superseded assignment with no eligible dates.
-    const [ended] = await tx
-      .update(ecsAssignments)
-      .set(
-        person.effectiveFrom < removedOn
-          ? { until: removedOn }
-          : { superseded: true },
-      )
+    const liveAssignments = and(
+      eq(ecsAssignments.staffId, staffId),
+      eq(ecsAssignments.superseded, false),
+    );
+    const [current] = await tx
+      .select({ contractNumber: ecsAssignments.contractNumber })
+      .from(ecsAssignments)
       .where(
         and(
-          eq(ecsAssignments.staffId, staffId),
+          liveAssignments,
           eq(ecsAssignments.from, person.effectiveFrom),
           eq(ecsAssignments.contractNumber, person.profile.contractNumber),
           isNull(ecsAssignments.until),
-          eq(ecsAssignments.superseded, false),
         ),
-      )
-      .returning({ contractNumber: ecsAssignments.contractNumber });
-    if (!ended)
+      );
+    if (!current)
       throw new PayrollError(
         409,
         "The current assignment could not be found. Check the assignment history before deleting.",
       );
 
+    await tx
+      .update(ecsAssignments)
+      .set({ until: removedOn })
+      .where(
+        and(
+          liveAssignments,
+          lt(ecsAssignments.from, removedOn),
+          or(isNull(ecsAssignments.until), gt(ecsAssignments.until, removedOn)),
+        ),
+      );
+    await tx
+      .update(ecsAssignments)
+      .set({ superseded: true })
+      .where(and(liveAssignments, gte(ecsAssignments.from, removedOn)));
     await tx
       .update(ecsManpower)
       .set({ profile: { ...person.profile, removedOn }, version: version + 1 })
@@ -561,7 +598,7 @@ router.delete("/manpower/:staffId", async (req, res) => {
       "remove manpower from master list",
       staffId,
       {
-        contractNumber: ended.contractNumber,
+        contractNumber: current.contractNumber,
         effectiveFrom: person.effectiveFrom,
       },
       { removedOn },

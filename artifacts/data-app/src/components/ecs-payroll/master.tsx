@@ -232,7 +232,6 @@ function ImportForm({ onSaved }: { onSaved: () => void }) {
             <Input
               type="date"
               value={effectiveFrom}
-              max={malaysiaToday()}
               onChange={(e) => {
                 setEffective(e.target.value);
                 setPreview(undefined);
@@ -365,12 +364,15 @@ function ImportForm({ onSaved }: { onSaved: () => void }) {
 function ManualForm({
   record,
   onSaved,
+  onChangeDate,
 }: {
   record?: MasterRecord;
   onSaved: (staffId: string) => void;
+  onChangeDate?: () => void;
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const today = malaysiaToday();
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
@@ -439,9 +441,12 @@ function ManualForm({
             name="effectiveFrom"
             type="date"
             required
-            defaultValue={malaysiaToday()}
+            defaultValue={
+              record && record.effectiveFrom > today
+                ? record.effectiveFrom
+                : today
+            }
             min={record?.effectiveFrom}
-            max={malaysiaToday()}
           />
         </label>
       </fieldset>
@@ -450,9 +455,21 @@ function ManualForm({
           {error}
         </p>
       )}
-      <Button type="submit" disabled={busy}>
-        Save manpower
-      </Button>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={busy}>
+          Save manpower
+        </Button>
+        {onChangeDate && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={onChangeDate}
+          >
+            Change effective date
+          </Button>
+        )}
+      </div>
     </form>
   );
 }
@@ -487,7 +504,6 @@ function EffectiveDateForm({
         name="effectiveFrom"
         type="date"
         value={records.length === 1 ? records[0].effectiveFrom : ""}
-        max={malaysiaToday()}
         required
       />
       <div className="max-h-64 overflow-auto rounded border">
@@ -772,7 +788,7 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
             </DialogTitle>
             <DialogDescription>
               {dateRecords
-                ? "Apply one date to the selected staff members’ current assignments. This date is used when creating new payroll rosters."
+                ? "Choose a past or future start date for the selected assignments. When the new date overlaps earlier assignments, it takes precedence on new rosters. Prior assignment versions and saved payroll rosters are preserved."
                 : editing === "import"
                   ? "Map columns from the first worksheet, then preview and confirm. Use the assignment start or change date for the payroll cut-off. Text dates can use YYYY-MM-DD or DD/MM/YYYY. Staff absent from the workbook and unmapped optional fields retain their existing values."
                   : editing === "new"
@@ -800,6 +816,11 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
             editing && (
               <ManualForm
                 record={manualRecord}
+                onChangeDate={
+                  manualRecord
+                    ? () => setEditing({ dateRecords: [manualRecord] })
+                    : undefined
+                }
                 onSaved={(staffId) => {
                   if (editing === "new")
                     setNotice(`${staffId} was added to the Master List.`);

@@ -342,6 +342,24 @@ export async function testEcsPayrollInBrowser(
       "PASS: Chromium re-adds a removed Staff ID using Add manpower.",
     );
 
+    await click("ECS Manpower Master List", 'nav[aria-label="ECS payroll"] a');
+    const restoredRow = 'tr:has(button[aria-label="Delete BROWSER-NEW"])';
+    await click("Edit", `${restoredRow} button`);
+    await click("Change effective date", '[role="dialog"] button');
+    await setField('input[name="effectiveFrom"]', "2099-02-22");
+    await click("Save effective date");
+    await hasText("Effective date updated for 1 staff member.");
+    await waitFor(
+      () =>
+        evaluate(
+          `document.querySelector(${JSON.stringify(dateButton("BROWSER-NEW"))})?.textContent.trim() === "2099-02-22"`,
+        ),
+      "the future effective date in the Master List",
+    );
+    console.log(
+      "PASS: Chromium schedules a future effective date from the Edit dialog.",
+    );
+
     await click("Dashboard", 'nav[aria-label="ECS payroll"] a');
     await click("Create payroll cycle");
     await hasText("Cut-off start");

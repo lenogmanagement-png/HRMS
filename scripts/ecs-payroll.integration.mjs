@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import { once } from "node:events";
 import { createRequire } from "node:module";
 import { createPayrollTestDatabase } from "./payroll-test-database.mjs";
-import { malaysiaToday } from "../lib/db/src/calendar.ts";
+import { addDays, malaysiaToday } from "../lib/db/src/calendar.ts";
 
 const test = await createPayrollTestDatabase();
 const require = createRequire(
@@ -1158,7 +1158,7 @@ try {
     records: dateRecords(afterCorrection),
     effectiveFrom: "2025-04-04",
   };
-  await post(datePath, { ...batchDate, effectiveFrom: "2025-02-01" }, 400);
+  await post(datePath, { ...batchDate, effectiveFrom: "2025-02-30" }, 400);
   assert.deepEqual(await lookup(targets), afterCorrection);
   assert.deepEqual(await post(datePath, batchDate), { updated: 2 });
   const afterBatch = await lookup(targets);
@@ -1245,6 +1245,81 @@ try {
   );
 
   const today = malaysiaToday();
+  const scheduledDate = addDays(today, 35);
+  // A date can replace an earlier assignment with the same start or cut
+  // through a prior range while retaining the original assignment revisions.
+  await post(datePath, {
+    effectiveFrom: "2025-02-01",
+    records: dateRecords(afterBatch.slice(0, 1)),
+  });
+  await post(datePath, {
+    effectiveFrom: "2025-01-15",
+    records: dateRecords(await lookup(["0001"])),
+  });
+  assert.deepEqual(
+    (
+      await pool.query(`
+      SELECT contract_number, effective_from::text, effective_until::text
+      FROM ecs_payroll_assignments WHERE staff_id='0001' AND NOT superseded
+      ORDER BY effective_from
+    `)
+    ).rows,
+    [
+      {
+        contract_number: "CTR-1",
+        effective_from: "2025-01-01",
+        effective_until: "2025-01-15",
+      },
+      {
+        contract_number: "CTR-3",
+        effective_from: "2025-01-15",
+        effective_until: null,
+      },
+    ],
+  );
+  const hitEarlierDate = await post(
+    "/cycles",
+    { ...create, contractNumber: "CTR-3" },
+    201,
+  );
+  assert.deepEqual(
+    hitEarlierDate.state.roster.map(({ staffId }) => staffId),
+    ["0001"],
+  );
+  assert.deepEqual(
+    (await call(`/cycles/${correctedCycle.id}`)).cycle,
+    correctedCycle,
+  );
+  assert.deepEqual(await call(cyclePath), closedWorkspace);
+
+  await post(datePath, {
+    effectiveFrom: scheduledDate,
+    records: dateRecords(await lookup(["NEW-STAFF"])),
+  });
+  const scheduleCutoff = (day) =>
+    post(
+      "/cycles",
+      {
+        contractNumber: "CTR-3",
+        period: day.slice(0, 7),
+        config: { ...config, cutoffStart: day, cutoffEnd: day },
+      },
+      201,
+    );
+  const beforeSchedule = await scheduleCutoff(today);
+  const onSchedule = await scheduleCutoff(scheduledDate);
+  assert.deepEqual(
+    beforeSchedule.state.roster.map(({ staffId }) => staffId),
+    ["0001"],
+  );
+  assert.deepEqual(
+    onSchedule.state.roster.map(({ staffId }) => staffId),
+    ["0001", "NEW-STAFF"],
+  );
+  console.log(
+    "PASS: Effective dates can cross assignment history and schedule future payroll rosters.",
+  );
+
   const deleteContract = "DELETE-TEST";
   const deleteRows = [
     {
@@ -1454,6 +1529,27 @@ try {
   );
   console.log(
     "PASS: Manual Add restores archived Staff IDs, preserves assignment revisions and saved payroll rosters, and records the restoration.",
+  );
+
+  await post(datePath, {
+    effectiveFrom: scheduledDate,
+    records: dateRecords([restoredOld]),
+  });
+  const [scheduledReturn] = await lookup(["DELETE-OLD"]);
+  await remove("/manpower/DELETE-OLD", { version: scheduledReturn.version });
+  assert.deepEqual(
+    (
+      await pool.query(`
+      SELECT effective_from::text, effective_until::text
+      FROM ecs_payroll_assignments WHERE staff_id='DELETE-OLD' AND NOT superseded
+    `)
+    ).rows,
+    [{ effective_from: oldRecord.effectiveFrom, effective_until: today }],
+  );
+  await put("/manpower/DELETE-OLD", restoreOld);
+  assert.equal((await lookup(["DELETE-OLD"]))[0].effectiveFrom, today);
+  console.log(
+    "PASS: Removing a scheduled staff member cancels the future assignment and ends the preceding assignment on the removal date.",
   );
 
   if (process.argv.includes("--browser")) {
