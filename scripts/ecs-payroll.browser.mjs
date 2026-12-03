@@ -21,9 +21,12 @@ async function waitFor(check, description) {
 }
 
 /** Runs the built UI in Chromium against the integration test's disposable API. */
-export async function testEcsPayrollInBrowser(api, session) {
+export async function testEcsPayrollInBrowser(
+  api,
+  session,
+  { manualOnly = false } = {},
+) {
   const { preview } = await import(require.resolve("vite"));
-  const xlsx = require("xlsx");
   const dir = await mkdtemp(`${tmpdir()}/ecs-master-browser-`);
   let web, chrome, socket;
   try {
@@ -32,22 +35,6 @@ export async function testEcsPayrollInBrowser(api, session) {
       preview: { host: "127.0.0.1", port: 0, proxy: { "/api": api } },
     });
     const origin = `http://127.0.0.1:${web.httpServer.address().port}`;
-    const file = `${dir}/master.xlsx`;
-    const book = xlsx.utils.book_new();
-    xlsx.utils.book_append_sheet(
-      book,
-      xlsx.utils.aoa_to_sheet([
-        ["Staff ID", "Full Name", "Contract Number", "Project Code"],
-        ["0001", "Browser Updated", "CTR-3", "Ignored"],
-        ["BROWSER-NEW", "Browser Starter", "CTR-3", "Ignored"],
-        ["BROWSER-DUP", "Duplicate A", "CTR-3", "Ignored"],
-        [" browser-dup ", "Duplicate B", "CTR-2", "Ignored"],
-        ["BROWSER-INVALID", "Invalid Row", "", "Ignored"],
-        ["", "", "", "Ignored project-only row"],
-      ]),
-      "Manpower",
-    );
-    xlsx.writeFile(book, file);
     chrome = spawn(
       process.env.CHROMIUM_BIN || "chromium",
       [
@@ -143,6 +130,19 @@ export async function testEcsPayrollInBrowser(api, session) {
       })()`),
         label,
       );
+    async function setField(selector, value) {
+      assert.ok(
+        await evaluate(`(() => {
+        const field = document.querySelector(${JSON.stringify(`[role="dialog"] ${selector}`)});
+        if (!field) return false;
+        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set;
+        setter.call(field, ${JSON.stringify(value)});
+        field.dispatchEvent(new Event(field.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+        return field.value === ${JSON.stringify(value)};
+      })()`),
+        selector,
+      );
+    }
 
     assert.ok(
       (
@@ -154,6 +154,28 @@ export async function testEcsPayrollInBrowser(api, session) {
       ).success,
     );
     await command("Page.navigate", { url: `${origin}${ecsPath}/manpower` });
+    if (manualOnly) {
+      await hasText("The Master List is empty.");
+      await click("Add manpower");
+      await hasText("Add ECS manpower");
+      await setField('input[name="staffId"]', "ZZ-ABSENT");
+      await setField('input[name="fullName"]', "Absent from workbook");
+      await setField('input[name="contractNumber"]', "ZZ-MANUAL");
+      await setField('input[name="effectiveFrom"]', "2025-01-01");
+      await click("Save manpower");
+      await hasText("ZZ-ABSENT was added to the Master List.");
+      await waitFor(
+        () =>
+          evaluate(
+            `[...document.querySelectorAll("tbody tr")].some(row => row.textContent.includes("ZZ-ABSENT"))`,
+          ),
+        "the newly added staff row",
+      );
+      console.log(
+        "PASS: Chromium adds the first manpower record directly from an empty Master List.",
+      );
+      return;
+    }
     await hasText("Contract Number");
     assert.equal(
       await evaluate(
@@ -162,6 +184,23 @@ export async function testEcsPayrollInBrowser(api, session) {
       false,
     );
 
+    const xlsx = require("xlsx");
+    const file = `${dir}/master.xlsx`;
+    const book = xlsx.utils.book_new();
+    xlsx.utils.book_append_sheet(
+      book,
+      xlsx.utils.aoa_to_sheet([
+        ["Staff ID", "Full Name", "Contract Number", "Project Code"],
+        ["0001", "Browser Updated", "CTR-3", "Ignored"],
+        ["BROWSER-NEW", "Browser Starter", "CTR-3", "Ignored"],
+        ["BROWSER-DUP", "Duplicate A", "CTR-3", "Ignored"],
+        [" browser-dup ", "Duplicate B", "CTR-2", "Ignored"],
+        ["BROWSER-INVALID", "Invalid Row", "", "Ignored"],
+        ["", "", "", "Ignored project-only row"],
+      ]),
+      "Manpower",
+    );
+    xlsx.writeFile(book, file);
     async function previewWorkbook() {
       await click("Import master list");
       const { root } = await command("DOM.getDocument");
@@ -285,21 +324,8 @@ export async function testEcsPayrollInBrowser(api, session) {
 
     await click("Dashboard", 'nav[aria-label="ECS payroll"] a');
     await click("Create payroll cycle");
-    async function setField(selector, value) {
-      assert.ok(
-        await evaluate(`(() => {
-        const field = document.querySelector(${JSON.stringify(`[role="dialog"] ${selector}`)});
-        if (!field) return false;
-        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set;
-        setter.call(field, ${JSON.stringify(value)});
-        field.dispatchEvent(new Event(field.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
-        return field.value === ${JSON.stringify(value)};
-      })()`),
-        selector,
-      );
-    }
-    await hasText("Existing contract");
-    await setField("select[required]", "ZZ-EXISTING");
+    await hasText("Cut-off start");
+    await setField("select[required]", "ZZ-MANUAL");
     await setField('input[type="month"]', "2025-12");
     await setField('input[name="cutoffStart"]', "2025-12-03");
     await setField('input[name="cutoffEnd"]', "2025-12-29");
@@ -317,7 +343,7 @@ export async function testEcsPayrollInBrowser(api, session) {
       "the cycle creation response",
     );
     assert.deepEqual(request.body, {
-      contractNumber: "ZZ-EXISTING",
+      contractNumber: "ZZ-MANUAL",
       period: "2025-12",
       config: {
         cutoffStart: "2025-12-03",

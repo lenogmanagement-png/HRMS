@@ -31,12 +31,6 @@ try {
     INSERT INTO ecs_payroll_contracts (number, name, project_code, defaults)
       VALUES ('ZZ-EXISTING', 'Existing contract', 'PR-LEGACY',
         '{"runTypes":["Basic Salary","Overtime (OT)"],"requiredDocs":[],"reviewerId":null,"approverId":null}');
-    INSERT INTO ecs_payroll_manpower (staff_id, effective_from, profile)
-      VALUES ('ZZ-ABSENT', '2025-01-01',
-        '{"staffId":"ZZ-ABSENT","fullName":"Absent from workbook","identity":"","contractNumber":"ZZ-EXISTING","projectCode":"PR-LEGACY","position":"","department":"","employmentStatus":"Active","joined":null,"left":null}');
-    INSERT INTO ecs_payroll_assignments (staff_id, effective_from, contract_number, profile)
-      SELECT staff_id, effective_from, 'ZZ-EXISTING', profile - 'identity'
-      FROM ecs_payroll_manpower;
   `);
   const assignmentMigration = await readFile(
     "lib/db/migrations/20261203_ecs_assignment_revisions.sql",
@@ -132,11 +126,50 @@ try {
   assert.deepEqual((await call("/dashboard")).cycles, []);
   await pool.query(assignmentMigration);
   await pool.query(assignmentMigration);
+  assert.deepEqual(await call("/manpower"), []);
+  const firstStaff = {
+    profile: {
+      staffId: "ZZ-ABSENT",
+      fullName: "Absent from workbook",
+      contractNumber: "ZZ-MANUAL",
+    },
+    effectiveFrom: "2025-01-01",
+    version: null,
+  };
+  await put("/manpower/ZZ-ABSENT", firstStaff, 403, 4);
+  if (process.argv.includes("--browser")) {
+    const { testEcsPayrollInBrowser } =
+      await import("./ecs-payroll.browser.mjs");
+    await testEcsPayrollInBrowser(origin, cookies[1], { manualOnly: true });
+  } else {
+    await put("/manpower/ZZ-ABSENT", firstStaff);
+  }
+  const [manuallyAdded] = await call("/manpower");
+  assert.equal(manuallyAdded.profile.fullName, firstStaff.profile.fullName);
+  assert.equal(
+    manuallyAdded.profile.contractNumber,
+    firstStaff.profile.contractNumber,
+  );
+  assert.equal(manuallyAdded.effectiveFrom, firstStaff.effectiveFrom);
+  const manualContract = (await call("/dashboard")).contracts.find(
+    ({ number }) => number === firstStaff.profile.contractNumber,
+  );
+  assert.equal(manualContract.name, firstStaff.profile.contractNumber);
+  await put("/manpower/ZZ-ABSENT", firstStaff, 409);
+  assert.ok(
+    (await call("/audit")).entries.some(
+      ({ action, subject }) =>
+        action === "add manpower" && subject === "ZZ-ABSENT",
+    ),
+  );
   const absentAssignment = await pool.query(
     "SELECT * FROM ecs_payroll_assignments WHERE staff_id='ZZ-ABSENT'",
   );
   assert.equal(absentAssignment.rows[0].revision, 1);
   assert.equal(absentAssignment.rows[0].superseded, false);
+  console.log(
+    "PASS: Manual manpower creation from an empty Master List, assignment persistence, and duplicate protection.",
+  );
 
   await call("/access", { user: 0, status: 401 });
   await call("/access", { user: 6, status: 403 });
@@ -178,7 +211,7 @@ try {
   };
   await post("/import/preview", payload, 403, 5);
   const absent = await call("/manpower");
-  assert.equal(absent[0].profile.projectCode, "PR-LEGACY");
+  assert.equal(absent[0].profile.projectCode, "");
   const preview = await post("/import/preview", payload);
   assert.deepEqual(preview.counts, {
     new: 1,
@@ -1067,10 +1100,20 @@ try {
   );
   const migratedCycle = await post("/cycles", legacyCreate, 201);
   assert.equal(migratedCycle.contractNumber, legacyCreate.contractNumber);
+  assert.equal(migratedCycle.projectCode, "PR-LEGACY");
   assert.equal(migratedCycle.period, legacyCreate.period);
   assert.deepEqual(migratedCycle.config, legacyCreate.config);
+  assert.deepEqual(migratedCycle.state.roster, []);
+  const manualCycle = await post(
+    "/cycles",
+    {
+      ...legacyCreate,
+      contractNumber: firstStaff.profile.contractNumber,
+    },
+    201,
+  );
   assert.deepEqual(
-    migratedCycle.state.roster.map(({ staffId }) => staffId),
+    manualCycle.state.roster.map(({ staffId }) => staffId),
     ["ZZ-ABSENT"],
   );
   console.log(

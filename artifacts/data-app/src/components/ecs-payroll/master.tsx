@@ -367,7 +367,7 @@ function ManualForm({
   onSaved,
 }: {
   record?: MasterRecord;
-  onSaved: () => void;
+  onSaved: (staffId: string) => void;
 }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -398,7 +398,7 @@ function ManualForm({
           version: record?.version ?? null,
         },
       );
-      onSaved();
+      onSaved(profile.staffId);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -637,6 +637,12 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
           <p role="alert" className="p-6 text-sm text-destructive">
             {query.error.message}
           </p>
+        ) : !query.data?.length ? (
+          <p className="p-6 text-sm text-muted-foreground">
+            {canWrite
+              ? "The Master List is empty. Use Add manpower to enter your first staff record."
+              : "The Master List is empty."}
+          </p>
         ) : !rows?.length ? (
           <p className="p-6 text-sm text-muted-foreground">
             No matching manpower records.
@@ -769,7 +775,9 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
                 ? "Apply one date to the selected staff members’ current assignments. This date is used when creating new payroll rosters."
                 : editing === "import"
                   ? "Map columns from the first worksheet, then preview and confirm. Use the assignment start or change date for the payroll cut-off. Text dates can use YYYY-MM-DD or DD/MM/YYYY. Staff absent from the workbook and unmapped optional fields retain their existing values."
-                  : "The effective date applies to the assignment and profile used for future roster snapshots."}
+                  : editing === "new"
+                    ? "Enter a Staff ID, full name, Contract Number, and effective date. Saving registers a new Contract Number if needed."
+                    : "The effective date applies to the assignment and profile used for future roster snapshots."}
             </DialogDescription>
           </DialogHeader>
           {dateRecords ? (
@@ -792,7 +800,9 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
             editing && (
               <ManualForm
                 record={manualRecord}
-                onSaved={() => {
+                onSaved={(staffId) => {
+                  if (editing === "new")
+                    setNotice(`${staffId} was added to the Master List.`);
                   refresh();
                   setEditing(null);
                 }}
