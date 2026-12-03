@@ -264,6 +264,25 @@ export async function testEcsPayrollInBrowser(api, session) {
       "PASS: Chromium changes an effective date directly and applies a shared date to selected staff.",
     );
 
+    const deleteButton = 'button[aria-label="Delete BROWSER-NEW"]';
+    await click("Delete", deleteButton);
+    await hasText("Delete manpower record");
+    await click("Cancel", '[role="dialog"] button');
+    await click("Delete", deleteButton);
+    await click("Delete manpower", '[role="dialog"] button');
+    await hasText("BROWSER-NEW was removed from the Master List.");
+    await waitFor(
+      () =>
+        evaluate(`!document.querySelector(${JSON.stringify(deleteButton)})`),
+      "deleted staff row to disappear",
+    );
+    await click("Audit history", "a");
+    await click("remove manpower from master list", "summary span:first-child");
+    await hasText('"removedOn":');
+    console.log(
+      "PASS: Chromium cancels and confirms manpower deletion and shows its audit entry.",
+    );
+
     await click("Dashboard", 'nav[aria-label="ECS payroll"] a');
     await click("Create payroll cycle");
     async function setField(selector, value) {

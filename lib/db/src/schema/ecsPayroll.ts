@@ -34,7 +34,9 @@ export const ecsContracts = pgTable("ecs_payroll_contracts", {
 
 export const ecsManpower = pgTable("ecs_payroll_manpower", {
   staffId: text("staff_id").primaryKey(),
-  profile: jsonb("profile").$type<Manpower>().notNull(),
+  profile: jsonb("profile")
+    .$type<Manpower & { removedOn?: string }>()
+    .notNull(),
   effectiveFrom: date("effective_from").notNull(),
   version: integer("version").notNull().default(1),
 });

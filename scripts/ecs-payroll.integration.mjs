@@ -7,6 +7,7 @@ import { createServer } from "node:net";
 import { once } from "node:events";
 import { createRequire } from "node:module";
 import { createPayrollTestDatabase } from "./payroll-test-database.mjs";
+import { malaysiaToday } from "../lib/db/src/calendar.ts";
 
 const test = await createPayrollTestDatabase();
 const require = createRequire(
@@ -1198,6 +1199,122 @@ try {
   assert.deepEqual(await call(cyclePath), closedWorkspace);
   console.log(
     "PASS: Single and batch effective-date changes, assignment boundaries, audit, stale edits, and saved payroll rosters.",
+  );
+
+  const today = malaysiaToday();
+  const deleteContract = "DELETE-TEST";
+  const deleteRows = [
+    {
+      row: 2,
+      values: {
+        staffId: "DELETE-OLD",
+        fullName: "Delete Older Staff",
+        contractNumber: deleteContract,
+      },
+    },
+    {
+      row: 3,
+      values: {
+        staffId: "DELETE-TODAY",
+        fullName: "Delete Same-Day Staff",
+        contractNumber: deleteContract,
+      },
+    },
+  ];
+  for (const [index, row] of deleteRows.entries()) {
+    const workbook = {
+      rows: [row],
+      effectiveFrom: index ? today : "2025-01-01",
+    };
+    const reviewed = await post("/import/preview", workbook);
+    await post("/import/confirm", { ...workbook, token: reviewed.token });
+  }
+  const oldSnapshot = await post(
+    "/cycles",
+    { ...create, contractNumber: deleteContract },
+    201,
+  );
+  assert.deepEqual(
+    oldSnapshot.state.roster.map(({ staffId }) => staffId),
+    ["DELETE-OLD"],
+  );
+  const removalWorkbook = { rows: deleteRows, effectiveFrom: today };
+  const beforeRemovalPreview = await post("/import/preview", removalWorkbook);
+  const [oldRecord, sameDayRecord] = await lookup([
+    "DELETE-OLD",
+    "DELETE-TODAY",
+  ]);
+  await remove("/manpower/DELETE-OLD", { version: oldRecord.version }, 403, 4);
+  await remove("/manpower/DELETE-OLD", { version: oldRecord.version + 1 }, 409);
+  await remove("/manpower/DELETE-OLD", { version: oldRecord.version });
+  await remove("/manpower/DELETE-TODAY", { version: sameDayRecord.version });
+  await remove("/manpower/DELETE-OLD", { version: oldRecord.version }, 404);
+  assert.deepEqual(await lookup(["DELETE-OLD", "DELETE-TODAY"]), []);
+  await post(
+    "/import/confirm",
+    { ...removalWorkbook, token: beforeRemovalPreview.token },
+    409,
+  );
+  const removedPreview = await post("/import/preview", removalWorkbook);
+  assert.equal(removedPreview.counts.invalid, 2);
+  assert.match(removedPreview.rows[0].detail, /removed from the Master List/);
+  await put(
+    "/manpower/DELETE-OLD",
+    { profile: oldRecord.profile, version: null, effectiveFrom: today },
+    409,
+  );
+  assert.deepEqual(
+    (
+      await pool.query(
+        `
+    SELECT staff_id, effective_until::text, superseded
+    FROM ecs_payroll_assignments WHERE contract_number=$1 ORDER BY staff_id
+  `,
+        [deleteContract],
+      )
+    ).rows,
+    [
+      { staff_id: "DELETE-OLD", effective_until: today, superseded: false },
+      { staff_id: "DELETE-TODAY", effective_until: null, superseded: true },
+    ],
+  );
+  const pastCutoff = await post(
+    "/cycles",
+    { ...create, contractNumber: deleteContract, period: "2025-02" },
+    201,
+  );
+  const nextCutoff = await post(
+    "/cycles",
+    {
+      contractNumber: deleteContract,
+      period: today.slice(0, 7),
+      config: { ...config, cutoffStart: today, cutoffEnd: today },
+    },
+    201,
+  );
+  assert.deepEqual(pastCutoff.state.roster, oldSnapshot.state.roster);
+  assert.deepEqual(nextCutoff.state.roster, []);
+  assert.deepEqual(
+    (await call(`/cycles/${oldSnapshot.id}`)).cycle,
+    oldSnapshot,
+  );
+  assert.deepEqual(await call(cyclePath), closedWorkspace);
+  const removals = (await call("/audit")).entries.filter(
+    ({ action }) => action === "remove manpower from master list",
+  );
+  assert.deepEqual(
+    removals.map(({ subject, actorId, newValue }) => [
+      subject,
+      actorId,
+      newValue.removedOn,
+    ]),
+    [
+      ["DELETE-TODAY", 1, today],
+      ["DELETE-OLD", 1, today],
+    ],
+  );
+  console.log(
+    "PASS: Manpower deletion, permission and version checks, re-import protection, and preserved payroll history.",
   );
 
   if (process.argv.includes("--browser")) {

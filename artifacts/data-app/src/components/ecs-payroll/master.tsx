@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
-import { FileSpreadsheet, Pencil, Plus } from "lucide-react";
+import { FileSpreadsheet, Pencil, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
@@ -27,6 +27,7 @@ import {
 import {
   ActionForm,
   cellClass,
+  ErrorText,
   headingClass,
   selectClass,
   TextField,
@@ -536,9 +537,22 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
   const [editing, setEditing] = useState<
     MasterRecord | { dateRecords: MasterRecord[] } | "new" | "import" | null
   >(null);
+  const [removing, setRemoving] = useState<MasterRecord | null>(null);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState(new Set<string>());
-  const [dateResult, setDateResult] = useState("");
+  const [notice, setNotice] = useState("");
+  const removal = useMutation({
+    mutationFn: ({ profile, version }: MasterRecord) =>
+      ecsRequest(`/manpower/${encodeURIComponent(profile.staffId)}`, "DELETE", {
+        version,
+      }),
+    onSuccess: (_, record) => {
+      selectRecords([record], false);
+      refresh();
+      setNotice(`${record.profile.staffId} was removed from the Master List.`);
+      setRemoving(null);
+    },
+  });
   const editRecord = editing && typeof editing === "object" ? editing : null;
   const dateRecords =
     editRecord && "dateRecords" in editRecord ? editRecord.dateRecords : null;
@@ -611,9 +625,9 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
           </>
         )}
       </div>
-      {dateResult && (
+      {notice && (
         <p role="status" className="text-sm">
-          {dateResult}
+          {notice}
         </p>
       )}
       <Card className="overflow-auto">
@@ -703,13 +717,27 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
                     </td>
                     {canWrite && (
                       <td className={cellClass}>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setEditing(row)}
-                        >
-                          <Pencil className="size-4" /> Edit
-                        </Button>
+                        <div className="flex gap-1">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setEditing(row)}
+                          >
+                            <Pencil className="size-4" /> Edit
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-destructive"
+                            aria-label={`Delete ${p.staffId}`}
+                            onClick={() => {
+                              removal.reset();
+                              setRemoving(row);
+                            }}
+                          >
+                            <Trash2 className="size-4" /> Delete
+                          </Button>
+                        </div>
                       </td>
                     )}
                   </tr>
@@ -748,7 +776,7 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
             <EffectiveDateForm
               records={dateRecords}
               onSaved={(updated) => {
-                setDateResult(
+                setNotice(
                   updated === 0
                     ? "The selected effective dates are already set."
                     : `Effective date updated for ${updated} staff ${updated === 1 ? "member" : "members"}.`,
@@ -771,6 +799,42 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
               />
             )
           )}
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={removing !== null}
+        onOpenChange={(open) => {
+          if (!open && !removal.isPending) setRemoving(null);
+        }}
+      >
+        <DialogContent className="ecs-payroll-theme text-foreground">
+          <DialogHeader>
+            <DialogTitle>Delete manpower record</DialogTitle>
+            <DialogDescription>
+              Remove {removing?.profile.fullName} ({removing?.profile.staffId})
+              from the Master List and end their current assignment today.
+              Existing payroll cycles keep their saved rosters.
+            </DialogDescription>
+          </DialogHeader>
+          <ErrorText error={removal.error} />
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              variant="outline"
+              disabled={removal.isPending}
+              onClick={() => setRemoving(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={removal.isPending}
+              onClick={() => {
+                if (removing) removal.mutate(removing);
+              }}
+            >
+              {removal.isPending ? "Deleting…" : "Delete manpower"}
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
     </>

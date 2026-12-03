@@ -182,7 +182,7 @@ async function savePeople(
 
 function prepareImport(
   batch: Batch,
-  existing: MasterRecord[],
+  existing: (typeof ecsManpower.$inferSelect)[],
   actorId: number,
 ) {
   const byId = new Map(existing.map((row) => [row.profile.staffId, row]));
@@ -215,6 +215,9 @@ function prepareImport(
     if ((frequency.get(staffId) ?? 0) > 1) {
       kind = "duplicate";
       detail = "Staff ID appears more than once in this file";
+    } else if (previous?.profile.removedOn) {
+      kind = "invalid";
+      detail = "This Staff ID was removed from the Master List.";
     } else if (missing.length) {
       kind = "invalid";
       detail = `Missing ${missing.map((field) => masterFields[field]).join(", ")}`;
@@ -283,7 +286,11 @@ router.use("/manpower", requirePayrollOperator);
 router.use("/import", requirePayrollOperator, json({ limit: "16mb" }));
 router.get("/manpower", async (_req, res) => {
   res.json(
-    await db.select().from(ecsManpower).orderBy(asc(ecsManpower.staffId)),
+    await db
+      .select()
+      .from(ecsManpower)
+      .where(sql`${ecsManpower.profile}->>'removedOn' IS NULL`)
+      .orderBy(asc(ecsManpower.staffId)),
   );
 });
 
@@ -312,7 +319,8 @@ router.post(
         .where(inArray(ecsManpower.staffId, ids));
       const byId = new Map(people.map((person) => [person.staffId, person]));
       for (const { staffId, version } of records) {
-        if (byId.get(staffId)?.version !== version)
+        const person = byId.get(staffId);
+        if (person?.version !== version || person.profile.removedOn)
           throw new PayrollError(
             409,
             `${staffId} has changed. Refresh the Master List and try again.`,
@@ -451,6 +459,11 @@ router.put("/manpower/:staffId", async (req, res) => {
       .select()
       .from(ecsManpower)
       .where(eq(ecsManpower.staffId, staffId));
+    if (previous?.profile.removedOn)
+      throw new PayrollError(
+        409,
+        "This Staff ID was removed from the Master List.",
+      );
     if ((previous?.version ?? null) !== input.version) {
       throw new PayrollError(
         409,
@@ -475,6 +488,71 @@ router.put("/manpower/:staffId", async (req, res) => {
         input.effectiveFrom,
       );
     }
+  });
+  res.sendStatus(204);
+});
+
+router.delete("/manpower/:staffId", async (req, res) => {
+  const staffId = code.parse(req.params.staffId);
+  const { version } = z.object({ version: positiveId }).parse(req.body);
+  await db.transaction(async (tx) => {
+    await lockMaster(tx);
+    const [person] = await tx
+      .select()
+      .from(ecsManpower)
+      .where(eq(ecsManpower.staffId, staffId));
+    if (!person || person.profile.removedOn)
+      throw new PayrollError(
+        404,
+        "This Staff ID is no longer in the Master List.",
+      );
+    if (person.version !== version)
+      throw new PayrollError(
+        409,
+        "This record has changed. Refresh the Master List before deleting.",
+      );
+
+    await requireAssignmentRevisions(tx);
+    const removedOn = malaysiaToday();
+    // Same-day removals retain a superseded assignment with no eligible dates.
+    const [ended] = await tx
+      .update(ecsAssignments)
+      .set(
+        person.effectiveFrom < removedOn
+          ? { until: removedOn }
+          : { superseded: true },
+      )
+      .where(
+        and(
+          eq(ecsAssignments.staffId, staffId),
+          eq(ecsAssignments.from, person.effectiveFrom),
+          eq(ecsAssignments.contractNumber, person.profile.contractNumber),
+          isNull(ecsAssignments.until),
+          eq(ecsAssignments.superseded, false),
+        ),
+      )
+      .returning({ contractNumber: ecsAssignments.contractNumber });
+    if (!ended)
+      throw new PayrollError(
+        409,
+        "The current assignment could not be found. Check the assignment history before deleting.",
+      );
+
+    await tx
+      .update(ecsManpower)
+      .set({ profile: { ...person.profile, removedOn }, version: version + 1 })
+      .where(eq(ecsManpower.staffId, staffId));
+    await audit(
+      tx,
+      req.user!,
+      "remove manpower from master list",
+      staffId,
+      {
+        contractNumber: ended.contractNumber,
+        effectiveFrom: person.effectiveFrom,
+      },
+      { removedOn },
+    );
   });
   res.sendStatus(204);
 });
