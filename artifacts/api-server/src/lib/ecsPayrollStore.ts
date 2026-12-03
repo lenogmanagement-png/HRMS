@@ -2,6 +2,7 @@ import { db, ecsAudit, type PublicUser } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import type { ErrorRequestHandler, RequestHandler } from "express";
 import { logger } from "./logger";
+import { cachedReady } from "./schemaReady";
 import { z } from "zod/v4";
 
 export type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -63,6 +64,27 @@ export const requirePayrollOperator: RequestHandler = (req, _res, next) => {
 export async function lockMaster(tx: Transaction) {
   // Serializes assignment changes with collection of a cycle roster.
   await tx.execute(sql`SELECT pg_advisory_xact_lock(1702421, 1)`);
+}
+
+export async function requireAssignmentRevisions(tx: Transaction) {
+  const ready = await cachedReady(
+    "ecs-payroll:assignment-revisions",
+    async () => {
+      const result = await tx.execute(sql`
+      SELECT count(*) = 2 AS ready
+      FROM pg_attribute
+      WHERE attrelid = to_regclass('ecs_payroll_assignments')
+        AND attname IN ('revision', 'superseded')
+        AND NOT attisdropped
+    `);
+      return result.rows[0]?.ready === true;
+    },
+  );
+  if (!ready)
+    throw new PayrollError(
+      503,
+      "ECS payroll assignment storage needs an update. Ask your administrator to apply migration 20261203_ecs_assignment_revisions.sql.",
+    );
 }
 
 export function auditRecord(

@@ -21,7 +21,7 @@ async function waitFor(check, description) {
 }
 
 /** Runs the built UI in Chromium against the integration test's disposable API. */
-export async function testMasterImportInBrowser(api, session) {
+export async function testEcsPayrollInBrowser(api, session) {
   const { preview } = await import(require.resolve("vite"));
   const xlsx = require("xlsx");
   const dir = await mkdtemp(`${tmpdir()}/ecs-master-browser-`);
@@ -80,8 +80,25 @@ export async function testMasterImportInBrowser(api, session) {
     await once(socket, "open");
     let sequence = 0;
     const pending = new Map();
+    const cycleRequests = new Map();
+    const browserErrors = [];
     socket.addEventListener("message", ({ data }) => {
-      const { id, result, error } = JSON.parse(data);
+      const { id, result, error, method, params } = JSON.parse(data);
+      if (
+        method === "Network.requestWillBeSent" &&
+        params.request.method === "POST" &&
+        new URL(params.request.url).pathname === `/api${ecsPath}/cycles`
+      ) {
+        cycleRequests.set(params.requestId, {
+          body: JSON.parse(params.request.postData),
+        });
+      }
+      if (method === "Network.responseReceived") {
+        const request = cycleRequests.get(params.requestId);
+        if (request) request.status = params.response.status;
+      }
+      if (method === "Runtime.exceptionThrown")
+        browserErrors.push(params.exceptionDetails.text);
       const request = pending.get(id);
       if (!request) return;
       pending.delete(id);
@@ -201,6 +218,72 @@ export async function testMasterImportInBrowser(api, session) {
     await hasText('"unchanged": 2');
     console.log(
       "PASS: Chromium Excel mapping, preview, confirmation, repeat import and audit history",
+    );
+
+    await command("Network.enable");
+    await command("Runtime.enable");
+    await click("Dashboard", 'nav[aria-label="ECS payroll"] a');
+    await click("Create payroll cycle");
+    async function setField(selector, value) {
+      assert.ok(
+        await evaluate(`(() => {
+        const field = document.querySelector(${JSON.stringify(`[role="dialog"] ${selector}`)});
+        if (!field) return false;
+        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set;
+        setter.call(field, ${JSON.stringify(value)});
+        field.dispatchEvent(new Event(field.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+        return field.value === ${JSON.stringify(value)};
+      })()`),
+        selector,
+      );
+    }
+    await hasText("Existing contract");
+    await setField("select[required]", "ZZ-EXISTING");
+    await setField('input[type="month"]', "2025-12");
+    await setField('input[name="cutoffStart"]', "2025-12-03");
+    await setField('input[name="cutoffEnd"]', "2025-12-29");
+    await setField('input[name="deadline"]', "2026-01-02");
+    await setField('input[name="date-Basic Salary"]', "2026-01-05");
+    await setField('input[name="date-Overtime (OT)"]', "2026-01-08");
+    await setField('select[name="reviewerId"]', "2");
+    await setField('select[name="approverId"]', "3");
+    await click(
+      "Create payroll cycle",
+      '[role="dialog"] button[type="submit"]',
+    );
+    const request = await waitFor(
+      () => [...cycleRequests.values()].find(({ status }) => status),
+      "the cycle creation response",
+    );
+    assert.deepEqual(request.body, {
+      contractNumber: "ZZ-EXISTING",
+      period: "2025-12",
+      config: {
+        cutoffStart: "2025-12-03",
+        cutoffEnd: "2025-12-29",
+        deadline: "2026-01-02",
+        runTypes: ["Basic Salary", "Overtime (OT)"],
+        schedule: {
+          "Basic Salary": "2026-01-05",
+          "Overtime (OT)": "2026-01-08",
+        },
+        requiredDocs: [],
+        reviewerId: 2,
+        approverId: 3,
+      },
+    });
+    assert.equal(request.status, 201);
+    await waitFor(
+      () =>
+        evaluate(
+          `location.pathname.startsWith(${JSON.stringify(`${ecsPath}/cycle/`)})`,
+        ),
+      "navigation to the new cycle",
+    );
+    await hasText("Absent from workbook");
+    assert.deepEqual(browserErrors, []);
+    console.log(
+      "PASS: Chromium submits all cycle fields, receives HTTP 201, and opens the new roster.",
     );
   } finally {
     socket?.close();

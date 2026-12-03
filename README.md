@@ -270,7 +270,9 @@ Import the first worksheet of an XLSX, XLS, or CSV master list. Staff ID, full n
 
 Record timesheet receipt with a received date and an optional attachment. The submission rate uses timesheet receipts across the roster. For Basic Salary, confirm Payroll Inputs and Payroll Calculations Completed. For OT, complete the attendance and OT checks and record the attendance report. Resolve discrepancies before completing the run checklist. LOS calculates net payroll, provides a downloadable run summary, and rolls up costs on the dashboard. HR records summary review and approval as separate confirmations for each run. Assigned reviewer and approver information is displayed with the checklist. Payroll HR can confirm each run’s payment after its approval. Once all runs are approved, record payslip generation, review and issuance with the payslip document and resolve issues before closing the cycle. Review, correction and approval messages appear in **Payroll Task Tracker**, along with current due and overdue reminders for the cycle initiator. Existing cycles that already use cycle-level approval retain that approval history and workflow.
 
-Run `pnpm build` followed by `node scripts/ecs-payroll.integration.mjs` for the disposable PostgreSQL integration checks. Add `--browser` to run the Excel upload and re-import checks in Chromium.
+If cycle creation reports that ECS payroll assignment storage needs an update, apply the assignment revisions migration to the database used by that API. Existing cycles and their saved rosters remain accessible while the update is pending.
+
+Run `pnpm build` followed by `node scripts/ecs-payroll.integration.mjs` for the disposable PostgreSQL integration checks. Add `--browser` to test cycle creation, Excel upload and re-import in Chromium.
 
 ### ODOS contract names for document submissions
 

@@ -31,6 +31,7 @@ import {
   auditRecord,
   lockMaster,
   PayrollError,
+  requireAssignmentRevisions,
   requirePayrollOperator,
   type Transaction,
 } from "../lib/ecsPayrollStore";
@@ -71,6 +72,7 @@ async function savePeople(
   effectiveFrom: string,
 ) {
   if (updates.length === 0) return;
+  await requireAssignmentRevisions(tx);
   const contracts = new Map<string, typeof ecsContracts.$inferInsert>();
   for (const { profile } of updates) {
     if (contracts.has(profile.contractNumber)) continue;

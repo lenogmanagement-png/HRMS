@@ -17,12 +17,19 @@ const env = { ...process.env, APP_DATABASE_URL: test.url };
 const api = "/api/hr-administration/external/payroll-process-tracking";
 let server;
 try {
+  execFileSync("pnpm", ["--filter", "@workspace/db", "push-force"], {
+    env,
+    stdio: "pipe",
+  });
+  // Restore the original assignment schema in this empty disposable database.
+  await pool.query("DROP TABLE ecs_payroll_assignments");
   await pool.query(
     await readFile("lib/db/migrations/20261202_ecs_payroll.sql", "utf8"),
   );
   await pool.query(`
     INSERT INTO ecs_payroll_contracts (number, name, project_code, defaults)
-      VALUES ('ZZ-EXISTING', 'Existing contract', 'PR-LEGACY', '{}');
+      VALUES ('ZZ-EXISTING', 'Existing contract', 'PR-LEGACY',
+        '{"runTypes":["Basic Salary","Overtime (OT)"],"requiredDocs":[],"reviewerId":null,"approverId":null}');
     INSERT INTO ecs_payroll_manpower (staff_id, effective_from, profile)
       VALUES ('ZZ-ABSENT', '2025-01-01',
         '{"staffId":"ZZ-ABSENT","fullName":"Absent from workbook","identity":"","contractNumber":"ZZ-EXISTING","projectCode":"PR-LEGACY","position":"","department":"","employmentStatus":"Active","joined":null,"left":null}');
@@ -34,17 +41,6 @@ try {
     "lib/db/migrations/20261203_ecs_assignment_revisions.sql",
     "utf8",
   );
-  await pool.query(assignmentMigration);
-  await pool.query(assignmentMigration);
-  const absentAssignment = await pool.query(
-    "SELECT * FROM ecs_payroll_assignments WHERE staff_id='ZZ-ABSENT'",
-  );
-  assert.equal(absentAssignment.rows[0].revision, 1);
-  assert.equal(absentAssignment.rows[0].superseded, false);
-  execFileSync("pnpm", ["--filter", "@workspace/db", "push-force"], {
-    env,
-    stdio: "pipe",
-  });
   const probe = createServer();
   await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
   const port = probe.address().port;
@@ -115,6 +111,31 @@ try {
     call(path, { method: "PUT", body, status, user });
   const post = (path, body, status = 200, user = 1) =>
     call(path, { method: "POST", body, status, user });
+
+  const legacyCreate = {
+    contractNumber: "ZZ-EXISTING",
+    period: "2025-11",
+    config: {
+      cutoffStart: "2025-11-01",
+      cutoffEnd: "2025-11-30",
+      deadline: "2025-12-02",
+      runTypes: ["Basic Salary", "Overtime (OT)"],
+      schedule: { "Basic Salary": "2025-12-05", "Overtime (OT)": "2025-12-09" },
+      requiredDocs: [],
+      reviewerId: 2,
+      approverId: 3,
+    },
+  };
+  const migrationError = await post("/cycles", legacyCreate, 503);
+  assert.match(migrationError.error, /20261203_ecs_assignment_revisions\.sql/);
+  assert.deepEqual((await call("/dashboard")).cycles, []);
+  await pool.query(assignmentMigration);
+  await pool.query(assignmentMigration);
+  const absentAssignment = await pool.query(
+    "SELECT * FROM ecs_payroll_assignments WHERE staff_id='ZZ-ABSENT'",
+  );
+  assert.equal(absentAssignment.rows[0].revision, 1);
+  assert.equal(absentAssignment.rows[0].superseded, false);
 
   await call("/access", { user: 0, status: 401 });
   await call("/access", { user: 6, status: 403 });
@@ -1043,10 +1064,21 @@ try {
   console.log(
     "PASS: Tracker deletion confirmation, closed-tracker restriction, atomic cleanup and preservation of master records and other cycles.",
   );
+  const migratedCycle = await post("/cycles", legacyCreate, 201);
+  assert.equal(migratedCycle.contractNumber, legacyCreate.contractNumber);
+  assert.equal(migratedCycle.period, legacyCreate.period);
+  assert.deepEqual(migratedCycle.config, legacyCreate.config);
+  assert.deepEqual(
+    migratedCycle.state.roster.map(({ staffId }) => staffId),
+    ["ZZ-ABSENT"],
+  );
+  console.log(
+    "PASS: Cycle creation reports missing assignment storage and succeeds with the same payload after migration.",
+  );
   if (process.argv.includes("--browser")) {
-    const { testMasterImportInBrowser } =
+    const { testEcsPayrollInBrowser } =
       await import("./ecs-payroll.browser.mjs");
-    await testMasterImportInBrowser(origin, cookies[1]);
+    await testEcsPayrollInBrowser(origin, cookies[1]);
     assert.deepEqual(await call(cyclePath), closedWorkspace);
     assert.deepEqual(
       (await call("/manpower")).filter(

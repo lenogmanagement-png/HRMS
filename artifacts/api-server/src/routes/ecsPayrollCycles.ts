@@ -48,6 +48,7 @@ import {
   isPayrollOperator,
   lockMaster,
   PayrollError,
+  requireAssignmentRevisions,
   requirePayrollOperator,
   type Transaction,
 } from "../lib/ecsPayrollStore";
@@ -128,6 +129,7 @@ export async function snapshotRoster(
   contractNumber: string,
   config: CycleConfig,
 ): Promise<RosterMember[]> {
+  await requireAssignmentRevisions(tx);
   const assignments = await tx
     .select()
     .from(ecsAssignments)
