@@ -134,6 +134,7 @@ export async function snapshotRoster(
     .where(
       and(
         eq(ecsAssignments.contractNumber, contractNumber),
+        eq(ecsAssignments.superseded, false),
         lte(ecsAssignments.from, config.cutoffEnd),
         or(
           isNull(ecsAssignments.until),

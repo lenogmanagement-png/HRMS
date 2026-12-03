@@ -20,6 +20,27 @@ try {
   await pool.query(
     await readFile("lib/db/migrations/20261202_ecs_payroll.sql", "utf8"),
   );
+  await pool.query(`
+    INSERT INTO ecs_payroll_contracts (number, name, project_code, defaults)
+      VALUES ('ZZ-EXISTING', 'Existing contract', 'PR-LEGACY', '{}');
+    INSERT INTO ecs_payroll_manpower (staff_id, effective_from, profile)
+      VALUES ('ZZ-ABSENT', '2025-01-01',
+        '{"staffId":"ZZ-ABSENT","fullName":"Absent from workbook","identity":"","contractNumber":"ZZ-EXISTING","projectCode":"PR-LEGACY","position":"","department":"","employmentStatus":"Active","joined":null,"left":null}');
+    INSERT INTO ecs_payroll_assignments (staff_id, effective_from, contract_number, profile)
+      SELECT staff_id, effective_from, 'ZZ-EXISTING', profile - 'identity'
+      FROM ecs_payroll_manpower;
+  `);
+  const assignmentMigration = await readFile(
+    "lib/db/migrations/20261203_ecs_assignment_revisions.sql",
+    "utf8",
+  );
+  await pool.query(assignmentMigration);
+  await pool.query(assignmentMigration);
+  const absentAssignment = await pool.query(
+    "SELECT * FROM ecs_payroll_assignments WHERE staff_id='ZZ-ABSENT'",
+  );
+  assert.equal(absentAssignment.rows[0].revision, 1);
+  assert.equal(absentAssignment.rows[0].superseded, false);
   execFileSync("pnpm", ["--filter", "@workspace/db", "push-force"], {
     env,
     stdio: "pipe",
@@ -115,7 +136,7 @@ try {
         values: {
           staffId: "DUP",
           fullName: "Duplicate A",
-          contractNumber: "CTR-1",
+          contractNumber: "ANOTHER-CONTRACT",
         },
       },
       {
@@ -134,29 +155,43 @@ try {
     ],
   };
   await post("/import/preview", payload, 403, 5);
+  const absent = await call("/manpower");
+  assert.equal(absent[0].profile.projectCode, "PR-LEGACY");
   const preview = await post("/import/preview", payload);
   assert.deepEqual(preview.counts, {
     new: 1,
     updated: 0,
+    unchanged: 0,
     duplicate: 2,
     invalid: 2,
   });
   assert.equal(preview.rows[0].contractNumber, "CTR-1");
   assert.equal(Object.hasOwn(preview.rows[0], "projectCode"), false);
   assert.equal(preview.rows.at(-1).detail, "Missing Contract Number");
-  assert.deepEqual(await call("/manpower"), []);
+  assert.deepEqual(await call("/manpower"), absent);
   await post("/import/confirm", { ...payload, token: randomUUID() }, 409);
   await post("/import/confirm", { ...payload, token: preview.token }, 409, 7);
   await post("/import/confirm", { ...payload, token: preview.token });
   await post("/import/confirm", { ...payload, token: preview.token }, 409);
-  const [person] = await call("/manpower");
+  const initialMaster = await call("/manpower");
+  const [person] = initialMaster;
   assert.equal(person.profile.staffId, "0001");
   assert.equal(person.profile.projectCode, "");
+  const repeated = await post("/import/preview", payload);
+  assert.deepEqual(repeated.counts, {
+    new: 0,
+    updated: 0,
+    unchanged: 1,
+    duplicate: 2,
+    invalid: 2,
+  });
+  await post("/import/confirm", { ...payload, token: repeated.token });
+  assert.deepEqual(await call("/manpower"), initialMaster);
+  assert.deepEqual((await call("/audit")).entries[0].newValue, repeated.counts);
   await put("/manpower/0001", {
     profile: {
       ...person.profile,
       position: "Technician",
-      projectCode: "PR-STAFF",
     },
     version: 1,
     effectiveFrom: "2025-02-01",
@@ -170,7 +205,7 @@ try {
   assert.equal(
     (
       await pool.query(
-        "SELECT count(*)::int AS count FROM ecs_payroll_assignments",
+        "SELECT count(*)::int AS count FROM ecs_payroll_assignments WHERE staff_id='0001'",
       )
     ).rows[0].count,
     2,
@@ -655,6 +690,7 @@ try {
   await act(payslip("Reviewed", null, payslipDoc), { status: 409 });
   assert.equal((await call("/dashboard?status=Closed")).summary.completed, 1);
   const closed = current;
+  const closedWorkspace = await call(cyclePath);
   const transfer = {
     effectiveFrom: "2025-03-01",
     rows: [
@@ -672,10 +708,10 @@ try {
   const transferPreview = await post("/import/preview", transfer);
   assert.equal(transferPreview.counts.updated, 1);
   await post("/import/confirm", { ...transfer, token: transferPreview.token });
-  assert.deepEqual((await call(cyclePath)).cycle, closed);
+  assert.deepEqual(await call(cyclePath), closedWorkspace);
   const [transferred] = await call("/manpower");
   assert.equal(transferred.profile.position, "Technician");
-  assert.equal(transferred.profile.projectCode, "PR-STAFF");
+  assert.equal(transferred.profile.projectCode, "");
   const { contracts } = await call("/dashboard");
   assert.deepEqual(
     contracts.find(({ number }) => number === "CTR-1"),
@@ -698,8 +734,88 @@ try {
     transferredCycle.state.roster.map(({ staffId }) => staffId),
     ["0001"],
   );
+  const sameDay = {
+    ...transfer,
+    rows: [
+      {
+        row: 2,
+        values: { ...transfer.rows[0].values, contractNumber: "CTR-3" },
+      },
+      {
+        row: 3,
+        values: {
+          staffId: "NEW-STAFF",
+          fullName: "New Starter",
+          contractNumber: "CTR-3",
+        },
+      },
+    ],
+  };
+  const sameDayPreview = await post("/import/preview", sameDay);
+  assert.equal(sameDayPreview.counts.updated, 1);
+  assert.equal(sameDayPreview.counts.new, 1);
+  assert.match(sameDayPreview.rows[0].detail, /previously CTR-2/);
+  await post("/import/confirm", { ...sameDay, token: sameDayPreview.token });
+  const correctedCycle = await post(
+    "/cycles",
+    {
+      contractNumber: "CTR-3",
+      period: "2025-03",
+      config: transferredCycle.config,
+    },
+    201,
+  );
+  assert.deepEqual(
+    correctedCycle.state.roster.map(({ staffId }) => staffId),
+    ["0001", "NEW-STAFF"],
+  );
+  const formerCycle = await post(
+    "/cycles",
+    {
+      contractNumber: "CTR-2",
+      period: "2025-04",
+      config: { ...config, cutoffStart: "2025-04-01", cutoffEnd: "2025-04-30" },
+    },
+    201,
+  );
+  assert.deepEqual(formerCycle.state.roster, []);
+  assert.deepEqual(
+    (await call(`/cycles/${transferredCycle.id}`)).cycle,
+    transferredCycle,
+  );
+  assert.deepEqual(await call(cyclePath), closedWorkspace);
+  const assignmentHistory = await pool.query(`
+    SELECT contract_number, superseded, effective_until::text
+    FROM ecs_payroll_assignments WHERE staff_id='0001'
+    ORDER BY effective_from, revision
+  `);
+  assert.deepEqual(assignmentHistory.rows, [
+    {
+      contract_number: "CTR-1",
+      superseded: false,
+      effective_until: "2025-02-01",
+    },
+    {
+      contract_number: "CTR-1",
+      superseded: false,
+      effective_until: "2025-03-01",
+    },
+    { contract_number: "CTR-2", superseded: true, effective_until: null },
+    { contract_number: "CTR-3", superseded: false, effective_until: null },
+  ]);
+  assert.deepEqual(
+    (await call("/manpower")).filter(
+      ({ profile }) => profile.staffId === "ZZ-ABSENT",
+    ),
+    absent,
+  );
+  const latestImport = (await call("/audit")).entries[0];
+  assert.equal(latestImport.action, "confirm manpower import");
+  assert.equal(latestImport.actorId, 1);
+  assert.ok(Number.isFinite(Date.parse(latestImport.at)));
+  assert.deepEqual(latestImport.newValue, sameDayPreview.counts);
   console.log(
-    "PASS: Phase 5 separate payments, authorised exceptions, payslip privacy, issue resolution, closure and closed-cycle immutability",
+    "PASS: Phase 5 payments and closure, same-date transfer history, absent staff, audit totals and unchanged payroll workspaces",
   );
 
   await call("/audit", { user: 2, status: 403 });
@@ -744,6 +860,26 @@ try {
   const largePreview = await post("/import/preview", largeImport);
   assert.equal(largePreview.counts.new, 1005);
   const importBody = { ...largeImport, token: largePreview.token };
+  await pool.query(`
+    ALTER TABLE ecs_payroll_manpower ADD CONSTRAINT qa_reject_final_chunk
+    CHECK (staff_id <> 'BULK-1000')
+  `);
+  await post("/import/confirm", importBody, 500);
+  const rolledBack = await pool.query(`
+    SELECT (SELECT count(*)::int FROM ecs_payroll_manpower WHERE staff_id LIKE 'BULK-%') AS people,
+      (SELECT count(*)::int FROM ecs_payroll_assignments WHERE contract_number='BULK-CONTRACT') AS assignments,
+      (SELECT count(*)::int FROM ecs_payroll_contracts WHERE number='BULK-CONTRACT') AS contracts,
+      (SELECT count(*)::int FROM ecs_payroll_audit WHERE subject LIKE 'BULK-%') AS audit
+  `);
+  assert.deepEqual(rolledBack.rows[0], {
+    people: 0,
+    assignments: 0,
+    contracts: 0,
+    audit: 0,
+  });
+  await pool.query(
+    "ALTER TABLE ecs_payroll_manpower DROP CONSTRAINT qa_reject_final_chunk",
+  );
   const confirmations = await Promise.all(
     Array.from({ length: 2 }, () =>
       fetch(origin + api + "/import/confirm", {
@@ -907,6 +1043,18 @@ try {
   console.log(
     "PASS: Tracker deletion confirmation, closed-tracker restriction, atomic cleanup and preservation of master records and other cycles.",
   );
+  if (process.argv.includes("--browser")) {
+    const { testMasterImportInBrowser } =
+      await import("./ecs-payroll.browser.mjs");
+    await testMasterImportInBrowser(origin, cookies[1]);
+    assert.deepEqual(await call(cyclePath), closedWorkspace);
+    assert.deepEqual(
+      (await call("/manpower")).filter(
+        ({ profile }) => profile.staffId === "ZZ-ABSENT",
+      ),
+      absent,
+    );
+  }
 } finally {
   if (server && server.exitCode === null) {
     server.kill();

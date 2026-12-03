@@ -19,15 +19,12 @@ export const masterFields = {
   position: "Position",
   department: "Department",
   contractNumber: "Contract Number",
-  projectCode: "Project Code",
   employmentStatus: "Employment Status",
   joined: "Date Joined",
   left: "Last Working Date",
 } as const;
 export type MasterField = keyof typeof masterFields;
-export const masterImportFields = (
-  Object.keys(masterFields) as MasterField[]
-).filter((field) => field !== "projectCode");
+export const masterFieldKeys = Object.keys(masterFields) as MasterField[];
 export const requiredMasterFields: MasterField[] = [
   "staffId",
   "fullName",
@@ -41,7 +38,6 @@ export const manpowerSchema = z
     position: textField.default(""),
     department: textField.default(""),
     contractNumber: code,
-    projectCode: normalizedCode.default(""),
     employmentStatus: z.enum(["Active", "Inactive"]).default("Active"),
     joined: date.nullable().default(null),
     left: date.nullable().default(null),
@@ -50,7 +46,7 @@ export const manpowerSchema = z
     path: ["left"],
     message: "Last working date must be on or after date joined",
   });
-export type Manpower = z.infer<typeof manpowerSchema>;
+export type Manpower = z.infer<typeof manpowerSchema> & { projectCode: string };
 
 export const runTypes = ["Basic Salary", "Overtime (OT)"] as const;
 export type RunType = (typeof runTypes)[number];
@@ -584,7 +580,12 @@ export type MasterRecord = {
   effectiveFrom: string;
   version: number;
 };
-export type ImportKind = "new" | "updated" | "duplicate" | "invalid";
+export type ImportKind =
+  | "new"
+  | "updated"
+  | "unchanged"
+  | "duplicate"
+  | "invalid";
 export type ImportPreview = {
   rows: {
     row: number;

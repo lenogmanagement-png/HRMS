@@ -15,10 +15,11 @@ import { Input } from "@/components/ui/input";
 import { malaysiaToday } from "@workspace/db/calendar";
 import {
   ecsPath,
+  masterFieldKeys,
   masterFields,
-  masterImportFields,
   manpowerSchema,
   requiredMasterFields,
+  type ImportKind,
   type ImportPreview,
   type MasterField,
   type MasterRecord,
@@ -26,7 +27,6 @@ import {
 import { cellClass, headingClass, selectClass } from "./shared";
 import { ecsKey, ecsRequest } from "@/lib/ecs-payroll-api";
 
-export const fields = Object.keys(masterFields) as MasterField[];
 const dateFields = new Set<MasterField>(["joined", "left"]);
 const statusAliases: Record<string, string> = {
   active: "Active",
@@ -42,18 +42,20 @@ const aliases: Partial<Record<MasterField, string[]>> = {
   fullName: ["Name", "Employee Name", "Manpower Name"],
   identity: ["NRIC", "Passport", "IC Number", "NRIC No"],
   contractNumber: ["Contract No", "Contract", "Contract #"],
-  projectCode: ["Project"],
   employmentStatus: ["Status"],
   joined: ["Join Date", "Joining Date"],
   left: ["Resignation Date", "End Date"],
 };
 const normalizeHeader = (value: string) =>
   value.toLowerCase().replace(/[^a-z0-9]/g, "");
-const projectHeaders = new Set(
-  [masterFields.projectCode, ...(aliases.projectCode ?? [])].map(
-    normalizeHeader,
-  ),
-);
+const projectHeaders = new Set(["project", "projectcode"]);
+const importLabels: Record<ImportKind, string> = {
+  new: "New",
+  updated: "Updated",
+  unchanged: "Unchanged",
+  duplicate: "Potential duplicate",
+  invalid: "Missing or invalid",
+};
 function importDate(value: string) {
   const local = value.match(/^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$/);
   if (local)
@@ -113,7 +115,7 @@ function ImportForm({ onSaved }: { onSaved: () => void }) {
       const labels = header.map((value) => String(value).trim());
       const lookup = labels.map(normalizeHeader);
       const guessed: typeof mapping = {};
-      for (const field of masterImportFields) {
+      for (const field of masterFieldKeys) {
         const names = [
           masterFields[field],
           field,
@@ -159,9 +161,10 @@ function ImportForm({ onSaved }: { onSaved: () => void }) {
         );
       }
       const payload = rows.flatMap((row, index) => {
-        if (!row.some((value) => String(value).trim())) return [];
+        if (!columns.some((column) => String(row[column] ?? "").trim()))
+          return [];
         const values = Object.fromEntries(
-          masterImportFields.flatMap((field) => {
+          masterFieldKeys.flatMap((field) => {
             const column = mapping[field];
             if (column === undefined) return [];
             const value = String(row[column] ?? "").trim();
@@ -176,6 +179,8 @@ function ImportForm({ onSaved }: { onSaved: () => void }) {
         );
         return [{ row: index + 2, values }];
       });
+      if (!payload.length)
+        throw new Error("No manpower rows contain data in the mapped columns.");
       const result = await ecsRequest<ImportPreview>(
         `/import/${confirm ? "confirm" : "preview"}`,
         "POST",
@@ -227,7 +232,7 @@ function ImportForm({ onSaved }: { onSaved: () => void }) {
               }}
             />
           </label>
-          {masterImportFields.map((field) => (
+          {masterFieldKeys.map((field) => (
             <label key={field} className="space-y-1 text-sm">
               {masterFields[field]}
               {requiredMasterFields.includes(field) ? " *" : ""}
@@ -264,9 +269,9 @@ function ImportForm({ onSaved }: { onSaved: () => void }) {
         <div className="space-y-2">
           <div className="flex flex-wrap gap-3 text-sm" aria-live="polite">
             {committed && <strong>Import saved.</strong>}
-            {Object.entries(preview.counts).map(([kind, count]) => (
-              <span key={kind} className="capitalize">
-                {kind} {count}
+            {(Object.keys(importLabels) as ImportKind[]).map((kind) => (
+              <span key={kind}>
+                {importLabels[kind]} {preview.counts[kind]}
               </span>
             ))}
           </div>
@@ -303,7 +308,7 @@ function ImportForm({ onSaved }: { onSaved: () => void }) {
                       <td className={cellClass}>{fullName}</td>
                       <td className={cellClass}>{contractNumber || "—"}</td>
                       <td className="min-w-48 px-4 py-2">
-                        <span className="capitalize">{kind}</span>
+                        <span>{importLabels[kind]}</span>
                         {detail && (
                           <p className="text-xs text-muted-foreground">
                             {detail}
@@ -331,10 +336,17 @@ function ImportForm({ onSaved }: { onSaved: () => void }) {
           {preview && (
             <Button
               type="button"
-              disabled={busy || !(preview.counts.new + preview.counts.updated)}
+              disabled={
+                busy ||
+                !(
+                  preview.counts.new +
+                  preview.counts.updated +
+                  preview.counts.unchanged
+                )
+              }
               onClick={() => void run(true)}
             >
-              Confirm valid changes
+              Confirm import
             </Button>
           )}
         </div>
@@ -360,7 +372,7 @@ function ManualForm({
     try {
       const profile = manpowerSchema.parse(
         Object.fromEntries(
-          fields.map((field) => [
+          masterFieldKeys.map((field) => [
             field,
             dateFields.has(field)
               ? form.get(field) || null
@@ -389,7 +401,7 @@ function ManualForm({
   return (
     <form onSubmit={submit} className="space-y-4">
       <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2">
-        {fields.map((field) => (
+        {masterFieldKeys.map((field) => (
           <label key={field} className="space-y-1 text-sm">
             {masterFields[field]}
             {requiredMasterFields.includes(field) ? " *" : ""}
@@ -449,7 +461,7 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
   >(null);
   const [search, setSearch] = useState("");
   const rows = query.data?.filter(({ profile }) =>
-    `${profile.staffId} ${profile.fullName} ${profile.contractNumber} ${profile.projectCode}`
+    `${profile.staffId} ${profile.fullName} ${profile.contractNumber}`
       .toLowerCase()
       .includes(search.trim().toLowerCase()),
   );
@@ -484,7 +496,7 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
       <Input
         className="max-w-sm"
         aria-label="Search manpower"
-        placeholder="Search name, Staff ID, contract or project"
+        placeholder="Search name, Staff ID or contract"
         value={search}
         onChange={(e) => setSearch(e.target.value)}
       />
@@ -506,8 +518,7 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
                 {[
                   "Staff ID",
                   "Full name",
-                  "Contract",
-                  "Project",
+                  "Contract Number",
                   "Position",
                   "Employment status",
                   "Effective from",
@@ -528,7 +539,6 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
                       p.staffId,
                       p.fullName,
                       p.contractNumber,
-                      p.projectCode,
                       p.position,
                       p.employmentStatus,
                       row.effectiveFrom,
@@ -572,7 +582,7 @@ export function EcsMaster({ canWrite }: { canWrite: boolean }) {
             </DialogTitle>
             <DialogDescription>
               {editing === "import"
-                ? "Map columns from the first worksheet, then preview and confirm. Use the assignment start or change date so the records appear in the right cut-off period. Text dates can use YYYY-MM-DD or DD/MM/YYYY. Unmapped optional fields retain existing values."
+                ? "Map columns from the first worksheet, then preview and confirm. Use the assignment start or change date for the payroll cut-off. Text dates can use YYYY-MM-DD or DD/MM/YYYY. Staff absent from the workbook and unmapped optional fields retain their existing values."
                 : "The effective date applies to the assignment and profile used for future roster snapshots."}
             </DialogDescription>
           </DialogHeader>

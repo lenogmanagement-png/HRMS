@@ -13,6 +13,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import type {
@@ -46,13 +47,21 @@ export const ecsAssignments = pgTable(
       .references(() => ecsManpower.staffId),
     from: date("effective_from").notNull(),
     until: date("effective_until"),
+    revision: integer("revision").notNull().default(1),
+    superseded: boolean("superseded").notNull().default(false),
     contractNumber: text("contract_number")
       .notNull()
       .references(() => ecsContracts.number),
     profile: jsonb("profile").$type<Omit<Manpower, "identity">>().notNull(),
   },
   (table) => [
-    primaryKey({ columns: [table.staffId, table.from] }),
+    primaryKey({
+      name: "ecs_payroll_assignments_pkey",
+      columns: [table.staffId, table.from, table.revision],
+    }),
+    uniqueIndex("ecs_payroll_assignment_current_date_idx")
+      .on(table.staffId, table.from)
+      .where(sql`NOT ${table.superseded}`),
     index("ecs_payroll_assignment_contract_idx").on(
       table.contractNumber,
       table.from,
