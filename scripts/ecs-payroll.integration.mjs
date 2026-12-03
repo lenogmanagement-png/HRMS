@@ -693,14 +693,32 @@ try {
     staffId: "0001",
     value: { status, issuedDate, documentId },
   });
+  const payslipChecklist = (generated, ...staffIds) => ({
+    action: "payslipChecklist",
+    entries: staffIds.map((staffId) => ({ staffId, generated })),
+  });
   await act(payslip("Issued", "2025-02-07"), { status: 409 });
-  await act(payslip("Generated"), { status: 400 });
+  await act(payslipChecklist(true, "0001"));
+  assert.deepEqual(current.state.payslips["0001"], {
+    status: "Generated",
+    issuedDate: null,
+    documentId: null,
+  });
   await act(payslip("Generated"), {
     attachment: { ...attachment, name: "qa-payslip.pdf" },
   });
   const payslipDoc = current.state.payslips["0001"].documentId;
   await act(payslip("Reviewed", null, payslipDoc));
   await act(payslip("Issued", "2025-02-07", payslipDoc));
+  await act(payslipChecklist(false, "0001"));
+  assert.deepEqual(current.state.payslips["0001"], {
+    status: "Issued",
+    issuedDate: "2025-02-07",
+    documentId: payslipDoc,
+    generated: false,
+  });
+  assert.equal((await call(cyclePath)).summary.payslips.generated, 0);
+  await act(payslipChecklist(true, "0001"));
   assert.ok(
     (await call(cyclePath)).documents.some(({ id }) => id === payslipDoc),
   );
@@ -743,6 +761,7 @@ try {
   assert.equal(current.state.workflow, "Closed");
   assert.equal(current.approvedVersion, approvedVersion);
   await act(payslip("Reviewed", null, payslipDoc), { status: 409 });
+  await act(payslipChecklist(false, "0001"), { status: 409 });
   assert.equal((await call("/dashboard?status=Closed")).summary.completed, 1);
   const closed = current;
   const closedWorkspace = await call(cyclePath);
@@ -1552,10 +1571,80 @@ try {
     "PASS: Removing a scheduled staff member cancels the future assignment and ends the preceding assignment on the removal date.",
   );
 
+  const payslipStaff = ["PAY-A", "PAY-B", "PAY-C"];
+  const payslipRoster = {
+    effectiveFrom: "2025-01-01",
+    rows: payslipStaff.map((staffId, index) => ({
+      row: index + 2,
+      values: {
+        staffId,
+        fullName: `Payslip Staff ${index + 1}`,
+        contractNumber: "PAYSLIP-CHECK",
+      },
+    })),
+  };
+  const payslipRosterPreview = await post("/import/preview", payslipRoster);
+  await post("/import/confirm", {
+    ...payslipRoster,
+    token: payslipRosterPreview.token,
+  });
+  let payslipCycle = await post(
+    "/cycles",
+    {
+      ...create,
+      contractNumber: "PAYSLIP-CHECK",
+      config: { ...config, runTypes: [basic] },
+    },
+    201,
+  );
+  const payslipPath = `/cycles/${payslipCycle.id}`;
+  async function updatePayslipCycle(command, status = 200, user = 1) {
+    const response = await post(
+      `${payslipPath}/actions`,
+      { version: payslipCycle.version, command },
+      status,
+      user,
+    );
+    if (status === 200) payslipCycle = response;
+  }
+  await updatePayslipCycle(payslipChecklist(true, "PAY-A"), 409);
+  await pool.query(
+    `
+    UPDATE ecs_payroll_cycles
+    SET state = jsonb_set(state, '{workflow}', '"Approved"')
+    WHERE id=$1
+  `,
+    [payslipCycle.id],
+  );
+  await updatePayslipCycle(payslipChecklist(true, "PAY-A"), 403, 2);
+  await updatePayslipCycle(payslipChecklist(true, "PAY-A", "0001"), 404);
+  await updatePayslipCycle(payslipChecklist(true, "PAY-A", "pay-a"), 400);
+  assert.deepEqual((await call(payslipPath)).cycle.state.payslips, {});
+  await updatePayslipCycle(payslipChecklist(true, "PAY-A", "PAY-B"));
+  assert.deepEqual((await call(payslipPath)).summary.payslips, {
+    expected: 3,
+    generated: 2,
+    issued: 0,
+  });
+  const payslipAudits = (await call(`/audit?cycle=${payslipCycle.id}`)).entries;
+  assert.deepEqual(
+    payslipAudits
+      .filter(({ action }) => action === "payslipChecklist")
+      .map(({ subject, actorId }) => [subject, actorId])
+      .sort(),
+    [
+      ["PAY-A", 1],
+      ["PAY-B", 1],
+    ],
+  );
+  await updatePayslipCycle(payslipChecklist(false, "PAY-A", "PAY-B"));
+
   if (process.argv.includes("--browser")) {
     const { testEcsPayrollInBrowser } =
       await import("./ecs-payroll.browser.mjs");
-    await testEcsPayrollInBrowser(origin, cookies[1]);
+    await testEcsPayrollInBrowser(origin, cookies[1], {
+      payslipCycleId: payslipCycle.id,
+    });
     assert.deepEqual(await call(cyclePath), closedWorkspace);
     assert.deepEqual(
       (await call("/manpower")).filter(
@@ -1563,7 +1652,32 @@ try {
       ),
       absent,
     );
+  } else {
+    await updatePayslipCycle(payslipChecklist(true, ...payslipStaff));
   }
+  const completedPayslips = await call(payslipPath);
+  assert.deepEqual(completedPayslips.summary.payslips, {
+    expected: 3,
+    generated: 3,
+    issued: 0,
+  });
+  assert.deepEqual(completedPayslips.documents, []);
+  payslipCycle = completedPayslips.cycle;
+  await updatePayslipCycle({
+    action: "payment",
+    type: basic,
+    value: basePayment,
+  });
+  await updatePayslipCycle({
+    action: "check",
+    key: "reconciliation",
+    value: { done: true, documentId: null, remarks: "" },
+  });
+  await updatePayslipCycle({ action: "close" });
+  assert.equal(payslipCycle.state.workflow, "Closed");
+  console.log(
+    "PASS: Contract-scoped payslip checklist saves individual and bulk confirmations, audits each change, and allows closure without an attachment.",
+  );
 } finally {
   if (server && server.exitCode === null) {
     server.kill();

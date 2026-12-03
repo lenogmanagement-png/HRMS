@@ -1,20 +1,18 @@
 import { useState } from "react";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { malaysiaToday } from "@workspace/db/calendar";
 import {
   emptyPayment,
-  emptyPayslip,
+  isPayslipGenerated,
   issueStates,
   issueTypes,
   paymentStatus,
-  payslipStates,
   postChecks,
   type CycleRollup,
   type Issue,
   type Payment,
-  type Payslip,
-  type RosterMember,
 } from "@workspace/db/ecs-payroll";
 import { fileAttachment } from "@/lib/ecs-payroll-api";
 import { AccountSelect } from "./configuration";
@@ -34,6 +32,7 @@ import {
 import {
   ActionForm,
   cellClass,
+  ErrorText,
   Field,
   formId,
   formString,
@@ -95,69 +94,143 @@ function PaymentEditor({
   );
 }
 
-function PayslipEditor({
-  stage,
-  close,
-  member,
-  payslip,
-}: EditorProps & { member: RosterMember; payslip: Payslip }) {
-  const [status, setStatus] = useState(payslip.status);
-  const available = payslipStates.slice(
-    0,
-    payslipStates.indexOf(payslip.status) + 2,
+function PayslipChecklist({ details, editable, save }: StageProps) {
+  const { contractNumber, state } = details.cycle;
+  const { roster, payslips } = state;
+  const [draft, setDraft] = useState<Map<string, boolean>>(new Map());
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const saved = (staffId: string) => isPayslipGenerated(payslips[staffId]);
+  const checked = (staffId: string) => draft.get(staffId) ?? saved(staffId);
+  const generated = roster.filter(({ staffId }) => checked(staffId)).length;
+  const hasPreviousDetails = roster.some(
+    ({ staffId }) =>
+      payslips[staffId]?.documentId || payslips[staffId]?.issuedDate,
   );
+  const entries = roster.flatMap(({ staffId }) =>
+    checked(staffId) === saved(staffId)
+      ? []
+      : [{ staffId, generated: checked(staffId) }],
+  );
+
+  function toggle(staffIds: string[], value: boolean) {
+    setDraft((previous) => {
+      const next = new Map(previous);
+      for (const staffId of staffIds) {
+        if (value === saved(staffId)) next.delete(staffId);
+        else next.set(staffId, value);
+      }
+      return next;
+    });
+  }
+
+  async function saveChecklist() {
+    setSaving(true);
+    setError(null);
+    try {
+      await save({ action: "payslipChecklist", entries });
+      setDraft(new Map());
+    } catch (error) {
+      setError(error);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
-    <ActionForm
-      label="Save payslip"
-      onSave={async (form) => {
-        await stage.save(
-          {
-            action: "payslip",
-            staffId: member.staffId,
-            value: {
-              status,
-              issuedDate: formString(form, "issuedDate") || null,
-              documentId: retainedFile(form, payslip.documentId),
-            },
-          },
-          await fileAttachment(form),
-        );
-        close();
-      }}
-    >
-      <Field label="Payslip status">
-        <select
-          className={selectClass}
-          value={status}
-          onChange={(event) =>
-            setStatus(event.target.value as Payslip["status"])
-          }
-        >
-          {available.map((value) => (
-            <option key={value}>{value}</option>
-          ))}
-        </select>
-      </Field>
-      {status === "Issued" && (
-        <TextField
-          label="Issued date"
-          name="issuedDate"
-          type="date"
-          max={malaysiaToday()}
-          value={payslip.issuedDate ?? ""}
-          required
-        />
+    <section aria-label="Payslip issuance" className="space-y-2 border-t pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold">Payslip issuance</h3>
+        {roster.length > 0 && (
+          <p className="text-sm text-muted-foreground" aria-live="polite">
+            {contractNumber} · {generated} of {roster.length} generated
+          </p>
+        )}
+      </div>
+      {roster.length ? (
+        <div className="overflow-auto">
+          <table className="w-full text-sm">
+            <thead className={headingClass}>
+              <tr>
+                <th scope="col" className={cellClass}>
+                  Staff ID
+                </th>
+                <th scope="col" className={cellClass}>
+                  Name
+                </th>
+                <th scope="col" className={cellClass}>
+                  <div className="flex items-center gap-2">
+                    {editable && (
+                      <Checkbox
+                        aria-label={`Toggle all generated payslips for contract ${contractNumber}`}
+                        checked={
+                          generated === roster.length ||
+                          (generated > 0 ? "indeterminate" : false)
+                        }
+                        disabled={saving}
+                        onCheckedChange={(value) =>
+                          toggle(
+                            roster.map(({ staffId }) => staffId),
+                            value === true,
+                          )
+                        }
+                      />
+                    )}
+                    Generated
+                  </div>
+                </th>
+                {hasPreviousDetails && (
+                  <th scope="col" className={cellClass}>
+                    Previous issuance details
+                  </th>
+                )}
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {roster.map(({ staffId, fullName }) => (
+                <tr key={staffId}>
+                  <td className={cellClass}>{staffId}</td>
+                  <td className={cellClass}>{fullName}</td>
+                  <td className={cellClass}>
+                    <Checkbox
+                      aria-label={`Payslip generated for ${fullName} (${staffId})`}
+                      checked={checked(staffId)}
+                      disabled={!editable || saving}
+                      onCheckedChange={(value) =>
+                        toggle([staffId], value === true)
+                      }
+                    />
+                  </td>
+                  {hasPreviousDetails && (
+                    <td className={cellClass}>
+                      {payslips[staffId]?.issuedDate}
+                      <DocumentLink
+                        details={details}
+                        id={payslips[staffId]?.documentId}
+                      />
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          No payslips are due for this roster.
+        </p>
       )}
-      <AttachmentField
-        details={stage.details}
-        id={payslip.documentId}
-        label="Payslip document"
-        required={
-          !!stage.details.cycle.state.processingRuns &&
-          status !== "Not Generated"
-        }
-      />
-    </ActionForm>
+      <ErrorText error={error} />
+      {editable && roster.length > 0 && (
+        <Button
+          size="sm"
+          disabled={saving || !entries.length}
+          onClick={() => void saveChecklist()}
+        >
+          {saving ? "Saving…" : "Save payslip checklist"}
+        </Button>
+      )}
+    </section>
   );
 }
 
@@ -265,9 +338,7 @@ export function PostPayroll({
     payments: config.runTypes.every(
       (type) => paymentStatus(state.payments[type]) === "Paid",
     ),
-    payslips: state.roster.every(
-      ({ staffId }) => state.payslips[staffId]?.status === "Issued",
-    ),
+    payslips: summary.payslips.generated === summary.payslips.expected,
     issues: Object.values(state.issues).every(
       (issue) => issue.status === "Resolved",
     ),
@@ -353,83 +424,7 @@ export function PostPayroll({
         )}
         {approved && details.operator && (
           <>
-            <h3 className="border-t pt-4 text-sm font-semibold">
-              Payslip issuance
-            </h3>
-            {state.roster.length ? (
-              <div className="overflow-auto">
-                <table className="w-full text-sm">
-                  <thead className={headingClass}>
-                    <tr>
-                      {[
-                        "Staff ID",
-                        "Name",
-                        "Payslip status",
-                        "Issuance date",
-                        "Document",
-                        ...(editable ? ["Actions"] : []),
-                      ].map((label) => (
-                        <th key={label} className={cellClass}>
-                          {label}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {state.roster.map((member) => {
-                      const payslip =
-                        state.payslips[member.staffId] ?? emptyPayslip;
-                      return (
-                        <tr key={member.staffId}>
-                          <td className={cellClass}>{member.staffId}</td>
-                          <td className={cellClass}>{member.fullName}</td>
-                          <td className={cellClass}>
-                            <Status value={payslip.status} />
-                          </td>
-                          <td className={cellClass}>
-                            {payslip.issuedDate ?? "—"}
-                          </td>
-                          <td className={cellClass}>
-                            <DocumentLink
-                              details={details}
-                              id={payslip.documentId}
-                            />
-                          </td>
-                          {editable && (
-                            <td className={cellClass}>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                aria-label={`Update payslip for ${member.fullName}`}
-                                onClick={() =>
-                                  setEditor({
-                                    title: `Payslip · ${member.fullName}`,
-                                    form: (
-                                      <PayslipEditor
-                                        stage={stage}
-                                        close={close}
-                                        member={member}
-                                        payslip={payslip}
-                                      />
-                                    ),
-                                  })
-                                }
-                              >
-                                Update
-                              </Button>
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                No payslips are due for this roster.
-              </p>
-            )}
+            <PayslipChecklist {...stage} />
             <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-4">
               <h3 className="text-sm font-semibold">Payroll issue register</h3>
               {editable && (

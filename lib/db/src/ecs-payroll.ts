@@ -92,7 +92,7 @@ export const processingChecks = {
 } as const;
 export const postChecks = {
   payments: "Required payment runs complete",
-  payslips: "Payslips issued",
+  payslips: "Payslips generated",
   issues: "Payroll issues resolved",
   reconciliation: "Post-payroll checks completed",
 } as const;
@@ -372,6 +372,18 @@ export const commandSchema = z.discriminatedUnion("action", [
     value: payslipSchema,
   }),
   z.object({
+    action: z.literal("payslipChecklist"),
+    entries: z
+      .array(z.object({ staffId: code, generated: z.boolean() }))
+      .min(1)
+      .refine(
+        (entries) =>
+          new Set(entries.map(({ staffId }) => staffId)).size ===
+          entries.length,
+        "Include each Staff ID once",
+      ),
+  }),
+  z.object({
     action: z.literal("issue"),
     id: z.uuid().optional(),
     value: issueSchema,
@@ -387,7 +399,7 @@ export type ManpowerInputs = {
   entries: Record<string, ManpowerInput>;
   noInputRequired: boolean;
 };
-export type Payslip = z.infer<typeof payslipSchema>;
+export type Payslip = z.infer<typeof payslipSchema> & { generated?: boolean };
 export type Issue = z.infer<typeof issueSchema>;
 export type RunCalculation = z.infer<typeof calculationSchema>;
 export type Discrepancy = z.infer<typeof discrepancySchema>;
@@ -574,6 +586,11 @@ export const emptyPayslip: Payslip = {
   issuedDate: null,
   documentId: null,
 };
+export function isPayslipGenerated(payslip?: Payslip) {
+  return (
+    payslip?.generated ?? (!!payslip && payslip.status !== "Not Generated")
+  );
+}
 
 export type MasterRecord = {
   profile: Manpower;
@@ -667,7 +684,7 @@ export type CycleRollup = {
     overdue: number;
     submissionRate: number;
   };
-  payslips: { expected: number; issued: number };
+  payslips: { expected: number; generated: number; issued: number };
   payments: Partial<Record<RunType, ReturnType<typeof paymentStatus>>>;
   runWorkflows?: Partial<
     Record<RunType, ProcessingRun["workflow"] | "On Hold">
@@ -788,9 +805,13 @@ export function rollup(cycle: Cycle, today: string): CycleRollup {
   const lateRuns = unpaidRuns.filter(
     (type) => today > (config.schedule[type] ?? config.deadline),
   );
-  const unissuedPayslips = state.roster.filter(
-    ({ staffId }) => state.payslips[staffId]?.status !== "Issued",
+  const generatedPayslips = state.roster.filter(({ staffId }) =>
+    isPayslipGenerated(state.payslips[staffId]),
   ).length;
+  const issuedPayslips = state.roster.filter(
+    ({ staffId }) => state.payslips[staffId]?.status === "Issued",
+  ).length;
+  const pendingPayslips = total - generatedPayslips;
   const unresolvedIssues = Object.values(state.issues).filter(
     (issue) => issue.status !== "Resolved",
   ).length;
@@ -798,7 +819,7 @@ export function rollup(cycle: Cycle, today: string): CycleRollup {
     ? progress(
         [
           !unpaidRuns.length || !!state.exceptions.payments,
-          !unissuedPayslips || !!state.exceptions.payslips,
+          !pendingPayslips || !!state.exceptions.payslips,
           !unresolvedIssues || !!state.exceptions.issues,
           checked("reconciliation") || !!state.exceptions.reconciliation,
         ],
@@ -856,10 +877,10 @@ export function rollup(cycle: Cycle, today: string): CycleRollup {
           urgent: lateRuns.includes(type),
         });
     if (approved) {
-      if (unissuedPayslips && !state.exceptions.payslips)
+      if (pendingPayslips && !state.exceptions.payslips)
         tasks.push({
           section: "post",
-          label: `${unissuedPayslips} payslip${unissuedPayslips === 1 ? "" : "s"} awaiting issuance`,
+          label: `${pendingPayslips} payslip${pendingPayslips === 1 ? "" : "s"} awaiting generation confirmation`,
           urgent: false,
         });
       if (unresolvedIssues && !state.exceptions.issues)
@@ -994,7 +1015,11 @@ export function rollup(cycle: Cycle, today: string): CycleRollup {
     workflow: state.workflow,
     tasks,
     payments,
-    payslips: { expected: total, issued: total - unissuedPayslips },
+    payslips: {
+      expected: total,
+      generated: generatedPayslips,
+      issued: issuedPayslips,
+    },
     runWorkflows:
       runs &&
       Object.fromEntries(

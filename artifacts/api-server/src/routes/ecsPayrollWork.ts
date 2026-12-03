@@ -2,7 +2,13 @@ import { Router, json } from "express";
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod/v4";
-import { db, ecsCycles, ecsDocuments, type PublicUser } from "@workspace/db";
+import {
+  db,
+  ecsAudit,
+  ecsCycles,
+  ecsDocuments,
+  type PublicUser,
+} from "@workspace/db";
 import { malaysiaToday } from "@workspace/db/calendar";
 import {
   commandSchema,
@@ -22,6 +28,7 @@ import {
 } from "@workspace/db/ecs-payroll";
 import {
   audit,
+  auditRecord,
   isPayrollOperator,
   lockMaster,
   PayrollError,
@@ -545,9 +552,8 @@ router.post(
         return cycle;
       }
       const current = rollup(cycle, malaysiaToday());
-      for (const change of changes) {
-        await audit(
-          tx,
+      const auditRows = changes.map((change) =>
+        auditRecord(
           actor,
           command.action,
           change.subject,
@@ -563,7 +569,10 @@ router.post(
           },
           cycle.id,
           change.reason,
-        );
+        ),
+      );
+      for (let offset = 0; offset < auditRows.length; offset += 500) {
+        await tx.insert(ecsAudit).values(auditRows.slice(offset, offset + 500));
       }
       await recordWorkflowNotification(tx, cycle, command);
       const [saved] = await tx

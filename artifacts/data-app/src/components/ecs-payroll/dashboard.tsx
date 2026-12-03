@@ -375,7 +375,7 @@ export function EcsDashboard({
                         "Post-payroll",
                         "Basic salary",
                         "OT",
-                        "Payslips issued",
+                        "Payslips generated",
                         "Net payroll",
                         "Overall status",
                       ].map((label) => (
@@ -434,7 +434,7 @@ export function EcsDashboard({
                           ),
                         )}
                         <td className={cellClass}>
-                          {cycle.payslips.issued}/{cycle.payslips.expected}
+                          {cycle.payslips.generated}/{cycle.payslips.expected}
                         </td>
                         <td className={cellClass}>
                           {cycle.costing

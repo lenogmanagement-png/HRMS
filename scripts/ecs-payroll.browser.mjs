@@ -24,7 +24,7 @@ async function waitFor(check, description) {
 export async function testEcsPayrollInBrowser(
   api,
   session,
-  { manualOnly = false } = {},
+  { manualOnly = false, payslipCycleId } = {},
 ) {
   const { preview } = await import(require.resolve("vite"));
   const dir = await mkdtemp(`${tmpdir()}/ecs-master-browser-`);
@@ -410,6 +410,51 @@ export async function testEcsPayrollInBrowser(
     console.log(
       "PASS: Chromium submits all cycle fields, receives HTTP 201, and opens the new roster.",
     );
+
+    if (payslipCycleId) {
+      const checklist = 'section[aria-label="Payslip issuance"]';
+      await command("Page.navigate", {
+        url: `${origin}${ecsPath}/cycle/${payslipCycleId}`,
+      });
+      await hasText("0 of 3 generated");
+      assert.equal(
+        await evaluate(
+          `!!document.querySelector(${JSON.stringify(`${checklist} input[type="file"]`)})`,
+        ),
+        false,
+      );
+      async function savePayslips() {
+        await click("Save payslip checklist", `${checklist} button`);
+        await waitFor(
+          () =>
+            evaluate(`[...document.querySelectorAll(${JSON.stringify(`${checklist} button`)})]
+          .some(button => button.textContent.trim() === "Save payslip checklist" && button.disabled)`),
+          "payslip checklist saved",
+        );
+      }
+      await click(
+        "",
+        `${checklist} [aria-label="Payslip generated for Payslip Staff 1 (PAY-A)"]`,
+      );
+      await hasText("1 of 3 generated");
+      await savePayslips();
+      const selectAll = `${checklist} [aria-label="Toggle all generated payslips for contract PAYSLIP-CHECK"]`;
+      assert.equal(
+        await evaluate(
+          `document.querySelector(${JSON.stringify(selectAll)}).getAttribute("aria-checked")`,
+        ),
+        "mixed",
+      );
+      await click("", selectAll);
+      await hasText("3 of 3 generated");
+      await savePayslips();
+      await command("Page.reload");
+      await hasText("3 of 3 generated");
+      assert.deepEqual(browserErrors, []);
+      console.log(
+        "PASS: Chromium confirms an individual payslip, ticks the full contract roster, and reloads the saved checklist.",
+      );
+    }
   } finally {
     socket?.close();
     if (chrome && chrome.exitCode === null && chrome.pid) {

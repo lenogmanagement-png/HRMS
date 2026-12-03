@@ -4,10 +4,12 @@ import {
   emptyCheck,
   emptyPayment,
   emptyPayslip,
+  isPayslipGenerated,
   payslipStates,
   rollup,
   type Command,
   type Cycle,
+  type Payslip,
 } from "@workspace/db/ecs-payroll";
 import type { PublicUser } from "@workspace/db";
 import { amend, authorizeException, type Changes } from "./ecsPayrollActions";
@@ -34,7 +36,9 @@ export function requirePostPayroll(
 
 export function isPostAction(command: { action: string; key?: unknown }) {
   return (
-    ["payment", "payslip", "issue", "close"].includes(command.action) ||
+    ["payment", "payslip", "payslipChecklist", "issue", "close"].includes(
+      command.action,
+    ) ||
     (command.action === "check" && command.key === "reconciliation") ||
     (command.action === "exception" &&
       ["payments", "payslips", "issues", "reconciliation"].includes(
@@ -109,17 +113,30 @@ export function applyPostCommand(
           "Record each payslip stage before moving to the next.",
         );
       }
-      if (
-        state.processingRuns &&
-        value.status !== "Not Generated" &&
-        !value.documentId
-      )
-        throw new PayrollError(
-          400,
-          "Attach the payslip generated from approved payroll data.",
-        );
       state.payslips[staffId] = value;
       amend(changes, staffId, previous, value);
+      break;
+    }
+    case "payslipChecklist": {
+      const roster = new Set(state.roster.map(({ staffId }) => staffId));
+      if (command.entries.some(({ staffId }) => !roster.has(staffId)))
+        throw new PayrollError(
+          404,
+          "A staff member is outside this contract's payroll roster.",
+        );
+      for (const { staffId, generated } of command.entries) {
+        const previous = state.payslips[staffId] ?? emptyPayslip;
+        if (isPayslipGenerated(previous) === generated) continue;
+        const value: Payslip =
+          previous.status === "Issued" || previous.status === "Reviewed"
+            ? { ...previous, generated }
+            : {
+                ...previous,
+                status: generated ? "Generated" : "Not Generated",
+              };
+        state.payslips[staffId] = value;
+        amend(changes, staffId, previous, value);
+      }
       break;
     }
     case "issue": {
