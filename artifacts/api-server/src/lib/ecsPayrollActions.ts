@@ -115,6 +115,7 @@ export function updateTimesheet(
   const previous = state.timesheets[staffId] ?? emptyTimesheet;
   // Preserve fields recorded by earlier versions when editing a receipt.
   const next = { ...previous, ...value };
+  if (!value.inProgress) delete next.inProgress;
   state.timesheets[staffId] = next;
   amend(changes, staffId, previous, next, value.remarks);
   const receiptChanged =

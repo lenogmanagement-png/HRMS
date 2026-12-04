@@ -221,10 +221,15 @@ export const docId = z.uuid().nullable();
 export const timesheetSchema = z
   .object({
     received: z.boolean(),
+    inProgress: z.literal(true).optional(),
     receivedDate: date.nullable(),
     documentId: docId,
     remarks: notes,
   })
+  .refine(
+    (row) => !row.received || !row.inProgress,
+    "Choose either Received or Pending",
+  )
   .refine(
     (row) => !row.received || !!row.receivedDate,
     "Enter the received date",
@@ -682,6 +687,7 @@ export type CycleRollup = {
     received: number;
     pending: number;
     overdue: number;
+    awaiting: number;
     submissionRate: number;
   };
   payslips: { expected: number; generated: number; issued: number };
@@ -750,7 +756,8 @@ export function timesheetStatus(
   today: string,
 ) {
   if (value?.received) return "Received";
-  return today > deadline ? "Overdue" : "Pending";
+  if (today > deadline) return "Overdue";
+  return value?.inProgress ? "Pending" : "Awaiting submission";
 }
 
 export function rollup(cycle: Cycle, today: string): CycleRollup {
@@ -760,9 +767,10 @@ export function rollup(cycle: Cycle, today: string): CycleRollup {
     timesheetStatus(state.timesheets[staffId], config.deadline, today),
   );
   const received = receipts.filter((status) => status === "Received").length;
-  const pending = total - received;
-  const overdue = receipts.filter((state) => state === "Overdue").length;
-  const pendingBeforeDeadline = pending - overdue;
+  const pending = receipts.filter((status) => status === "Pending").length;
+  const overdue = receipts.filter((status) => status === "Overdue").length;
+  const awaiting = total - received - pending - overdue;
+  const pendingBeforeDeadline = pending + awaiting;
   const checked = (key: keyof CycleState["checks"]) =>
     state.checks[key]?.done === true;
   const pre = progress(
@@ -1034,6 +1042,7 @@ export function rollup(cycle: Cycle, today: string): CycleRollup {
       pending,
       overdue,
       received,
+      awaiting,
       submissionRate: percent(received, total),
     },
   };

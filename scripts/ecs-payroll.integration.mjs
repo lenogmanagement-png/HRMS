@@ -106,6 +106,13 @@ try {
     call(path, { method: "PUT", body, status, user });
   const post = (path, body, status = 200, user = 1) =>
     call(path, { method: "POST", body, status, user });
+  const removeContract = (number, version, status = 204, user = 1) =>
+    call(`/contracts/${encodeURIComponent(number)}`, {
+      method: "DELETE",
+      body: { version },
+      status,
+      user,
+    });
 
   const legacyCreate = {
     contractNumber: "ZZ-EXISTING",
@@ -145,6 +152,15 @@ try {
     await put("/manpower/ZZ-ABSENT", firstStaff);
   }
   const [manuallyAdded] = await call("/manpower");
+  const assignedContract = (await call("/dashboard")).contracts.find(
+    ({ number }) => number === "ZZ-MANUAL",
+  );
+  assert.match(
+    (
+      await removeContract(assignedContract.number, assignedContract.version, 409)
+    ).error,
+    /manpower assignment history/,
+  );
   assert.equal(manuallyAdded.profile.fullName, firstStaff.profile.fullName);
   assert.equal(
     manuallyAdded.profile.contractNumber,
@@ -298,6 +314,16 @@ try {
   );
   const create = { contractNumber: "CTR-1", period: "2025-01", config };
   const cycle = await post("/cycles", create, 201);
+  assert.match(
+    (
+      await removeContract(
+        registeredContract.number,
+        registeredContract.version,
+        409,
+      )
+    ).error,
+    /has payroll cycles/,
+  );
   await post("/cycles", create, 409);
   assert.equal(cycle.state.roster[0].position, "");
   assert.equal(cycle.contractName, "Operations Contract");
@@ -310,7 +336,7 @@ try {
   );
   assert.equal(overview.summary.active, 1);
   assert.equal(overview.summary.attention, 1);
-  assert.equal(overview.cycles[0].timesheets.pending, 1);
+  assert.equal(overview.cycles[0].timesheets.pending, 0);
   assert.equal(overview.cycles[0].timesheets.overdue, 1);
   assert.equal(overview.cycles[0].tasks[0].section, "pre");
   assert.equal(overview.cycles[0].state, undefined);
@@ -395,6 +421,65 @@ try {
     staffId: "0001",
     value,
   });
+  await act({
+    action: "configure",
+    config: { ...config, deadline: malaysiaToday() },
+  });
+  assert.deepEqual((await call(cyclePath)).summary.timesheets, {
+    total: 1,
+    received: 0,
+    pending: 0,
+    overdue: 0,
+    awaiting: 1,
+    submissionRate: 0,
+  });
+  const pending = {
+    received: false,
+    inProgress: true,
+    receivedDate: null,
+    documentId: null,
+    remarks: "",
+  };
+  await act(timesheet(pending), { user: 2, status: 403 });
+  await act(timesheet(pending), { attachment, status: 400 });
+  await act(timesheet(pending));
+  assert.deepEqual(
+    (await call(cyclePath)).cycle.state.timesheets["0001"],
+    pending,
+  );
+  pending.remarks = "Awaiting supervisor verification.";
+  await act(timesheet(pending));
+  const pendingDetails = await call(cyclePath);
+  assert.deepEqual(pendingDetails.cycle.state.timesheets["0001"], pending);
+  assert.deepEqual(pendingDetails.summary.timesheets, {
+    total: 1,
+    received: 0,
+    pending: 1,
+    overdue: 0,
+    awaiting: 0,
+    submissionRate: 0,
+  });
+  assert.match(
+    (await call("/notifications")).reminders[0].message,
+    /timesheet due today/,
+  );
+  await act({ action: "configure", config });
+  const overdueDetails = await call(cyclePath);
+  assert.deepEqual(overdueDetails.cycle.state.timesheets["0001"], pending);
+  assert.equal(overdueDetails.summary.timesheets.pending, 0);
+  assert.equal(overdueDetails.summary.timesheets.overdue, 1);
+  await act(timesheet({ ...receipt, remarks: pending.remarks }), { attachment });
+  const receivedWithRemarks =
+    (await call(cyclePath)).cycle.state.timesheets["0001"];
+  assert.equal(receivedWithRemarks.received, true);
+  assert.equal(receivedWithRemarks.inProgress, undefined);
+  assert.equal(receivedWithRemarks.receivedDate, receipt.receivedDate);
+  assert.ok(receivedWithRemarks.documentId);
+  await act(timesheet({ ...pending, remarks: receivedWithRemarks.remarks }));
+  assert.deepEqual(
+    (await call(cyclePath)).cycle.state.timesheets["0001"],
+    pending,
+  );
   await act(timesheet({ ...receipt, receivedDate: null }), { status: 400 });
   await act(timesheet(receipt));
   assert.deepEqual(
@@ -1639,6 +1724,21 @@ try {
   );
   await updatePayslipCycle(payslipChecklist(false, "PAY-A", "PAY-B"));
 
+  const unusedContract = await put(
+    "/contracts",
+    {
+      contract: {
+        ...registeredContract,
+        number: "ZZ-DELETE",
+        name: "Unused test contract",
+      },
+      version: null,
+    },
+    200,
+  );
+  await removeContract(unusedContract.number, unusedContract.version, 403, 2);
+  await removeContract(unusedContract.number, unusedContract.version, 403, 5);
+  await removeContract(unusedContract.number, unusedContract.version + 1, 409);
   if (process.argv.includes("--browser")) {
     const { testEcsPayrollInBrowser } =
       await import("./ecs-payroll.browser.mjs");
@@ -1653,8 +1753,17 @@ try {
       absent,
     );
   } else {
+    await removeContract(unusedContract.number, unusedContract.version);
     await updatePayslipCycle(payslipChecklist(true, ...payslipStaff));
   }
+  await removeContract(unusedContract.number, unusedContract.version, 404);
+  const { rows: contractDeletionAudit } = await pool.query(
+    "SELECT old_value, new_value FROM ecs_payroll_audit WHERE action = 'delete contract' AND subject = $1",
+    [unusedContract.number],
+  );
+  assert.deepEqual(contractDeletionAudit, [
+    { old_value: unusedContract, new_value: null },
+  ]);
   const completedPayslips = await call(payslipPath);
   assert.deepEqual(completedPayslips.summary.payslips, {
     expected: 3,

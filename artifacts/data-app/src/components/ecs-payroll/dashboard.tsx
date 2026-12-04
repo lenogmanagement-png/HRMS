@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -144,11 +144,27 @@ export function EcsDashboard({
 }) {
   const [filters, setFilters] = useState<DashboardFilter>({});
   const [manage, setManage] = useState(false);
+  const [removing, setRemoving] = useState<ContractRecord | null>(null);
   const [modal, setModal] = useState<ContractRecord | "new" | "cycle" | null>(
     null,
   );
   const [, navigate] = useLocation();
   const qc = useQueryClient();
+  const removal = useMutation({
+    mutationFn: ({ number, version }: ContractRecord) =>
+      ecsRequest(`/contracts/${encodeURIComponent(number)}`, "DELETE", {
+        version,
+      }),
+    onSuccess: (_, { number }) => {
+      setRemoving(null);
+      setFilters((current) =>
+        current.contract === number
+          ? { ...current, contract: undefined }
+          : current,
+      );
+      void qc.invalidateQueries({ queryKey: ecsKey });
+    },
+  });
   const query = useQuery({
     queryKey: [...ecsKey, "dashboard", filters],
     queryFn: () =>
@@ -218,13 +234,27 @@ export function EcsDashboard({
                   {contract.projectCode && `· ${contract.projectCode}`}{" "}
                   {contract.active ? "" : "· Inactive"}
                 </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setModal(contract)}
-                >
-                  Configure
-                </Button>
+                <div className="flex gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setModal(contract)}
+                  >
+                    Configure
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="text-destructive"
+                    aria-label={`Delete contract ${contract.number}`}
+                    onClick={() => {
+                      removal.reset();
+                      setRemoving(contract);
+                    }}
+                  >
+                    Delete
+                  </Button>
+                </div>
               </li>
             ))}
           </ul>
@@ -503,6 +533,40 @@ export function EcsDashboard({
                 />
               )
             ))}
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={removing !== null}
+        onOpenChange={(open) => {
+          if (!open && !removal.isPending) setRemoving(null);
+        }}
+      >
+        <DialogContent className="ecs-payroll-theme text-foreground">
+          <DialogHeader>
+            <DialogTitle>Delete ECS contract</DialogTitle>
+            <DialogDescription>
+              Permanently delete {removing?.number} · {removing?.name}?
+            </DialogDescription>
+          </DialogHeader>
+          <ErrorText error={removal.error} />
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              disabled={removal.isPending}
+              onClick={() => setRemoving(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={removal.isPending}
+              onClick={() => {
+                if (removing) removal.mutate(removing);
+              }}
+            >
+              {removal.isPending ? "Deleting…" : "Delete contract"}
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
     </>

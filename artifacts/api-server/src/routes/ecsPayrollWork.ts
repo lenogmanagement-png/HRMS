@@ -100,7 +100,7 @@ async function refreshRoster(tx: Transaction, cycle: Cycle, changes: Changes) {
     );
   for (const [staffId, value] of Object.entries(cycle.state.timesheets)) {
     if (next.has(staffId)) continue;
-    if (value.received || value.remarks)
+    if (value.received || value.inProgress || value.remarks)
       throw new PayrollError(
         409,
         `Clear the recorded timesheet details for ${staffId} before removing them from this roster.`,

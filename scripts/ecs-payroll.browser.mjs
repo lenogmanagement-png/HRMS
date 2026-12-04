@@ -361,13 +361,31 @@ export async function testEcsPayrollInBrowser(
     );
 
     await click("Dashboard", 'nav[aria-label="ECS payroll"] a');
+    await click("Manage contracts");
+    const contractDeleteButton = 'button[aria-label="Delete contract ZZ-DELETE"]';
+    const contractDialogButton = '[role="dialog"] button';
+    await click("Delete", contractDeleteButton);
+    await click("Cancel", contractDialogButton);
+    await click("Delete", 'button[aria-label="Delete contract CTR-1"]');
+    await click("Delete contract", contractDialogButton);
+    await hasText("This contract has payroll cycles.");
+    await click("Cancel", contractDialogButton);
+    await click("Delete", contractDeleteButton);
+    await click("Delete contract", contractDialogButton);
+    await waitFor(
+      () => evaluate(`!document.querySelector(${JSON.stringify(contractDeleteButton)})`),
+      "the deleted contract to disappear from the register",
+    );
+    console.log(
+      "PASS: Chromium cancels deletion, protects a contract with cycles, and removes an unused contract.",
+    );
     await click("Create payroll cycle");
     await hasText("Cut-off start");
     await setField("select[required]", "ZZ-MANUAL");
     await setField('input[type="month"]', "2025-12");
     await setField('input[name="cutoffStart"]', "2025-12-03");
     await setField('input[name="cutoffEnd"]', "2025-12-29");
-    await setField('input[name="deadline"]', "2026-01-02");
+    await setField('input[name="deadline"]', "2099-01-02");
     await setField('input[name="date-Basic Salary"]', "2026-01-05");
     await setField('input[name="date-Overtime (OT)"]', "2026-01-08");
     await setField('select[name="reviewerId"]', "2");
@@ -386,7 +404,7 @@ export async function testEcsPayrollInBrowser(
       config: {
         cutoffStart: "2025-12-03",
         cutoffEnd: "2025-12-29",
-        deadline: "2026-01-02",
+        deadline: "2099-01-02",
         runTypes: ["Basic Salary", "Overtime (OT)"],
         schedule: {
           "Basic Salary": "2026-01-05",
@@ -409,6 +427,40 @@ export async function testEcsPayrollInBrowser(
     assert.deepEqual(browserErrors, []);
     console.log(
       "PASS: Chromium submits all cycle fields, receives HTTP 201, and opens the new roster.",
+    );
+
+    const updateTimesheet = () => click(
+      "Update",
+      'button[aria-label="Update timesheet for Absent from workbook"]',
+    );
+    const remarks = "Awaiting supervisor verification.";
+    await hasText("Awaiting submission");
+    await updateTimesheet();
+    await setField('select[name="submissionStatus"]', "Pending");
+    await setField('textarea[name="remarks"]', remarks);
+    await click("Save", '[role="dialog"] button[type="submit"]');
+    const pendingRow = () => evaluate(`[...document.querySelectorAll("#pre tbody tr")].some(
+      row => row.textContent.includes(${JSON.stringify(remarks)}) &&
+        row.querySelector(".bg-amber-100")?.textContent === "Pending" &&
+        !row.querySelector('input[type="checkbox"]').checked
+    )`);
+    await waitFor(pendingRow, "the amber Pending badge and saved roster remarks");
+    await hasText("1 · 100%");
+    const timeOrigin = await evaluate("performance.timeOrigin");
+    await command("Page.reload");
+    await waitFor(async () =>
+      (await evaluate("performance.timeOrigin")) !== timeOrigin &&
+      await pendingRow(), "Pending and its remark after reloading the page");
+    await updateTimesheet();
+    await setField('select[name="submissionStatus"]', "Received");
+    await setField('input[name="receivedDate"]', "2025-12-30");
+    await click("Save", '[role="dialog"] button[type="submit"]');
+    await waitFor(
+      () => evaluate(`document.querySelector("#pre tbody .bg-emerald-100")?.textContent === "Received"`),
+      "the green Received badge",
+    );
+    console.log(
+      "PASS: Chromium updates Pending with remarks, reloads the saved row, and records receipt.",
     );
 
     if (payslipCycleId) {

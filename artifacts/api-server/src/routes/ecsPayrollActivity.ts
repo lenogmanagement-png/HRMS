@@ -40,7 +40,7 @@ async function dueReminders(
     const { state, config, contractNumber, period, id: cycleId } = cycle;
     if (state.workflow === "Closed") continue;
     const { timesheets, payments } = rollup(cycle, today);
-    const missing = timesheets.pending;
+    const missing = timesheets.total - timesheets.received;
     if (missing && config.deadline <= today && !state.exceptions.timesheets) {
       reminders.push({
         cycleId,

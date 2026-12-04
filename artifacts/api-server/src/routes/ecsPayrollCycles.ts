@@ -341,6 +341,50 @@ router.put("/contracts", requirePayrollOperator, async (req, res) => {
   res.json(result);
 });
 
+router.delete("/contracts/:number", requirePayrollOperator, async (req, res) => {
+  const number = code.parse(req.params.number);
+  const { version } = z.object({ version: positiveId }).parse(req.body);
+  await db.transaction(async (tx) => {
+    await lockMaster(tx);
+    const [contract] = await tx
+      .select()
+      .from(ecsContracts)
+      .where(eq(ecsContracts.number, number))
+      .for("update");
+    if (!contract) throw new PayrollError(404, "ECS contract not found.");
+    if (contract.version !== version)
+      throw new PayrollError(
+        409,
+        "The contract has changed. Refresh it before deleting.",
+      );
+
+    const [cycle] = await tx
+      .select({ id: ecsCycles.id })
+      .from(ecsCycles)
+      .where(eq(ecsCycles.contractNumber, number))
+      .limit(1);
+    if (cycle)
+      throw new PayrollError(
+        409,
+        "This contract has payroll cycles. Set it to inactive to prevent new payroll cycles.",
+      );
+    const [assignment] = await tx
+      .select({ staffId: ecsAssignments.staffId })
+      .from(ecsAssignments)
+      .where(eq(ecsAssignments.contractNumber, number))
+      .limit(1);
+    if (assignment)
+      throw new PayrollError(
+        409,
+        "This contract has manpower assignment history. Set it to inactive to keep that history.",
+      );
+
+    await tx.delete(ecsContracts).where(eq(ecsContracts.number, number));
+    await audit(tx, req.user!, "delete contract", number, contract, null);
+  });
+  res.sendStatus(204);
+});
+
 router.post("/cycles", requirePayrollOperator, async (req, res) => {
   const { contractNumber, period, config } = cycleCreateSchema.parse(req.body);
   const cycle = await db.transaction(async (tx) => {

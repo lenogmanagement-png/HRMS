@@ -6,6 +6,7 @@ import { malaysiaToday } from "@workspace/db/calendar";
 import {
   emptyTimesheet,
   inputTypes,
+  percent,
   preChecks,
   timesheetStatus,
   type CycleRollup,
@@ -17,14 +18,15 @@ import { fileAttachment } from "@/lib/ecs-payroll-api";
 import {
   ActionForm,
   cellClass,
+  Field,
   headingClass,
   formString,
   Panel,
+  selectClass,
   Status,
 } from "./shared";
 import {
   AttachmentField,
-  CheckField,
   ChecklistForm,
   DocumentLink,
   EditDialog,
@@ -49,9 +51,16 @@ function TimesheetEditor({
   member: RosterMember;
   close: () => void;
 }) {
-  const [received, setReceived] = useState(
-    toggleReceived ? !current.received : current.received,
+  const today = malaysiaToday();
+  const { deadline } = stage.details.cycle.config;
+  const unsubmitted = timesheetStatus(undefined, deadline, today);
+  const currentStatus = current.inProgress
+    ? "Pending"
+    : timesheetStatus(current, deadline, today);
+  const [status, setStatus] = useState<string>(
+    toggleReceived ? (current.received ? unsubmitted : "Received") : currentStatus,
   );
+  const received = status === "Received";
   const [receiptDate, setReceiptDate] = useState(current.receivedDate ?? "");
   return (
     <ActionForm
@@ -63,6 +72,7 @@ function TimesheetEditor({
             staffId: member.staffId,
             value: {
               received,
+              ...(status === "Pending" ? { inProgress: true } : {}),
               receivedDate: received ? receiptDate || null : null,
               documentId: received ? current.documentId : null,
               remarks: formString(form, "remarks"),
@@ -73,12 +83,18 @@ function TimesheetEditor({
         close();
       }}
     >
-      <CheckField
-        name="received"
-        label="Received"
-        value={received}
-        onChange={setReceived}
-      />
+      <Field label="Submission status">
+        <select
+          name="submissionStatus"
+          value={status}
+          onChange={(event) => setStatus(event.target.value)}
+          className={selectClass}
+        >
+          <option>Received</option>
+          <option>Pending</option>
+          <option>{unsubmitted}</option>
+        </select>
+      </Field>
       {received && (
         <>
           <label className="block space-y-1.5 text-sm font-medium">
@@ -87,7 +103,7 @@ function TimesheetEditor({
               name="receivedDate"
               type="date"
               required
-              max={malaysiaToday()}
+              max={today}
               className="mt-1 block h-9 rounded-md border border-input bg-background px-2"
               value={receiptDate}
               onChange={(event) => setReceiptDate(event.target.value)}
@@ -102,6 +118,14 @@ function TimesheetEditor({
         </>
       )}
       <NotesField value={current.remarks} label="Remarks / follow-up" />
+      {status === "Pending" && (
+        <p className="text-xs text-muted-foreground">
+          Use Pending when submission is in progress. A remark is optional but
+          recommended, for example “Awaiting supervisor verification.”
+          {unsubmitted === "Overdue" &&
+            " The deadline has passed, so the roster shows Overdue."}
+        </p>
+      )}
     </ActionForm>
   );
 }
@@ -156,6 +180,7 @@ export function PrePayroll({
   const { cycle } = details;
   const { state } = cycle;
   const count = summary.timesheets;
+  const today = malaysiaToday();
   const [editor, setEditor] = useState<Editor | null>(null);
   const [search, setSearch] = useState("");
   const query = search.trim().toLowerCase();
@@ -225,14 +250,25 @@ export function PrePayroll({
         </div>
         <div className="grid grid-cols-2 gap-2 rounded-md bg-muted/50 p-3 text-sm sm:grid-cols-4">
           {[
-            ["Manpower", count.total],
+            ["Total Manpower", count.total],
             ["Received", `${count.received} · ${count.submissionRate}%`],
-            ["Pending", count.pending],
-            ["Overdue", count.overdue],
+            [
+              "Pending",
+              `${count.pending} · ${percent(count.pending, count.total)}%`,
+            ],
+            [
+              "Overdue",
+              `${count.overdue} · ${percent(count.overdue, count.total)}%`,
+            ],
           ].map(([label, value]) => (
             <div key={label} className="space-y-1">
               <p className="text-xs text-muted-foreground">{label}</p>
               <p className="font-semibold tabular-nums">{value}</p>
+              {label === "Total Manpower" && count.awaiting > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {count.awaiting} awaiting submission
+                </p>
+              )}
             </div>
           ))}
         </div>
@@ -304,7 +340,7 @@ export function PrePayroll({
                           value={timesheetStatus(
                             current,
                             cycle.config.deadline,
-                            malaysiaToday(),
+                            today,
                           )}
                         />
                       </td>
