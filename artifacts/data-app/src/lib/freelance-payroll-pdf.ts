@@ -1,18 +1,25 @@
 import { jsPDF } from "jspdf";
 import { autoTable, type Table } from "jspdf-autotable";
 import {
-  roundMoney,
   PAYROLL_COMPANY_CHOP,
   payrollReviewRequired,
   type PayrollWorkflow,
 } from "@workspace/db/freelance-payroll";
 import {
-  payrollBatchContext,
+  payrollPeriod,
+  payrollReferenceDetails,
+  payrollReferenceHeading,
   payrollSummaryCells,
   payrollSummaryColumnStyles,
   payrollSummaryHeaders,
+  summarizePayrollBatch,
 } from "./freelance-payroll-summary";
 import type { PayrollRecord, BatchPayment } from "./freelance-payroll-api";
+
+const ink: [number, number, number] = [15, 36, 60];
+const shading: [number, number, number] = [235, 243, 250];
+const margin = { top: 14, right: 10, bottom: 14, left: 10 };
+const money = (cents: number) => (cents / 100).toFixed(2);
 
 /** Build a searchable, paginated table from exactly the report's selected rows. */
 export function createPayrollPdf(
@@ -22,58 +29,71 @@ export function createPayrollPdf(
   preparedOn?: string,
   payment?: BatchPayment,
   workflow: PayrollWorkflow = {},
+  { logo, payrollReference }: { logo?: string; payrollReference?: string } = {},
 ) {
-  const doc = new jsPDF({ orientation: "landscape", format: "a3" });
-  const margin = 10;
-  const width = doc.internal.pageSize.getWidth() - margin * 2;
-  const money = (value: number | string) => Number(value).toFixed(2);
-  const total = money(
-    roundMoney(rows.reduce((sum, r) => sum + Number(r.grandTotal), 0)),
-  );
+  const doc = new jsPDF({
+    orientation: "landscape",
+    format: "a3",
+    compress: true,
+  });
+  const right = doc.internal.pageSize.getWidth() - margin.right;
+  const width = right - margin.left;
+  const pageBottom = doc.internal.pageSize.getHeight() - margin.bottom;
   const date = new Date(preparedOn ?? Date.now()).toLocaleDateString("en-GB");
-  const context = payrollBatchContext(rows);
+  const { groups, totalCents, years, period, multiplePeriods } =
+    summarizePayrollBatch(rows);
+  const total = money(totalCents);
   const approval = workflow.rejected
     ? "Rejected"
     : workflow.approved
       ? `Approved by ${workflow.approved.name}`
       : "Awaiting approval";
   const endY = () =>
-    (doc as jsPDF & { lastAutoTable: Table }).lastAutoTable.finalY ?? margin;
+    (doc as jsPDF & { lastAutoTable: Table }).lastAutoTable.finalY ??
+    margin.top;
   doc.setProperties({
-    title: `IC Payroll Report - ${title}`,
+    title: `IC Payroll Report - ${[payrollReference, title].filter(Boolean).join(" · ")}`,
     author: preparedBy,
   });
 
+  if (logo) {
+    const image = doc.getImageProperties(logo);
+    const scale = 18 / Math.max(image.width, image.height);
+    doc.addImage(
+      logo,
+      margin.left,
+      8,
+      image.width * scale,
+      image.height * scale,
+    );
+  }
+  const brandX = margin.left + (logo ? 22 : 0);
+  doc
+    .setTextColor(...ink)
+    .setFont("helvetica", "bold")
+    .setFontSize(11);
+  doc.text("LENOG SDN BHD", brandX, 14);
+  doc.setFontSize(17).text("INDEPENDENT CONTRACTOR PAYROLL REPORT", brandX, 23);
+  doc
+    .setDrawColor(...ink)
+    .setLineWidth(0.5)
+    .line(margin.left, 29, right, 29);
+
   autoTable(doc, {
-    startY: margin,
+    startY: 33,
     margin,
     theme: "plain",
     styles: { fontSize: 9, cellPadding: 1, textColor: [15, 23, 42] },
     body: [
       [
         {
-          content: "LENOG SDN BHD",
-          styles: { fontSize: 15, fontStyle: "bold" },
-        },
-      ],
-      [
-        {
-          content: "INDEPENDENT CONTRACTOR PAYROLL REPORT",
-          styles: { fontSize: 12, fontStyle: "bold" },
-        },
-      ],
-      [
-        {
           content: title,
-          styles: {
-            fontSize: 10,
-            fontStyle: "bold",
-            cellPadding: { top: 4, right: 1, bottom: 1, left: 1 },
-          },
+          styles: { fontSize: 11, fontStyle: "bold", textColor: ink },
         },
       ],
-      [`Payroll period: ${context.period}`],
-      [`Contract / project and reference: ${context.contract}`],
+      ...(payrollReference ? [[`Payroll reference: ${payrollReference}`]] : []),
+      [`Payroll year: ${years}`],
+      [`Payroll period: ${period}`],
       ...(workflow.rejected
         ? [
             [
@@ -103,56 +123,115 @@ export function createPayrollPdf(
         },
       ],
       [`Approval: ${approval}`],
-      [
-        `Prepared on ${date} | ${rows.length} payroll entries | Currency: MYR (RM)`,
-      ],
-      [`Grand total: RM ${total}`],
+      [`Prepared on ${date} | Currency: MYR (RM)`],
     ],
   });
 
   autoTable(doc, {
-    startY: endY() + 5,
-    margin: { top: 14, right: margin, bottom: 14, left: margin },
-    theme: "grid",
-    showHead: "everyPage",
-    showFoot: "lastPage",
-    rowPageBreak: "avoid",
+    startY: endY() + 3,
+    margin,
+    theme: "plain",
+    pageBreak: "avoid",
     styles: {
-      fontSize: 9,
-      valign: "top",
-      cellPadding: 2,
-      overflow: "linebreak",
-      textColor: [15, 23, 42],
-      lineColor: [180, 190, 200],
-      lineWidth: 0.15,
+      fontSize: 10,
+      cellPadding: 2.5,
+      fillColor: shading,
+      textColor: ink,
+      cellWidth: width / 3,
     },
-    headStyles: {
-      fillColor: [224, 242, 254],
-      textColor: [15, 23, 42],
-      fontStyle: "bold",
-    },
-    footStyles: {
-      fillColor: [241, 245, 249],
-      textColor: [15, 23, 42],
-      fontStyle: "bold",
-    },
-    columnStyles: payrollSummaryColumnStyles(width),
-    head: [payrollSummaryHeaders],
-    body: rows.map((record, index) =>
-      payrollSummaryCells(record, index + 1, context.entryContext(record)),
-    ),
-    foot: [
+    body: [
       [
-        {
-          content: "Batch total (RM)",
-          colSpan: 11,
-          styles: { halign: "right" },
-        },
-        { content: total, styles: { halign: "right" } },
-        "",
+        "Contract / reference groups",
+        "Payroll entries",
+        "Overall payroll total",
       ],
+      [groups.length, rows.length, `RM ${total}`],
     ],
+    didParseCell({ row, cell }) {
+      if (row.index === 1) cell.styles.fontStyle = "bold";
+    },
   });
+
+  let entryNumber = 0;
+  for (const group of groups) {
+    const referenceDetails = payrollReferenceDetails(group);
+    const startY = endY() + 5;
+    autoTable(doc, {
+      startY,
+      margin,
+      theme: "grid",
+      showHead: "everyPage",
+      showFoot: "lastPage",
+      rowPageBreak: "avoid",
+      styles: {
+        fontSize: 9,
+        valign: "top",
+        cellPadding: 2,
+        overflow: "linebreak",
+        textColor: ink,
+        lineColor: [194, 205, 216],
+        lineWidth: 0.15,
+      },
+      headStyles: { fillColor: shading, textColor: ink, fontStyle: "bold" },
+      footStyles: { fillColor: shading, textColor: ink, fontStyle: "bold" },
+      columnStyles: payrollSummaryColumnStyles(width),
+      head: [
+        [
+          {
+            content: payrollReferenceHeading(group),
+            colSpan: payrollSummaryHeaders.length,
+            styles: { fillColor: ink, textColor: 255, fontSize: 11 },
+          },
+        ],
+        ...(referenceDetails.length
+          ? [
+              [
+                {
+                  content: referenceDetails.join("\n"),
+                  colSpan: payrollSummaryHeaders.length,
+                  styles: { fillColor: 255, fontStyle: "normal" as const },
+                },
+              ],
+            ]
+          : []),
+        payrollSummaryHeaders,
+      ],
+      body: group.records.map((record) =>
+        payrollSummaryCells(
+          record,
+          ++entryNumber,
+          multiplePeriods ? [payrollPeriod(record)] : [],
+        ),
+      ),
+      foot: [
+        [
+          { content: `Manpower entries: ${group.records.length}`, colSpan: 4 },
+          {
+            content: "Contract subtotal (RM)",
+            colSpan: 7,
+            styles: { halign: "right" },
+          },
+          { content: money(group.totalCents), styles: { halign: "right" } },
+          "",
+        ],
+      ],
+      willDrawPage({ table, cursor, pageNumber }) {
+        if (pageNumber !== 1 || !cursor || cursor.y <= margin.top) return;
+        // Check the wrapped row before drawing the section and column headings.
+        const head = table.getHeadHeight(table.columns);
+        const foot =
+          table.body.length === 1 ? table.getFootHeight(table.columns) : 0;
+        const firstRow = Math.min(
+          table.body[0].height,
+          pageBottom - margin.top - head - foot,
+        );
+        if (cursor.y + head + firstRow + foot > pageBottom) {
+          doc.addPage();
+          cursor.y = margin.top;
+        }
+      },
+    });
+  }
 
   // Snapshot signatures are preserved even if the user's depository image changes.
   // No reviewer assigned: the batch has no review step, so no column for it.
@@ -177,18 +256,11 @@ export function createPayrollPdf(
   const signatures = steps.map((s) => s.signature);
   autoTable(doc, {
     startY: endY() + 8,
-    margin: { top: 14, right: margin, bottom: 14, left: margin },
+    margin,
     theme: "plain",
     pageBreak: "avoid",
     styles: { fontSize: 9, cellPadding: 2, cellWidth: width / steps.length },
     body: [
-      [
-        {
-          content: `GRAND TOTAL: RM ${total}`,
-          colSpan: steps.length,
-          styles: { halign: "right", fontStyle: "bold" },
-        },
-      ],
       signatures.map((signature) => ({
         content: signature
           ? signature.image
@@ -228,9 +300,33 @@ export function createPayrollPdf(
             ? `Date: ${date}`
             : "Date: __________________",
       ),
+      ...(workflow.finalised
+        ? [
+            [
+              {
+                content: `Finalised by ${workflow.finalised.name} on ${new Date(workflow.finalised.signedAt).toLocaleString("en-GB")} | Sent for Payment | Expected payment date: ${workflow.finalised.expectedPaymentDate}`,
+                colSpan: steps.length,
+              },
+            ],
+          ]
+        : []),
+      [
+        {
+          content: `GRAND TOTAL: RM ${total}`,
+          colSpan: steps.length,
+          styles: {
+            halign: "right",
+            fontStyle: "bold",
+            fontSize: 12,
+            fillColor: ink,
+            textColor: 255,
+            cellPadding: 3,
+          },
+        },
+      ],
     ],
     didDrawCell(data) {
-      if (data.section !== "body" || data.row.index !== 1) return;
+      if (data.section !== "body" || data.row.index !== 0) return;
       const signature = signatures[data.column.index];
       if (!signature) return;
       const availableWidth = data.cell.width - 4;
@@ -260,19 +356,6 @@ export function createPayrollPdf(
       );
     },
   });
-  if (workflow.finalised) {
-    autoTable(doc, {
-      startY: endY() + 3,
-      margin: { top: 14, right: margin, bottom: 14, left: margin },
-      theme: "plain",
-      styles: { fontSize: 8, cellPadding: 1 },
-      body: [
-        [
-          `Finalised by ${workflow.finalised.name} on ${new Date(workflow.finalised.signedAt).toLocaleString("en-GB")} | Sent for Payment | Expected payment date: ${workflow.finalised.expectedPaymentDate}`,
-        ],
-      ],
-    });
-  }
   const pages = doc.getNumberOfPages();
   for (let page = 1; page <= pages; page++) {
     doc.setPage(page);
@@ -281,7 +364,7 @@ export function createPayrollPdf(
     doc.setTextColor(100);
     doc.text(
       `IC Payroll Report | Page ${page} of ${pages}`,
-      margin,
+      margin.left,
       doc.internal.pageSize.getHeight() - 6,
     );
   }

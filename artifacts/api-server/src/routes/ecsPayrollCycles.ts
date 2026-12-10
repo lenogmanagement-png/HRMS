@@ -4,6 +4,7 @@ import {
   asc,
   desc,
   eq,
+  getTableColumns,
   gte,
   isNull,
   like,
@@ -19,6 +20,7 @@ import {
   ecsContracts,
   ecsCycles,
   ecsDocuments,
+  ecsManpower,
   ecsNotifications,
   usersTable,
   type PublicUser,
@@ -55,6 +57,93 @@ import {
 
 const router = Router();
 export const cycleIdSchema = z.coerce.number().pipe(positiveId);
+
+function contractReferences(query: Transaction | typeof db) {
+  return {
+    hasCycles: sql<boolean>`EXISTS (${query
+      .select({ id: ecsCycles.id })
+      .from(ecsCycles)
+      .where(eq(ecsCycles.contractNumber, ecsContracts.number))})`,
+    hasAssignments: sql<boolean>`EXISTS (${query
+      .select({ staffId: ecsAssignments.staffId })
+      .from(ecsAssignments)
+      .where(eq(ecsAssignments.contractNumber, ecsContracts.number))})`,
+  };
+}
+
+function contractDeletionBlock(
+  active: boolean,
+  hasCycles: boolean,
+  hasAssignments: boolean,
+) {
+  if (hasCycles) return "This contract has payroll cycles and cannot be deleted.";
+  if (active && hasAssignments)
+    return "This contract has manpower assignment history. Set it to inactive before deleting it.";
+  return null;
+}
+
+async function removeContractManpower(tx: Transaction, number: string) {
+  const pointsToContract = sql`${ecsManpower.profile}->>'contractNumber' = ${number}`;
+  await tx
+    .delete(ecsAssignments)
+    .where(eq(ecsAssignments.contractNumber, number));
+  const [profile] = await tx
+    .select({ staffId: ecsManpower.staffId })
+    .from(ecsManpower)
+    .where(pointsToContract)
+    .limit(1);
+  if (!profile) return;
+
+  await requireAssignmentRevisions(tx);
+  const replacement = tx.$with("remaining_assignment").as(
+    tx
+      .selectDistinctOn([ecsAssignments.staffId], {
+        staffId: ecsAssignments.staffId,
+        profile: ecsAssignments.profile,
+        from: ecsAssignments.from,
+        until: ecsAssignments.until,
+        superseded: ecsAssignments.superseded,
+        contractNumber: ecsAssignments.contractNumber,
+      })
+      .from(ecsAssignments)
+      .innerJoin(ecsManpower, eq(ecsManpower.staffId, ecsAssignments.staffId))
+      .where(pointsToContract)
+      .orderBy(
+        ecsAssignments.staffId,
+        asc(ecsAssignments.superseded),
+        sql`${ecsAssignments.until} IS NOT NULL`,
+        desc(ecsAssignments.from),
+        desc(ecsAssignments.revision),
+      ),
+  );
+  // Keep the employee and their other assignments. If none is open, keep the
+  // profile archived so the historical assignment dates stay intact.
+  await tx
+    .with(replacement)
+    .update(ecsManpower)
+    .set({
+      profile: sql`
+        ${replacement.profile}
+        || jsonb_build_object(
+          'contractNumber', ${replacement.contractNumber},
+          'identity', coalesce(${ecsManpower.profile}->>'identity', '')
+        )
+        || CASE
+          WHEN ${ecsManpower.profile}->>'removedOn' IS NOT NULL
+            THEN jsonb_build_object('removedOn', ${ecsManpower.profile}->>'removedOn')
+          WHEN ${replacement.until} IS NOT NULL OR ${replacement.superseded}
+            THEN jsonb_build_object('removedOn', ${malaysiaToday()}::text)
+          ELSE '{}'::jsonb
+        END`,
+      effectiveFrom: sql`${replacement.from}`,
+      version: sql`${ecsManpower.version} + 1`,
+    })
+    .from(replacement)
+    .where(eq(ecsManpower.staffId, replacement.staffId));
+
+  await tx.delete(ecsManpower).where(pointsToContract);
+}
+
 const filterSchema = z.object({
   year: z
     .string()
@@ -206,6 +295,7 @@ function combine(cycles: CycleRollup[], stage: "pre" | "processing" | "post") {
 router.get("/dashboard", async (req, res) => {
   const filters = filterSchema.parse(req.query);
   const today = malaysiaToday();
+  const operator = isPayrollOperator(req.user!);
   const [cycles, contracts, periods] = await Promise.all([
     db
       .select()
@@ -227,7 +317,13 @@ router.get("/dashboard", async (req, res) => {
         ),
       )
       .orderBy(desc(ecsCycles.period), asc(ecsCycles.contractNumber)),
-    db.select().from(ecsContracts).orderBy(asc(ecsContracts.number)),
+    db
+      .select({
+        ...getTableColumns(ecsContracts),
+        ...(operator ? contractReferences(db) : {}),
+      })
+      .from(ecsContracts)
+      .orderBy(asc(ecsContracts.number)),
     db
       .selectDistinct({
         period: ecsCycles.period,
@@ -235,7 +331,6 @@ router.get("/dashboard", async (req, res) => {
       })
       .from(ecsCycles),
   ]);
-  const operator = isPayrollOperator(req.user!);
   const matches = cycles
     .map((cycle) => ({
       ...rollup(cycle, today),
@@ -249,17 +344,32 @@ router.get("/dashboard", async (req, res) => {
   );
   const response: Dashboard = {
     cycles: matches,
-    contracts: operator
-      ? contracts
-      : contracts.map((contract) => ({
-          ...contract,
-          defaults: {
-            ...contract.defaults,
-            reviewerId: null,
-            approverId: null,
-            requiredDocs: [],
-          },
-        })),
+    contracts: contracts.map(
+      ({ hasCycles: _cycles, hasAssignments: _assignments, ...contract }) =>
+        operator
+          ? contract
+          : {
+              ...contract,
+              defaults: {
+                ...contract.defaults,
+                reviewerId: null,
+                approverId: null,
+                requiredDocs: [],
+              },
+            },
+    ),
+    ...(operator && {
+      contractDeletionBlocks: Object.fromEntries(
+        contracts.map(({ number, active, hasCycles, hasAssignments }) => [
+          number,
+          contractDeletionBlock(
+            active,
+            hasCycles ?? false,
+            hasAssignments ?? false,
+          ),
+        ]),
+      ),
+    }),
     years: [
       ...new Set([
         today.slice(0, 4),
@@ -346,39 +456,26 @@ router.delete("/contracts/:number", requirePayrollOperator, async (req, res) => 
   const { version } = z.object({ version: positiveId }).parse(req.body);
   await db.transaction(async (tx) => {
     await lockMaster(tx);
-    const [contract] = await tx
-      .select()
+    const [record] = await tx
+      .select({ ...getTableColumns(ecsContracts), ...contractReferences(tx) })
       .from(ecsContracts)
       .where(eq(ecsContracts.number, number))
       .for("update");
-    if (!contract) throw new PayrollError(404, "ECS contract not found.");
+    if (!record) throw new PayrollError(404, "ECS contract not found.");
+    const { hasCycles, hasAssignments, ...contract } = record;
     if (contract.version !== version)
       throw new PayrollError(
         409,
         "The contract has changed. Refresh it before deleting.",
       );
 
-    const [cycle] = await tx
-      .select({ id: ecsCycles.id })
-      .from(ecsCycles)
-      .where(eq(ecsCycles.contractNumber, number))
-      .limit(1);
-    if (cycle)
-      throw new PayrollError(
-        409,
-        "This contract has payroll cycles. Set it to inactive to prevent new payroll cycles.",
-      );
-    const [assignment] = await tx
-      .select({ staffId: ecsAssignments.staffId })
-      .from(ecsAssignments)
-      .where(eq(ecsAssignments.contractNumber, number))
-      .limit(1);
-    if (assignment)
-      throw new PayrollError(
-        409,
-        "This contract has manpower assignment history. Set it to inactive to keep that history.",
-      );
-
+    const blocked = contractDeletionBlock(
+      contract.active,
+      hasCycles,
+      hasAssignments,
+    );
+    if (blocked) throw new PayrollError(409, blocked);
+    await removeContractManpower(tx, number);
     await tx.delete(ecsContracts).where(eq(ecsContracts.number, number));
     await audit(tx, req.user!, "delete contract", number, contract, null);
   });

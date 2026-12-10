@@ -74,6 +74,11 @@ function record(id) {
   };
 }
 await mkdir("tmp", { recursive: true });
+const logo =
+  "data:image/jpeg;base64," +
+  (await readFile("attached_assets/logo_lenog_1783142058982.jpeg")).toString(
+    "base64",
+  );
 async function checkPdf(name, records, workflow) {
   const doc = createPayrollPdf(
     records,
@@ -84,6 +89,7 @@ async function checkPdf(name, records, workflow) {
       ? { paymentStatus: "PENDING", paymentDate: null }
       : { paymentStatus: "DONE", paymentDate: "2026-11-02" },
     workflow,
+    { logo, payrollReference: "IC-000123" },
   );
   const file = `tmp/${name}.pdf`;
   await writeFile(file, Buffer.from(doc.output("arraybuffer")));
@@ -104,7 +110,6 @@ async function checkPdf(name, records, workflow) {
     "Adjustment 2 (RM)",
     "Grand Total (RM)",
     "Remark",
-    "QA-REF-01",
     "00005550123",
     "255.00",
     "-10.00",
@@ -112,7 +117,13 @@ async function checkPdf(name, records, workflow) {
     "Approved by",
     "QA Preparer",
     workflow?.rejected ? "Approval: Rejected" : "Awaiting approval",
-    "Batch total (RM)",
+    "Payroll reference: IC-000123",
+    "Payroll year:",
+    "Payroll period:",
+    "Contract subtotal (RM)",
+    "Contract / reference groups",
+    "Payroll entries",
+    "Overall payroll total",
     workflow?.rejected ? "Payment status: Pending" : "Payment status: Done",
     workflow?.rejected ? "Payment date: Not set" : "Payment date: 2026-11-02",
   ]) {
@@ -160,6 +171,19 @@ assert.ok(
   "Report should keep its original preparation date",
 );
 assert.equal(single.doc.getNumberOfPages(), 1);
+assert.match(single.text, /Contract \/ Reference: QA-REF-01/);
+assert.match(single.text, /Payroll year: 2026/);
+assert.match(single.text, /Payroll period: October 2026/);
+assert.match(
+  single.text,
+  /Manpower entries: 1\s+Contract subtotal \(RM\)\s+255\.00/,
+);
+assert.match(single.text, /GRAND TOTAL: RM 255\.00/);
+assert.ok(
+  Buffer.from(single.doc.output("arraybuffer")).includes(
+    Buffer.from("/Subtype /Image"),
+  ),
+);
 assert.ok(
   !single.text.includes("ROW-002"),
   "Selection includes an unselected record",
@@ -187,33 +211,75 @@ assert.ok(
 );
 assert.ok(!rejected.text.includes("Approval: Approved by"));
 
-// Different contracts, references and periods must share one table and sequence.
-const mixedRows = [record(1), record(2), record(3)];
+const mixedRows = Array.from({ length: 7 }, (_, index) => record(index + 1));
+mixedRows[0].details.reference = "QA-REF-10";
+mixedRows[1].details.categoryId = 2;
 mixedRows[1].categoryName = "Second Project";
 mixedRows[1].details.reference = "QA-REF-02";
+mixedRows[2].details.reference = " qa-ref-10 ";
+mixedRows[2].details.projectCode = "P25-20";
 mixedRows[2].details.month = 2;
 mixedRows[2].details.year = 2025;
-const mixed = await checkPdf("ic-payroll-combined-qa", mixedRows);
-assert.equal(mixed.doc.getNumberOfPages(), 1);
-assert.equal(
-  (mixed.text.match(/Bank Details/g) || []).length,
-  1,
-  "Mixed entries should have one table header",
+mixedRows[3].details.reference = "QA-REF-02";
+mixedRows[4].details.reference = " ";
+mixedRows[4].details.remark += " QA-REF-02";
+mixedRows[5].details.reference = "";
+mixedRows[5].details.projectCode = "P26-01";
+delete mixedRows[6].details.reference;
+for (const [index, total] of [
+  "255.00",
+  "255.01",
+  "-0.02",
+  "10.04",
+  "120.06",
+  "0.10",
+  "0.20",
+].entries())
+  mixedRows[index].grandTotal = total;
+const originalMixed = structuredClone(mixedRows);
+const mixed = await checkPdf("ic-payroll-mixed-references-qa", mixedRows);
+assert.deepEqual(mixedRows, originalMixed);
+assert.match(mixed.text, /Payroll year: 2025, 2026/);
+assert.match(mixed.text, /Payroll period: February 2025, October 2026/);
+assert.match(
+  mixed.text,
+  /Contract \/ reference groups\s+Payroll entries\s+Overall payroll total\s+5\s+7\s+RM 640\.39/,
 );
-assert.equal((mixed.text.match(/Batch total \(RM\)/g) || []).length, 1);
-assert.ok(!mixed.text.includes("Group total"));
-for (const expected of [
-  "Second Project",
-  "QA-REF-02",
-  "February 2025",
-  "765.00",
-])
-  assert.ok(mixed.text.includes(expected), `Missing ${expected}`);
+assert.match(mixed.text, /GRAND TOTAL: RM 640\.39/);
+assert.match(mixed.text, /Project code: P25-20/);
+const sections = mixed.text
+  .split(/^\s*(?:Contract \/ Reference: |Unassigned \/ No Reference)/gm)
+  .slice(1);
+const expectedGroups = [
+  ["P26-01", "Synthetic Project", [6], "0.10"],
+  ["QA-REF-02", "Second Project", [2], "255.01"],
+  ["QA-REF-02", "Synthetic Project", [4], "10.04"],
+  ["QA-REF-10", "Synthetic Project", [1, 3], "254.98"],
+  ["", "Synthetic Project", [5, 7], "120.26"],
+];
+assert.equal(sections.length, expectedGroups.length);
+for (const [
+  index,
+  [reference, project, ids, total],
+] of expectedGroups.entries()) {
+  const section = sections[index];
+  if (reference) assert.ok(section.startsWith(reference));
+  assert.ok(section.includes(`Contract / Project: ${project}`));
+  assert.ok(section.includes("Bank Details"));
+  assert.deepEqual(
+    [...section.matchAll(/ROW-(\d+)/g)].map(([, id]) => Number(id)),
+    ids,
+  );
+  const subtotal = section.match(
+    /Manpower entries: (\d+)\s+Contract subtotal \(RM\)\s+(-?\d+\.\d{2})/,
+  );
+  assert.deepEqual(subtotal?.slice(1), [String(ids.length), total]);
+}
 assert.deepEqual(
   [...mixed.text.matchAll(/^\s*(\d+)\s+Synthetic Contractor\b/gm)].map(
     (match) => Number(match[1]),
   ),
-  [1, 2, 3],
+  [1, 2, 3, 4, 5, 6, 7],
   "Row numbering should continue across contracts and periods",
 );
 
@@ -224,11 +290,12 @@ records[89].details.mode = "lump_sum";
 records[89].details.remark += " " + "Long remark wraps safely. ".repeat(12);
 const multi = await checkPdf("ic-payroll-multipage-qa", records);
 assert.ok(multi.doc.getNumberOfPages() > 1);
-for (const row of records)
-  assert.ok(
-    multi.text.includes(`ROW-${String(row.id).padStart(3, "0")}`),
-    `Missing row ${row.id}`,
-  );
+assert.deepEqual(
+  [...multi.text.matchAll(/ROW-(\d+)/g)]
+    .map(([, id]) => Number(id))
+    .sort((a, b) => a - b),
+  records.map(({ id }) => id),
+);
 for (const expected of [
   "QA-LUMP-SUM",
   "Lump sum",
@@ -242,23 +309,45 @@ assert.deepEqual(
   ),
   Array.from({ length: 90 }, (_, index) => index + 1),
 );
-assert.equal((multi.text.match(/Batch total \(RM\)/g) || []).length, 1);
+assert.equal((multi.text.match(/Contract subtotal \(RM\)/g) || []).length, 2);
+assert.match(multi.text, /GRAND TOTAL: RM 22950\.00/);
 const pages = multi.text.split("\f").filter((page) => page.trim());
 pages.forEach((page, i) => {
   assert.ok(page.includes(`Page ${i + 1} of ${pages.length}`));
   if (/ROW-\d/.test(page))
     assert.ok(page.includes("Bank Details"), "Missing repeated table header");
 });
+
+// Exercise the page boundary with a later group whose first remark wraps.
+let groupMovedToNewPage = false;
+for (const size of [16, 19, 22, 25]) {
+  const leading = Array.from({ length: size }, (_, index) => record(index + 1));
+  const next = record(size + 1);
+  next.details.reference = "QA-Z-BOUNDARY";
+  next.details.remark = "BOUNDARY-ROW " + "Wrapped remark detail. ".repeat(24);
+  const report = await checkPdf(`ic-payroll-boundary-${size}-qa`, [
+    ...leading,
+    next,
+  ]);
+  const reportPages = report.text.split("\f");
+  assert.equal(
+    reportPages.findIndex((page) => page.includes("QA-Z-BOUNDARY")),
+    reportPages.findIndex((page) => page.includes("BOUNDARY-ROW")),
+  );
+  const leadingEnd = `ROW-${String(size).padStart(3, "0")}`;
+  groupMovedToNewPage ||= !reportPages
+    .find((page) => page.includes(leadingEnd))
+    .includes("QA-Z-BOUNDARY");
+}
+assert.ok(
+  groupMovedToNewPage,
+  "Expected at least one group to begin on a new page",
+);
 assert.ok(!payrollPdfFileName("2026 / October: Selected").match(/[/:]/));
 console.log(
-  "PASS: one combined table across contracts/references/periods, continuous numbering, one batch total, selected PDF, A3 landscape, original preparation date, bank accounts, adjustments, approvals, 90-row pagination, repeated headers and page numbers.",
+  "PASS: branded A3 batch PDF, single and mixed references, matching subtotals, unassigned entries, continuous numbering, original payment and approval details, and pagination with repeating headers.",
 );
 
-const logo =
-  "data:image/jpeg;base64," +
-  (await readFile("attached_assets/logo_lenog_1783142058982.jpeg")).toString(
-    "base64",
-  );
 const registerRows = Array.from({ length: 64 }, (_, i) => record(i + 1));
 for (const row of registerRows) {
   const { details } = row;

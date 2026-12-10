@@ -298,7 +298,16 @@ try {
   const text = execFileSync("pdftotext", [dir + "/" + file, "-"], {
     encoding: "utf8",
   }).replace(/\s+/g, " ");
+  const batchResponse = await fetch(
+    `${api}/hr-administration/payroll/batches/${batchId}`,
+    { headers: { "x-qa-role": "hr" } },
+  );
+  assert.equal(batchResponse.status, 200);
+  const finalisedBatch = await batchResponse.json();
   for (const value of [
+    `Payroll reference: ${number}`,
+    `GRAND TOTAL: RM ${finalisedBatch.total}`,
+    "Contract subtotal (RM)",
     "QA Preparer",
     "QA Reviewer",
     "QA Manager",
@@ -325,8 +334,13 @@ try {
     .filter((line) => line.trim().split(/\s+/)[2] === "image");
   assert.equal(
     images.length,
-    4,
-    "PDF should contain the personal signature and a company chop for each of the three signed blocks",
+    5,
+    "PDF should contain the logo, personal signature and three company chops",
+  );
+  assert.match(
+    images[0],
+    /\bimage\s+1600\s+1600\b/,
+    "PDF must embed the LENOG logo",
   );
   await popup.evaluate(`window.print=()=>{}`);
   await popup.click("Print");
@@ -1087,6 +1101,11 @@ try {
   assert.match(
     groupPrintText,
     /LENOG SDN BHD\s+INDEPENDENT CONTRACTOR PAYROLL REPORT/,
+  );
+  assert.match(groupPrintText, /Contract \/ Reference:/);
+  assert.match(
+    groupPrintText,
+    /Manpower entries: 2\s+Contract subtotal \(RM\)/,
   );
   assert.match(
     groupPrintText,

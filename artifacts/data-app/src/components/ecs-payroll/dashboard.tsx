@@ -184,6 +184,9 @@ export function EcsDashboard({
     enabled: modal !== null && operator && canWrite,
   });
   const data = query.error ? undefined : query.data;
+  const deletionBlock = removing
+    ? data?.contractDeletionBlocks?.[removing.number]
+    : null;
   const active = data?.contracts.filter((contract) => contract.active) ?? [];
   const tasks = (
     data?.cycles.flatMap((cycle) =>
@@ -545,7 +548,15 @@ export function EcsDashboard({
           <DialogHeader>
             <DialogTitle>Delete ECS contract</DialogTitle>
             <DialogDescription>
-              Permanently delete {removing?.number} · {removing?.name}?
+              {deletionBlock ? (
+                deletionBlock
+              ) : (
+                <>
+                  Permanently delete {removing?.number} · {removing?.name}?
+                  {removing?.active === false &&
+                    " This also permanently deletes any manpower assignments for this contract and profiles with no other assignments."}
+                </>
+              )}
             </DialogDescription>
           </DialogHeader>
           <ErrorText error={removal.error} />
@@ -555,17 +566,17 @@ export function EcsDashboard({
               disabled={removal.isPending}
               onClick={() => setRemoving(null)}
             >
-              Cancel
+              {deletionBlock ? "Close" : "Cancel"}
             </Button>
-            <Button
-              variant="destructive"
-              disabled={removal.isPending}
-              onClick={() => {
-                if (removing) removal.mutate(removing);
-              }}
-            >
-              {removal.isPending ? "Deleting…" : "Delete contract"}
-            </Button>
+            {removing && !deletionBlock && (
+              <Button
+                variant="destructive"
+                disabled={removal.isPending}
+                onClick={() => removal.mutate(removing)}
+              >
+                {removal.isPending ? "Deleting…" : "Delete contract"}
+              </Button>
+            )}
           </div>
         </DialogContent>
       </Dialog>

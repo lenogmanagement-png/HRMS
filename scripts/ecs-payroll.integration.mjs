@@ -1739,6 +1739,46 @@ try {
   await removeContract(unusedContract.number, unusedContract.version, 403, 2);
   await removeContract(unusedContract.number, unusedContract.version, 403, 5);
   await removeContract(unusedContract.number, unusedContract.version + 1, 409);
+
+  const historyNumber = "ZZ-DELETE-HISTORY";
+  const retainedNumber = "ZZ-KEEP-HISTORY";
+  const addContractAssignment = (staffId, contractNumber, effectiveFrom, version) =>
+    put(`/manpower/${staffId}`, {
+      profile: { staffId, fullName: staffId, contractNumber, identity: "QA-ID" },
+      effectiveFrom,
+      version,
+    });
+  await addContractAssignment("DELETE-ONLY", historyNumber, "2025-01-01", null);
+  await addContractAssignment("DELETE-IN", retainedNumber, "2025-01-01", null);
+  await addContractAssignment("DELETE-IN", historyNumber, "2025-02-01", 1);
+  await addContractAssignment("DELETE-OUT", historyNumber, "2025-01-01", null);
+  await addContractAssignment("DELETE-OUT", retainedNumber, "2025-02-01", 1);
+  const getContract = async (number) =>
+    (await call("/dashboard")).contracts.find((contract) => contract.number === number);
+  const activeHistory = await getContract(historyNumber);
+  const getDeletionBlock = async (number) =>
+    (await call("/dashboard")).contractDeletionBlocks[number];
+  assert.match(await getDeletionBlock(historyNumber), /Set it to inactive/);
+  await removeContract(historyNumber, activeHistory.version, 409);
+  const inactiveHistory = await put("/contracts", {
+    contract: { ...activeHistory, active: false },
+    version: activeHistory.version,
+  }, 200);
+  assert.equal(await getDeletionBlock(historyNumber), null);
+  const inactiveEmpty = await put("/contracts", {
+    contract: { ...unusedContract, number: "ZZ-DELETE-EMPTY", active: false },
+    version: null,
+  }, 200);
+  assert.equal(await getDeletionBlock(inactiveEmpty.number), null);
+  await removeContract(inactiveEmpty.number, inactiveEmpty.version);
+  assert.equal(await getContract(inactiveEmpty.number), undefined);
+  const loadAssignments = async (number) =>
+    (await pool.query(
+      "SELECT * FROM ecs_payroll_assignments WHERE contract_number = $1 ORDER BY staff_id, effective_from, revision",
+      [number],
+    )).rows;
+  const otherAssignments = await loadAssignments(retainedNumber);
+
   if (process.argv.includes("--browser")) {
     const { testEcsPayrollInBrowser } =
       await import("./ecs-payroll.browser.mjs");
@@ -1754,6 +1794,7 @@ try {
     );
   } else {
     await removeContract(unusedContract.number, unusedContract.version);
+    await removeContract(historyNumber, inactiveHistory.version);
     await updatePayslipCycle(payslipChecklist(true, ...payslipStaff));
   }
   await removeContract(unusedContract.number, unusedContract.version, 404);
@@ -1764,6 +1805,26 @@ try {
   assert.deepEqual(contractDeletionAudit, [
     { old_value: unusedContract, new_value: null },
   ]);
+  assert.equal(await getContract(historyNumber), undefined);
+  assert.deepEqual(await loadAssignments(historyNumber), []);
+  assert.deepEqual(await loadAssignments(retainedNumber), otherAssignments);
+  const { rows: remainingManpower } = await pool.query(
+    "SELECT staff_id, profile, effective_from::text, version FROM ecs_payroll_manpower WHERE staff_id IN ('DELETE-IN', 'DELETE-ONLY', 'DELETE-OUT') ORDER BY staff_id",
+  );
+  assert.deepEqual(remainingManpower.map(({ staff_id }) => staff_id), [
+    "DELETE-IN",
+    "DELETE-OUT",
+  ]);
+  const [archivedByDeletion, retainedTransfer] = remainingManpower;
+  assert.equal(archivedByDeletion.profile.contractNumber, retainedNumber);
+  assert.equal(archivedByDeletion.profile.removedOn, malaysiaToday());
+  assert.equal(archivedByDeletion.profile.identity, "QA-ID");
+  assert.equal(archivedByDeletion.effective_from, "2025-01-01");
+  assert.equal(archivedByDeletion.version, 3);
+  assert.equal(retainedTransfer.profile.contractNumber, retainedNumber);
+  assert.equal(retainedTransfer.profile.removedOn, undefined);
+  assert.equal(retainedTransfer.version, 2);
+  console.log("PASS: Contract deletion honors active status and preserves other contract assignments.");
   const completedPayslips = await call(payslipPath);
   assert.deepEqual(completedPayslips.summary.payslips, {
     expected: 3,

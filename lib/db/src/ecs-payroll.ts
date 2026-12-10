@@ -701,6 +701,7 @@ export type CycleRollup = {
 export type Dashboard = {
   cycles: (CycleRollup & { canOpen: boolean })[];
   contracts: ContractRecord[];
+  contractDeletionBlocks?: Record<string, string | null>;
   years: string[];
   projects: string[];
   summary: {

@@ -11,13 +11,16 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { printArea } from "@/lib/print-utils";
-import { roundMoney } from "@workspace/db/freelance-payroll";
 import {
-  payrollBatchContext,
+  payrollPeriod,
+  payrollReferenceDetails,
+  payrollReferenceHeading,
   payrollSummaryCells,
   payrollSummaryColumnPercents,
   payrollSummaryHeaders,
+  summarizePayrollBatch,
 } from "@/lib/freelance-payroll-summary";
+import logo from "@assets/logo_lenog_1783142058982.jpeg?inline";
 import type { PayrollRecord, BatchPayment } from "@/lib/freelance-payroll-api";
 import { PayrollTableScroll } from "./payroll-table-scroll";
 import { PayrollSignatures } from "./payroll-signatures";
@@ -32,6 +35,7 @@ export function PayrollReportContent({
   preparedOn,
   payment,
   title,
+  payrollReference,
   preview = false,
   workflow,
 }: {
@@ -40,15 +44,18 @@ export function PayrollReportContent({
   preparedOn?: string;
   payment?: BatchPayment;
   title: string;
+  payrollReference?: string;
   preview?: boolean;
   workflow?: PayrollWorkflow;
 }) {
-  const total = roundMoney(
-    rows.reduce((sum, r) => sum + Number(r.grandTotal), 0),
-  );
-  const context = payrollBatchContext(rows);
-  const table = (
+  const { groups, totalCents, years, period, multiplePeriods } =
+    summarizePayrollBatch(rows);
+  const total = payrollMoney(totalCents / 100);
+  let entryNumber = 0;
+  const tables = groups.map((group) => (
     <table
+      key={group.key}
+      aria-label={payrollReferenceHeading(group)}
       className={`w-full table-fixed border-collapse text-xs${preview ? " min-w-[1100px]" : ""}`}
     >
       <colgroup>
@@ -57,6 +64,24 @@ export function PayrollReportContent({
         ))}
       </colgroup>
       <thead className={preview ? "sticky top-0 z-10 bg-sky-100" : undefined}>
+        <tr>
+          <th
+            colSpan={payrollSummaryHeaders.length}
+            className="border border-slate-300 bg-slate-800 p-2 text-left text-sm text-white [overflow-wrap:anywhere]"
+          >
+            {payrollReferenceHeading(group)}
+          </th>
+        </tr>
+        {payrollReferenceDetails(group).map((detail) => (
+          <tr key={detail}>
+            <th
+              colSpan={payrollSummaryHeaders.length}
+              className="border border-slate-300 bg-white p-2 text-left font-normal [overflow-wrap:anywhere]"
+            >
+              {detail}
+            </th>
+          </tr>
+        ))}
         <tr>
           {payrollSummaryHeaders.map((h) => (
             <th
@@ -69,12 +94,12 @@ export function PayrollReportContent({
         </tr>
       </thead>
       <tbody>
-        {rows.map((record, index) => (
+        {group.records.map((record) => (
           <tr key={record.id}>
             {payrollSummaryCells(
               record,
-              index + 1,
-              context.entryContext(record),
+              ++entryNumber,
+              multiplePeriods ? [payrollPeriod(record)] : [],
             ).map((value, column) => (
               <td
                 key={column}
@@ -86,34 +111,43 @@ export function PayrollReportContent({
           </tr>
         ))}
       </tbody>
-      <tfoot>
+      <tfoot className="bg-sky-50">
         <tr>
+          <td colSpan={4} className="border border-slate-300 p-2 font-semibold">
+            Manpower entries: {group.records.length}
+          </td>
           <td
-            colSpan={11}
+            colSpan={7}
             className="border border-slate-300 p-2 font-semibold text-right"
           >
-            Batch total (RM)
+            Contract subtotal (RM)
           </td>
           <td className="border border-slate-300 p-2 text-right font-bold">
-            {total.toFixed(2)}
+            {(group.totalCents / 100).toFixed(2)}
           </td>
           <td className="border border-slate-300" />
         </tr>
       </tfoot>
     </table>
-  );
+  ));
   return (
     <article className="freelance-payroll-report text-slate-900 bg-white p-5 text-xs">
       <header className="mb-4 border-b-2 border-slate-800 pb-3">
-        <p className="text-lg font-bold">LENOG SDN BHD</p>
-        <h2 className="text-base font-semibold">
-          INDEPENDENT CONTRACTOR PAYROLL REPORT
-        </h2>
+        <div className="flex items-center gap-3">
+          <img src={logo} alt="" className="h-12 w-12 object-contain" />
+          <div>
+            <p className="text-lg font-bold">LENOG SDN BHD</p>
+            <h2 className="text-base font-semibold">
+              INDEPENDENT CONTRACTOR PAYROLL REPORT
+            </h2>
+          </div>
+        </div>
         <p className="mt-3 font-semibold">{title}</p>
-        <p className="mt-1">Payroll period: {context.period}</p>
-        <p className="mt-1">
-          Contract / project and reference: {context.contract}
-        </p>
+        {payrollReference && (
+          <p className="mt-1">Payroll reference: {payrollReference}</p>
+        )}
+        <p className="mt-1">Payroll year: {years}</p>
+        <p className="mt-1">Payroll period: {period}</p>
         {!preview && <PayrollRejectionNotice rejection={workflow?.rejected} />}
         <p className="mt-1">
           Payment status:{" "}
@@ -122,25 +156,38 @@ export function PayrollReportContent({
         </p>
         <p className="mt-1">
           Prepared on{" "}
-          {new Date(preparedOn ?? Date.now()).toLocaleDateString("en-GB")} ·{" "}
-          {rows.length} payroll entries · Currency: MYR (RM)
+          {new Date(preparedOn ?? Date.now()).toLocaleDateString("en-GB")} ·
+          Currency: MYR (RM)
         </p>
-        <p className="mt-1 font-medium">Grand total: {payrollMoney(total)}</p>
+        <dl className="mt-3 grid grid-cols-3 gap-3 bg-sky-50 p-2">
+          <div>
+            <dt>Contract / reference groups</dt>
+            <dd className="font-bold">{groups.length}</dd>
+          </div>
+          <div>
+            <dt>Payroll entries</dt>
+            <dd className="font-bold">{rows.length}</dd>
+          </div>
+          <div>
+            <dt>Overall payroll total</dt>
+            <dd className="font-bold">{total}</dd>
+          </div>
+        </dl>
       </header>
       <section className="mb-5">
         {preview ? (
           <PayrollTableScroll label="Batch report preview table">
-            {table}
+            <div className="space-y-4">{tables}</div>
           </PayrollTableScroll>
         ) : (
-          table
+          <div className="space-y-4">{tables}</div>
         )}
       </section>
       <section className="payroll-report-signatures mt-6 border-t-2 border-slate-800 pt-3">
-        <div className="text-right font-bold mb-8">
-          GRAND TOTAL: {payrollMoney(total)}
-        </div>
         <PayrollSignatures workflow={workflow} />
+        <div className="mt-4 bg-slate-800 p-2 text-right text-sm font-bold text-white">
+          GRAND TOTAL: {total}
+        </div>
       </section>
     </article>
   );
@@ -167,10 +214,15 @@ export function PayrollReportDialog({
     try {
       const { createPayrollPdf, payrollPdfFileName } =
         await import("@/lib/freelance-payroll-pdf");
-      await createPayrollPdf(rows, preparedBy, title, preparedOn, payment).save(
-        payrollPdfFileName(title),
-        { returnPromise: true },
-      );
+      await createPayrollPdf(
+        rows,
+        preparedBy,
+        title,
+        preparedOn,
+        payment,
+        undefined,
+        { logo },
+      ).save(payrollPdfFileName(title), { returnPromise: true });
     } catch (error) {
       toast({
         title: "Could not generate PDF",

@@ -367,17 +367,27 @@ export async function testEcsPayrollInBrowser(
     await click("Delete", contractDeleteButton);
     await click("Cancel", contractDialogButton);
     await click("Delete", 'button[aria-label="Delete contract CTR-1"]');
-    await click("Delete contract", contractDialogButton);
-    await hasText("This contract has payroll cycles.");
-    await click("Cancel", contractDialogButton);
+    await hasText("This contract has payroll cycles and cannot be deleted.");
+    await click("Close", contractDialogButton);
+    await click("Delete", 'button[aria-label="Delete contract ZZ-KEEP-HISTORY"]');
+    await hasText("Set it to inactive before deleting it.");
+    await click("Close", contractDialogButton);
     await click("Delete", contractDeleteButton);
     await click("Delete contract", contractDialogButton);
     await waitFor(
       () => evaluate(`!document.querySelector(${JSON.stringify(contractDeleteButton)})`),
       "the deleted contract to disappear from the register",
     );
+    const inactiveDeleteButton = 'button[aria-label="Delete contract ZZ-DELETE-HISTORY"]';
+    await click("Delete", inactiveDeleteButton);
+    await hasText("permanently deletes any manpower assignments for this contract");
+    await click("Delete contract", contractDialogButton);
+    await waitFor(
+      () => evaluate(`!document.querySelector(${JSON.stringify(inactiveDeleteButton)})`),
+      "the inactive contract with assignment history to disappear",
+    );
     console.log(
-      "PASS: Chromium cancels deletion, protects a contract with cycles, and removes an unused contract.",
+      "PASS: Chromium protects contracts with cycles or active assignment history and confirms inactive contract deletion.",
     );
     await click("Create payroll cycle");
     await hasText("Cut-off start");

@@ -1,6 +1,7 @@
 import {
   PAYROLL_MONTHS,
   payrollHours,
+  projectCodeKey,
   type PayrollRecord,
 } from "@workspace/db/freelance-payroll";
 
@@ -42,35 +43,94 @@ export function payrollPeriod(record: PayrollRecord) {
   return `${PAYROLL_MONTHS[record.details.month - 1]} ${record.details.year}`;
 }
 
-export function payrollBatchContext(rows: PayrollRecord[]) {
-  const periods = [...new Set(rows.map(payrollPeriod))];
-  const contracts = [
-    ...new Set(
-      rows.map((row) => `${row.categoryName} / ${row.details.reference}`),
-    ),
-  ];
+interface PayrollReferenceGroup {
+  key: string;
+  reference: string;
+  projects: Set<string>;
+  projectCodes: Set<string>;
+  records: PayrollRecord[];
+  totalCents: number;
+}
+
+const referenceOrder = new Intl.Collator("en", { numeric: true });
+
+export function summarizePayrollBatch(rows: PayrollRecord[]) {
+  const byReference = new Map<string, PayrollReferenceGroup>();
+  const yearMonths = new Set<number>();
+  for (const row of rows) {
+    const { details } = row;
+    const projectCode = details.projectCode?.trim();
+    const reference = details.reference?.trim() || projectCode || "";
+    // A reference can recur under different contract categories.
+    const key = reference
+      ? JSON.stringify([details.categoryId, projectCodeKey(reference)])
+      : "";
+    let group = byReference.get(key);
+    if (!group) {
+      group = {
+        key,
+        reference,
+        projects: new Set(),
+        projectCodes: new Set(),
+        records: [],
+        totalCents: 0,
+      };
+      byReference.set(key, group);
+    }
+    if (row.categoryName?.trim()) group.projects.add(row.categoryName.trim());
+    if (
+      projectCode &&
+      projectCodeKey(projectCode) !== projectCodeKey(reference)
+    )
+      group.projectCodes.add(projectCode);
+    group.records.push(row);
+    group.totalCents += Math.round(Number(row.grandTotal) * 100);
+    yearMonths.add(details.year * 100 + details.month);
+  }
+  const groups = [...byReference.values()].sort(
+    (a, b) =>
+      Number(!a.reference) - Number(!b.reference) ||
+      referenceOrder.compare(a.reference, b.reference) ||
+      referenceOrder.compare(
+        [...a.projects][0] ?? "",
+        [...b.projects][0] ?? "",
+      ) ||
+      referenceOrder.compare(a.key, b.key),
+  );
+  const sortedMonths = [...yearMonths].sort((a, b) => a - b);
+  const years = new Set(
+    sortedMonths.map((yearMonth) => Math.floor(yearMonth / 100)),
+  );
   return {
+    groups,
+    totalCents: groups.reduce((total, group) => total + group.totalCents, 0),
+    years: [...years].join(", ") || "-",
     period:
-      periods.length === 1
-        ? periods[0]
-        : periods.length > 1
-          ? "Multiple periods (see entries)"
-          : "-",
-    contract:
-      contracts.length === 1
-        ? contracts[0]
-        : contracts.length > 1
-          ? "Multiple contracts / references (see entries)"
-          : "-",
-    entryContext(record: PayrollRecord) {
-      return [
-        ...(contracts.length > 1
-          ? [record.categoryName, record.details.reference]
-          : []),
-        ...(periods.length > 1 ? [payrollPeriod(record)] : []),
-      ];
-    },
+      sortedMonths
+        .map(
+          (yearMonth) =>
+            `${PAYROLL_MONTHS[(yearMonth % 100) - 1]} ${Math.floor(yearMonth / 100)}`,
+        )
+        .join(", ") || "-",
+    multiplePeriods: sortedMonths.length > 1,
   };
+}
+
+export function payrollReferenceHeading(group: PayrollReferenceGroup) {
+  return group.reference
+    ? `Contract / Reference: ${group.reference}`
+    : "Unassigned / No Reference";
+}
+
+export function payrollReferenceDetails(group: PayrollReferenceGroup) {
+  return [
+    group.projects.size
+      ? `Contract / Project: ${[...group.projects].join(", ")}`
+      : "",
+    group.projectCodes.size
+      ? `Project code: ${[...group.projectCodes].join(", ")}`
+      : "",
+  ].filter(Boolean);
 }
 
 export function payrollSummaryCells(

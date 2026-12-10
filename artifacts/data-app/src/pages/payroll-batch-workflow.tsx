@@ -44,6 +44,7 @@ import { payrollMoney } from "@/components/freelance-payroll-forms";
 import { PayrollTableScroll } from "@/components/payroll-table-scroll";
 import { PayrollRejectionNotice } from "@/components/payroll-rejection-notice";
 import { printArea } from "@/lib/print-utils";
+import logo from "@assets/logo_lenog_1783142058982.jpeg?inline";
 
 const labels = ["Prepared by", "Reviewed by", "Approved by", "Finalisation"];
 const batchReportUrl = (id: number) =>
@@ -143,13 +144,15 @@ export function PayrollBatchWorkflowContent({
     !rejected &&
     current === next &&
     batch.paymentStatus !== "DONE";
-  const title = `${payrollBatchNumber(batch.id)} · ${batch.name}`;
+  const payrollReference = payrollBatchNumber(batch.id);
+  const title = `${payrollReference} · ${batch.name}`;
   const report = (
     <PayrollReportContent
       rows={batch.records}
       preparedBy={batch.preparedBy}
       preparedOn={batch.createdAt}
-      title={title}
+      title={batch.name}
+      payrollReference={payrollReference}
       payment={payment}
       workflow={workflow}
       preview
@@ -243,10 +246,11 @@ export function PayrollBatchWorkflowContent({
                 await createPayrollPdf(
                   batch.records,
                   batch.preparedBy,
-                  title,
+                  batch.name,
                   batch.createdAt,
                   payment,
                   workflow,
+                  { logo, payrollReference },
                 ).save(payrollPdfFileName(title), { returnPromise: true });
               } catch (error) {
                 setError(
@@ -540,7 +544,8 @@ export function PayrollBatchWorkflowContent({
             rows={batch.records}
             preparedBy={batch.preparedBy}
             preparedOn={batch.createdAt}
-            title={title}
+            title={batch.name}
+            payrollReference={payrollReference}
             payment={payment}
             workflow={workflow}
           />
