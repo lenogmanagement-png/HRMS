@@ -12,6 +12,7 @@ import type { Routes, SandboxContext } from "../sandbox-kit";
 import { CapturedAnswers, type CapturedAnswer } from "./captured";
 import { registerStaff } from "./staff";
 import { registerReference } from "./reference";
+import { registerTraining } from "./training";
 
 export interface FixtureData {
   captured: CapturedAnswer[];
@@ -33,5 +34,6 @@ export function registerFixtures(routes: Routes, ctx: SandboxContext, data: Fixt
   // Module handlers first (they are matched in order), captured reads last.
   registerReference(routes, cap);
   registerStaff(routes, ctx, cap);
+  registerTraining(routes, cap);
   cap.register(routes);
 }

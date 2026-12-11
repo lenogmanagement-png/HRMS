@@ -150,4 +150,31 @@ export const PLAYS = {
     },
     "wrap-up": next,
   },
+
+  "training-sessions": {
+    intro: next,
+    "open-new": (p) => p.getByRole("button", { name: "New Session" }).click(),
+    "create-session": async (p) => {
+      const dlg = p.getByRole("dialog");
+      await field(p, dlg, /^Title/).locator("input").fill("Working at Height — DEMO batch");
+      await pick(p, field(p, dlg, /^Course/).getByRole("combobox"), "SF-02 — Working at Height");
+      await field(p, dlg, /^Date/).locator("input").fill(localDate(-7));
+      await pick(p, field(p, dlg, /^Status/).getByRole("combobox"), "Completed");
+      await field(p, dlg, /^Trainer/).locator("input").fill("NIOSH (External)");
+      await field(p, dlg, /^Hours/).locator("input").fill("8");
+      await field(p, dlg, /^Cost/).locator("input").fill("2400");
+      await dlg.getByRole("button", { name: "Create" }).click();
+    },
+    "open-sessions": (p) => p.getByRole("tab", { name: "Sessions" }).click(),
+    attendance: async (p) => {
+      await p.locator("tr", { hasText: "DEMO batch" }).getByRole("button", { name: /Attendance/ }).click();
+      const dlg = p.getByRole("dialog");
+      await dlg.getByRole("button", { name: /DEMO Daniel Wong/ }).click();
+      await dlg.getByRole("button", { name: /DEMO Kumar Krishnan/ }).click();
+      await dlg.getByRole("button", { name: "Record" }).click();
+    },
+    "open-matrix": (p) => p.getByRole("tab", { name: "Competency Matrix" }).click(),
+    "q-matrix": (p) => choose(p, 0),
+    "wrap-up": next,
+  },
 };
