@@ -25,6 +25,25 @@ export async function pick(p, trigger, option) {
   await p.getByRole("option", { name: option, exact: true }).click();
 }
 
+/** The box under a form label inside `scope` (labels are not tied to their inputs). */
+export function field(p, scope, label) {
+  return scope
+    .locator("div.space-y-1\\.5")
+    .filter({ has: p.locator("label", { hasText: label }) })
+    .first();
+}
+
+/** A date `n` days from today, local time, as date inputs take it. */
+export function localDate(n = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + n);
+  const pad = (x) => String(x).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** Accepts the next browser confirm() the page shows. */
+const acceptNextConfirm = (p) => p.once("dialog", (d) => d.accept());
+
 export const PLAYS = {
   basics: {
     welcome: next,
@@ -46,6 +65,49 @@ export const PLAYS = {
       await p.getByRole("menuitem", { name: /Switch to/ }).click();
     },
     refresh: (p) => p.locator('[data-tour="header-refresh"]').click(),
+    "wrap-up": next,
+  },
+
+  "employee-records": {
+    intro: next,
+    "open-add": (p) => p.getByRole("button", { name: "Add Employee" }).first().click(),
+    "save-new": async (p) => {
+      const dlg = p.getByRole("dialog");
+      await field(p, dlg, /^Employee Code/).locator("input").fill("LEN-9001");
+      await field(p, dlg, /^Full Name/).locator("input").fill("DEMO Nur Aina");
+      await pick(p, field(p, dlg, /^Department/).getByRole("combobox"), "Technical");
+      await pick(p, field(p, dlg, /^Grade/).getByRole("combobox"), "G7 — Executive");
+      await field(p, dlg, /^Position/).locator("input").fill("Technician");
+      // First as FTE, to prove the check refuses it...
+      await field(p, dlg, /^Join Date/).locator("input").fill(localDate(0));
+      await dlg.getByRole("button", { name: "Add Employee" }).click();
+      await card(p).getByTestId("tutorial-errors").waitFor();
+      // ...then as the fixed-term contract it is.
+      await pick(p, field(p, dlg, /^Employment Type/).getByRole("combobox"), "ICS");
+      await field(p, dlg, /^Contract End Date/).locator("input").fill(localDate(365));
+      await dlg.getByRole("button", { name: "Add Employee" }).click();
+    },
+    "find-new": (p) => p.locator('[data-tour="employee-search"]').fill("LEN-9001"),
+    "work-location": async (p) => {
+      await p.getByRole("button", { name: /Edit Work Location for DEMO Nur Aina/ }).click();
+      await p.getByRole("textbox", { name: /Work Location for DEMO Nur Aina/ }).fill("Kerteh");
+      await p.getByRole("button", { name: "Save", exact: true }).click();
+    },
+    history: (p) => p.locator("tr", { hasText: "LEN-9001" }).locator('button[title="Employment history"]').click(),
+    "which-exit": async (p) => {
+      await p.keyboard.press("Escape");
+      await choose(p, 1);
+    },
+    "record-resignation": async (p) => {
+      await p.locator('[data-tour="employee-search"]').fill("LEN-0003");
+      acceptNextConfirm(p);
+      await p.locator("tr", { hasText: "LEN-0003" }).locator('button[title^="Record exit"]').click();
+    },
+    "open-attrition": (p) => nav(p, "/hrms/attrition", "Staff Directory"),
+    "see-resignation": async (p) => {
+      await p.getByText("DEMO Mei Ling Tan").first().waitFor();
+      await choose(p, 0);
+    },
     "wrap-up": next,
   },
 };

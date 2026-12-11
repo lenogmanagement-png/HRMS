@@ -10,6 +10,7 @@
  */
 import type { Routes, SandboxContext } from "../sandbox-kit";
 import { CapturedAnswers, type CapturedAnswer } from "./captured";
+import { registerStaff } from "./staff";
 
 export interface FixtureData {
   captured: CapturedAnswer[];
@@ -27,7 +28,8 @@ export function loadFixtureData(): Promise<FixtureData> {
 
 /** Every module's dummy data, registered fresh for each lesson run. */
 export function registerFixtures(routes: Routes, ctx: SandboxContext, data: FixtureData): void {
-  void ctx;
+  const cap = new CapturedAnswers(data.captured);
   // Module handlers first (they are matched in order), captured reads last.
-  new CapturedAnswers(data.captured).register(routes);
+  registerStaff(routes, ctx, cap);
+  cap.register(routes);
 }
