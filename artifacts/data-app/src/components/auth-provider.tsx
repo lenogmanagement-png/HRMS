@@ -5,14 +5,15 @@ type AuthStatus = "checking" | "signed-out" | "signed-in";
 
 // There is no login() here: sessions are only created by the Lenog redirect
 // flow on the server, and the app picks the result up through refresh().
-interface AuthContextValue {
+export interface AuthContextValue {
   user: PublicUser | null;
   status: AuthStatus;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
 }
 
-const AuthContext = createContext<AuthContextValue | null>(null);
+// Exported for the tutorial, which presents its own account during a lesson.
+export const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<PublicUser | null>(null);

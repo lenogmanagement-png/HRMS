@@ -1,0 +1,16 @@
+import type { Lesson, PlannedLesson } from "../types";
+import { basicsLesson } from "./basics";
+
+/** Built lessons, in the order the picker suggests them. */
+export const LESSONS: Lesson[] = [basicsLesson];
+
+/**
+ * Lessons still to build. Only super admins see them in the picker, marked
+ * "Coming soon", so nobody else is offered a lesson they cannot start. The
+ * Users page is deliberately not taught.
+ */
+export const PLANNED_LESSONS: PlannedLesson[] = [];
+
+export function findLesson(id: string): Lesson | undefined {
+  return LESSONS.find((l) => l.id === id);
+}

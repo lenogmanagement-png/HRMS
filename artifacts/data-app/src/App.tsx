@@ -13,6 +13,7 @@ import NotFound from "@/pages/not-found";
 import { AppLayout } from "@/components/layout";
 import { AuthProvider, useAuth } from "@/components/auth-provider";
 import { ModuleScope } from "@/components/module-scope";
+import { TutorialProvider } from "@/tutorial/tutorial-provider";
 import type { ModuleKey } from "@/lib/auth-api";
 import Login from "@/pages/login";
 import DevLogin from "@/pages/dev-login";
@@ -254,7 +255,12 @@ function App() {
       <TooltipProvider>
         <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
           <AuthProvider>
-            <RootRouter />
+            {/* Inside auth (it needs the signed-in person) and around
+                everything else: during a lesson it swaps in the tutorial
+                account and remounts the app on dummy data. */}
+            <TutorialProvider>
+              <RootRouter />
+            </TutorialProvider>
           </AuthProvider>
         </WouterRouter>
         <Toaster />
