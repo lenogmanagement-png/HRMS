@@ -6,6 +6,7 @@ import pinoHttp from "pino-http";
 import router from "./routes";
 import { logger } from "./lib/logger";
 import { attachUser } from "./middlewares/auth";
+import { tutorialWriteGuard } from "./middlewares/tutorial";
 
 const app: Express = express();
 
@@ -61,6 +62,9 @@ app.use((req, res, next) => {
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 app.use(attachUser);
+// Refuses writes from a browser that is running the tutorial, before any
+// route can act on them. See middlewares/tutorial.ts.
+app.use(tutorialWriteGuard);
 
 app.use("/api", router);
 

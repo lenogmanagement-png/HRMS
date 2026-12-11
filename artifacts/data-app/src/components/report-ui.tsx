@@ -1276,7 +1276,7 @@ export function FilterSelect({
         {label}
       </span>
       <Select value={value} onValueChange={onChange}>
-        <SelectTrigger className="h-9 w-[168px] text-xs bg-surface-raised">
+        <SelectTrigger className="h-9 w-[168px] text-xs bg-surface-raised" data-tour={`filter:${label}`}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -1331,6 +1331,7 @@ export function FilterBar({
         className="h-9 text-[11px] gap-1.5 ml-auto shrink-0"
         onClick={onReset}
         disabled={!active}
+        data-tour="filter-reset"
       >
         <RotateCcw className="w-3 h-3" />
         Reset

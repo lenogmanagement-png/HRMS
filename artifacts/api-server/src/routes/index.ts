@@ -23,6 +23,7 @@ import hrmsTrainingAnalyticsRouter from "./hrmsTrainingAnalytics";
 import hrmsDashboardRouter from "./hrmsDashboard";
 import { requireAuth } from "../middlewares/auth";
 import orgChartRouter from "./orgChart";
+import tutorialRouter from "./tutorial";
 
 const router: IRouter = Router();
 // Public — no session required. Sign-in and sign-out are only through Lenog
@@ -58,4 +59,7 @@ router.use(hrmsSurveyRouter);
 router.use(hrmsSurveyActionsRouter);
 router.use(hrmsTrainingAnalyticsRouter);
 router.use(hrmsDashboardRouter);
+// Every signed-in user's own tutorial progress; no module gate, since the
+// tutorial is open to everyone.
+router.use(tutorialRouter);
 export default router;
