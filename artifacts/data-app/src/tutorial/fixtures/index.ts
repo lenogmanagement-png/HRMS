@@ -11,6 +11,7 @@
 import type { Routes, SandboxContext } from "../sandbox-kit";
 import { CapturedAnswers, type CapturedAnswer } from "./captured";
 import { registerStaff } from "./staff";
+import { registerReference } from "./reference";
 
 export interface FixtureData {
   captured: CapturedAnswer[];
@@ -30,6 +31,7 @@ export function loadFixtureData(): Promise<FixtureData> {
 export function registerFixtures(routes: Routes, ctx: SandboxContext, data: FixtureData): void {
   const cap = new CapturedAnswers(data.captured);
   // Module handlers first (they are matched in order), captured reads last.
+  registerReference(routes, cap);
   registerStaff(routes, ctx, cap);
   cap.register(routes);
 }

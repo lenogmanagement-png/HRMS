@@ -125,4 +125,29 @@ export const PLAYS = {
     training: (p) => p.getByRole("tab", { name: /Training/ }).click(),
     "wrap-up": next,
   },
+
+  "reference-lists": {
+    intro: next,
+    "add-company": async (p) => {
+      await p.getByRole("tab", { name: "Companies" }).click();
+      await p.getByPlaceholder("Registered legal name").fill("DEMO Lenog Offshore Sdn Bhd");
+      await p.getByPlaceholder("Code").first().fill("LOSB");
+      await p.getByPlaceholder("Registration no.").first().fill("202601099999");
+      await p.getByRole("button", { name: "Add", exact: true }).first().click();
+    },
+    "which-remove": (p) => choose(p, 1),
+    "retire-company": (p) =>
+      p.locator("div.p-2", { has: p.locator('input[value="DEMO Lenog Marine Services Sdn Bhd"]') }).getByRole("button", { name: "Active" }).click(),
+    "open-teams": (p) => p.getByRole("tab", { name: /Sub-Department/ }).click(),
+    "add-team": async (p) => {
+      await pick(p, p.getByRole("combobox").filter({ hasText: "Department…" }), "Technical");
+      await p.getByPlaceholder("New sub-department name").fill("Instrumentation");
+      await p.getByRole("tabpanel").getByRole("button", { name: "Add", exact: true }).click();
+    },
+    grades: async (p) => {
+      await p.getByRole("tab", { name: /Grade/ }).click();
+      await choose(p, 1);
+    },
+    "wrap-up": next,
+  },
 };
