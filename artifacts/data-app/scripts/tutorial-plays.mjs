@@ -25,6 +25,12 @@ export async function pick(p, trigger, option) {
   await p.getByRole("option", { name: option, exact: true }).click();
 }
 
+/** Opens a SearchSelect (a menu button) and picks the first option containing `text`. */
+export async function pickSearch(p, trigger, text) {
+  await trigger.click();
+  await p.getByRole("menuitem").filter({ hasText: text }).first().click();
+}
+
 /** The box under a form label inside `scope` (labels are not tied to their inputs). */
 export function field(p, scope, label) {
   return scope
@@ -216,6 +222,40 @@ export const PLAYS = {
       await p.getByRole("button", { name: /DEMO Kerteh Yard Maintenance/ }).click();
       const cells = p.locator('select[aria-label^="Submission status for DEMO Amir Yusof"]');
       await cells.last().selectOption("Received");
+    },
+    "wrap-up": next,
+  },
+
+  "contractor-payroll": {
+    intro: next,
+    "open-register": (p) => p.getByRole("tab", { name: "Payroll Register" }).click(),
+    "filter-month": (p) => p.locator('select[aria-label="Payroll month filter"]').selectOption("10"),
+    "tick-entries": async (p) => {
+      // One wrong tick first, to prove the step waits for exactly the two.
+      await p.locator('input[aria-label="Select payroll 900030"]').check();
+      await p.locator('input[aria-label="Select payroll 900010"]').check();
+      await p.locator('input[aria-label="Select payroll 900020"]').check();
+      await p.locator('input[aria-label="Select payroll 900030"]').uncheck();
+    },
+    "open-create": (p) => p.getByRole("button", { name: /Create batch report/ }).click(),
+    "save-batch": async (p) => {
+      const dlg = p.getByRole("dialog");
+      await pickSearch(p, dlg.getByRole("button", { name: "Approver", exact: true }), "Tutorial");
+      await pickSearch(p, dlg.getByRole("button", { name: "Reviewer", exact: true }), "Tutorial");
+      await dlg.getByRole("button", { name: "Save batch report" }).click();
+    },
+    "open-report": (p) => p.locator('button[aria-label^="Show report IC-"]').first().click(),
+    "sign-prepared": (p) => p.getByRole("button", { name: "Sign as Prepared by" }).click(),
+    "sign-reviewed": (p) => p.getByRole("button", { name: "Sign as Reviewed by" }).click(),
+    "sign-approved": (p) => p.getByRole("button", { name: "Sign as Approved by" }).click(),
+    "which-status": (p) => choose(p, 1),
+    "send-payment": async (p) => {
+      await p.locator('input[aria-label="Expected payment date"]').fill(localDate(7));
+      await p.getByRole("button", { name: "Send for Payment" }).click();
+    },
+    "confirm-payment": async (p) => {
+      await p.locator('input[aria-label="Completed payment date"]').fill(localDate(0));
+      await p.getByRole("button", { name: "Confirm Payment" }).click();
     },
     "wrap-up": next,
   },

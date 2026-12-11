@@ -14,6 +14,7 @@ import { registerStaff } from "./staff";
 import { registerReference } from "./reference";
 import { registerTraining } from "./training";
 import { registerExternal } from "./external";
+import { registerPayroll } from "./payroll";
 
 export interface FixtureData {
   captured: CapturedAnswer[];
@@ -37,5 +38,6 @@ export function registerFixtures(routes: Routes, ctx: SandboxContext, data: Fixt
   registerStaff(routes, ctx, cap);
   registerTraining(routes, cap);
   registerExternal(routes, cap);
+  registerPayroll(routes, ctx, cap);
   cap.register(routes);
 }

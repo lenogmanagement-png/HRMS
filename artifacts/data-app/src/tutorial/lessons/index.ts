@@ -5,9 +5,10 @@ import { dashboardLesson } from "./dashboard";
 import { referenceLesson } from "./reference";
 import { trainingLesson } from "./training";
 import { externalLesson } from "./external";
+import { payrollLesson } from "./payroll";
 
 /** Built lessons, in the order the picker suggests them. */
-export const LESSONS: Lesson[] = [basicsLesson, employeesLesson, dashboardLesson, referenceLesson, trainingLesson, externalLesson];
+export const LESSONS: Lesson[] = [basicsLesson, employeesLesson, dashboardLesson, referenceLesson, trainingLesson, externalLesson, payrollLesson];
 
 /**
  * Lessons still to build. Only super admins see them in the picker, marked

@@ -4,6 +4,7 @@ import { useLocation } from "wouter";
 import { CheckCircle2, ChevronDown, ChevronUp, GraduationCap, Lightbulb, X, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { findTarget } from "./dom";
+import { noteTutorialPress } from "./mode";
 import { UI, fill, tr } from "./i18n";
 import { LESSONS } from "./lessons";
 import { useTutorial, WRONG_ATTEMPTS_BEFORE_ANSWER } from "./tutorial-provider";
@@ -169,6 +170,11 @@ export function TutorialOverlay() {
         role="dialog"
         aria-label="Tutorial"
         data-testid="tutorial-card"
+        // aria-live keeps the card readable while an app dialog is open:
+        // modal dialogs hide everything else from assistive technology, but
+        // never live regions. It also reads each new step out.
+        aria-live="polite"
+        onPointerDownCapture={noteTutorialPress}
         className="fixed bottom-4 rounded-xl border border-amber-500/60 bg-card text-card-foreground shadow-2xl"
         style={{
           zIndex: Z + 1,
