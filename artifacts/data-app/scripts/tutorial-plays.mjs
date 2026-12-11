@@ -282,4 +282,18 @@ export const PLAYS = {
     "open-round": (p) => p.getByRole("button", { name: "Open for responses" }).click(),
     "wrap-up": next,
   },
+  "organisation-chart": {
+    intro: next,
+    search: (p) => p.locator("#org-search").fill("Daniel Wong"),
+    "open-details": (p) => p.locator('[data-details="900003-project-engineer"]').first().click(),
+    "q-manager": (p) => choose(p, 1),
+    department: async (p) => {
+      await p.keyboard.press("Escape");
+      await p.getByRole("button", { name: "Clear Search" }).click();
+      await p.locator("#org-filter").selectOption({ label: "Operation" });
+    },
+    "q-vacant": (p) => choose(p, 0),
+    reset: (p) => p.getByRole("button", { name: "Reset to overview" }).click(),
+    "wrap-up": next,
+  },
 };
