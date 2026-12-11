@@ -13,6 +13,8 @@ one link is the external manpower table, which HRMS sends to ODOS (see
   Competency, Recruitment Requests, Employee Satisfaction.
 - **Admin:** Users (profile details, role, and HRMS edit or view-only), for super admins.
 - **Sign-in:** only through Lenog (OpenID Connect). No passwords.
+- **Tutorial:** interactive lessons on dummy data for new users; see
+  [New user tutorial](#new-user-tutorial).
 
 Recruitment-specific offer letters are now supported by the additive Recruitment &
 Onboarding workflow, with separate CEO hiring and signatory offer approvals. This
@@ -398,6 +400,53 @@ Unrelated to `PREVIEW_OPEN_ACCESS` (see `middlewares/auth.ts`), which skips
 login entirely with a guest that isn't a `users` row — reads work, writes that
 record who made them fail. Dev login is the one to use when you need the app to
 actually work.
+
+## New user tutorial
+
+A **Tutorial** button in the header (beside Home) opens the lesson picker; a
+new user is also offered it once after their first sign in. Every lesson runs
+on the real screens with invented data and saves nothing. It is open to every
+signed in user, whatever their role, and in a lesson they act as an HR super
+admin with both modules, so they can see work outside their own job. The
+Users page is never taught.
+
+Lessons (English and Bahasa Melayu): HRMS basics, Employee records,
+Organisation Chart, HR Analytics Dashboard, Reference Lists, Training
+sessions, Recruitment Request (raise, C-Level approval, HR acknowledgement,
+first candidate), External manpower, Independent Contractor Payroll (batch
+report, three signatures, send for payment, confirm) and Employee
+Satisfaction. Each step checks what the learner did and blocks until it is
+right; the answer is shown after three wrong tries.
+
+How nothing is saved:
+
+1. While a lesson runs, the browser answers every `/api` call itself
+   (`artifacts/data-app/src/tutorial/sandbox.ts`), from the data in
+   `src/tutorial/fixtures/`. Nothing reaches the server except sign in checks
+   and the learner's own progress.
+2. The browser also sets the `hrms_tutorial=1` cookie. The API refuses any
+   write that carries it (`middlewares/tutorial.ts`), except
+   `/api/tutorial/*` and logout, so a call that slipped past the sandbox still
+   cannot save. A second tab used for real work during a lesson is refused
+   too, with a message saying why.
+3. The only table written is `tutorial_progress` (user, lesson, completed
+   at). Run `pnpm --filter @workspace/db run push` once to create it.
+
+The dummy data (`src/tutorial/fixtures/data/captured.json`) is what the real
+API answered on a database filled by `scripts/seed-dev-data.sh` and the IC
+payroll seed: every id moved to 900000 and above, and every person and
+company name marked DEMO. Reports signed in a lesson carry a DEMO chop and
+DEMO signatures, never the real company chop. It loads only when a lesson
+starts.
+
+**Test:** `pnpm --filter @workspace/data-app run test:tutorial` plays every
+lesson in Chromium and fails if any step does not pass, if a screen calls an
+endpoint the sandbox has no data for, if any request leaves the browser, or
+if the cookie is left set. It needs no database or API server. Set
+`TUTORIAL_ONLY=<lesson id>` for one lesson and `TUTORIAL_SHOTS=<folder>` for
+a screenshot of each step. Run it after changing any screen a lesson walks
+through (`src/tutorial/lessons/`); a new step also needs a line in
+`scripts/tutorial-plays.mjs`.
 
 ## Importing data from ODOS
 
