@@ -110,4 +110,19 @@ export const PLAYS = {
     },
     "wrap-up": next,
   },
+
+  "hr-dashboard": {
+    intro: next,
+    "q-headcount": (p) => choose(p, 1),
+    "filter-department": (p) => pick(p, p.locator('[data-tour="filter:Department"]'), "Technical"),
+    "q-technical-attrition": async (p) => {
+      await p.getByText("9.1%").first().waitFor();
+      await choose(p, 1);
+    },
+    reset: (p) => p.locator('[data-tour="filter-reset"]').click(),
+    demographics: (p) => p.getByRole("tab", { name: /Demographics/ }).click(),
+    hiring: (p) => p.getByRole("tab", { name: /Hiring Pipeline/ }).click(),
+    training: (p) => p.getByRole("tab", { name: /Training/ }).click(),
+    "wrap-up": next,
+  },
 };

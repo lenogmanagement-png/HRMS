@@ -1,9 +1,10 @@
 import type { Lesson, PlannedLesson } from "../types";
 import { basicsLesson } from "./basics";
 import { employeesLesson } from "./employees";
+import { dashboardLesson } from "./dashboard";
 
 /** Built lessons, in the order the picker suggests them. */
-export const LESSONS: Lesson[] = [basicsLesson, employeesLesson];
+export const LESSONS: Lesson[] = [basicsLesson, employeesLesson, dashboardLesson];
 
 /**
  * Lessons still to build. Only super admins see them in the picker, marked
