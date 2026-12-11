@@ -41,6 +41,7 @@ try {
     write: false,
     platform: "node",
     format: "cjs",
+    loader: { ".jpeg": "dataurl" },
     plugins: [
       {
         name: "qa-db",
@@ -158,6 +159,17 @@ try {
       body: response.status === 204 ? null : await response.json(),
     };
   }
+  const payslipPath = (id) => `/records/${id}/payslip`;
+  const fetchPayslip = (id, method = "GET", role = "hr") =>
+    fetch(`${base}/hr-administration/payroll${payslipPath(id)}`, {
+      method,
+      headers: { "x-qa-role": role },
+    });
+  const pdfText = (input) =>
+    execFileSync("pdftotext", ["-layout", "-", "-"], {
+      input,
+      encoding: "utf8",
+    });
   async function createBatch(payload, role = "preparer") {
     const attempt = await call("/batches", "POST", payload, role);
     const warning = attempt.body?.duplicateWarning;
@@ -259,16 +271,32 @@ try {
     remark: "Synthetic workflow data",
     year: 2026,
     month: 10,
+    payPeriodStart: "2026-09-25",
+    payPeriodEnd: "2026-10-24",
   };
+  const { payPeriodStart: _start, payPeriodEnd: _end, ...undated } = input;
+  assert.equal((await call("/records", "POST", undated)).status, 400);
+  assert.equal(
+    (await call("/records", "POST", { ...input, payPeriodEnd: "2026-09-24" }))
+      .status,
+    400,
+  );
   const rows = [];
   for (let i = 0; i < 2; i++) {
     const r = await call("/records", "POST", {
       ...input,
       reference: "QA-WORKFLOW-" + i,
+      ...(i === 1 && {
+        mode: "lump_sum",
+        lumpSum: 260,
+        adjustmentDescription: "Approved expenses",
+      }),
     });
     assert.equal(r.status, 201);
     rows.push(r.body);
   }
+  assert.equal((await fetchPayslip(rows[0].id, "POST")).status, 409);
+  assert.equal((await fetchPayslip(rows[0].id)).status, 409);
   let created = await createBatch({
     name: "QA Four Flow Report",
     approverId: roles.manager,
@@ -679,6 +707,77 @@ try {
     batch.records.map((r) => r.grandTotal),
     rows.map((r) => r.grandTotal),
   );
+  const doneOverlap = await call("/records", "POST", {
+    ...rows[0].details,
+    year: 2026,
+    month: 12,
+    payPeriodStart: "2026-10-01",
+    payPeriodEnd: "2026-10-15",
+  });
+  assert.equal(doneOverlap.status, 409);
+  assert.deepEqual(doneOverlap.body.entryDuplicateWarning.matches[0].overlap, {
+    payPeriodStart: input.payPeriodStart,
+    payPeriodEnd: input.payPeriodEnd,
+    year: 2026,
+    month: 10,
+    status: "DONE",
+  });
+  assert.equal((await fetchPayslip(rows[0].id)).status, 404);
+  assert.equal((await fetchPayslip(rows[0].id, "POST", "manager")).status, 403);
+  const [issued, repeatedIssuance] = await Promise.all([
+    fetchPayslip(rows[0].id, "POST"),
+    fetchPayslip(rows[0].id, "POST"),
+  ]);
+  assert.equal(issued.status, 200);
+  assert.equal(repeatedIssuance.status, 200);
+  assert.equal(issued.headers.get("content-type"), "application/pdf");
+  assert.equal(issued.headers.get("cache-control"), "private, no-store");
+  assert.match(issued.headers.get("content-disposition"), /-v1\.pdf/);
+  const originalPayslip = Buffer.from(await issued.arrayBuffer());
+  assert.deepEqual(
+    Buffer.from(await repeatedIssuance.arrayBuffer()),
+    originalPayslip,
+  );
+  const savedPayslip = await fetchPayslip(rows[0].id);
+  assert.deepEqual(
+    Buffer.from(await savedPayslip.arrayBuffer()),
+    originalPayslip,
+  );
+  const hourlyText = pdfText(originalPayslip);
+  for (const required of [
+    "Lenog Sdn Bhd",
+    "Batu Arang",
+    person.name,
+    person.nric,
+    person.bankAccount,
+    "25/09/2026 – 24/10/2026",
+    "02/01/2020",
+    rows[0].details.reference,
+    "Hourly (1.0x)",
+    "Hourly (1.5x)",
+    "Hourly (2.0x)",
+    "Final Amount Paid",
+    "255.00",
+  ])
+    assert.ok(hourlyText.includes(required), required);
+  assert.doesNotMatch(
+    hourlyText,
+    /05\/11\/2026|EPF|SOCSO|EIS|PCB|QA-WORKFLOW-1|510\.00/,
+  );
+  assert.equal(
+    (await call("", "GET", undefined, "hr")).body.records.find(
+      ({ id }) => id === rows[0].id,
+    ).payslip.status,
+    "current",
+  );
+  const issuedLump = await fetchPayslip(rows[1].id, "POST");
+  assert.equal(issuedLump.status, 200);
+  const lumpText = pdfText(Buffer.from(await issuedLump.arrayBuffer()));
+  assert.match(lumpText, /Lump Sum/);
+  assert.match(lumpText, /Approved expenses/);
+  assert.match(lumpText, /02\/01\/2020/);
+  assert.match(lumpText, /Final Amount Paid +255\.00/);
+  assert.doesNotMatch(lumpText, /Working Hours|Hourly|QA-WORKFLOW-0|510\.00/);
   // Rejection is an audited terminal decision at the currently pending step.
   const rejectionSteps = ["prepared", "reviewed", "approved", "finalisation"];
   async function rejectionBatch(label, signedSteps = 0) {
@@ -1191,6 +1290,7 @@ try {
       hours15: 2.5,
       hours2: 1,
       adjustment: i + 1,
+      adjustmentDescription: "Approved expenses",
       adjustment2: -3,
       remark: `Group payment note ${i + 1}`,
       scheduledPaymentDate: "2026-07-05",
@@ -1271,6 +1371,8 @@ try {
     const {
       categoryId: _category,
       manpowerId: _person,
+      payPeriodStart: _start,
+      payPeriodEnd: _end,
       ...importDetails
     } = inputs[0];
     const importedDuplicate = await call("/import", "POST", {
@@ -1431,7 +1533,62 @@ try {
       "hr",
     );
     assert.equal(paidGroup.status, 200);
-    assert.equal((await groupRows())[1].batchId, approvedGroup.id);
+    const paidRows = await groupRows();
+    assert.equal(paidRows[1].batchId, approvedGroup.id);
+    const correctedRow = paidRows[1];
+    const issuedCorrection = await fetchPayslip(correctedRow.id, "POST");
+    assert.equal(issuedCorrection.status, 200);
+    const originalText = pdfText(
+      Buffer.from(await issuedCorrection.arrayBuffer()),
+    );
+    assert.ok(originalText.includes(correctedRow.details.name));
+    assert.ok(originalText.includes(correctedRow.details.bankAccount));
+
+    // A directory update leaves the paid snapshot and issued PDF intact.
+    await pool.query(
+      "UPDATE freelance_manpower SET bank_account='UPDATED-DIRECTORY' WHERE id=$1",
+      [correctedRow.details.manpowerId],
+    );
+    assert.equal(
+      pdfText(
+        Buffer.from(await (await fetchPayslip(correctedRow.id)).arrayBuffer()),
+      ),
+      originalText,
+    );
+    await pool.query(
+      "UPDATE freelance_manpower SET bank_account=$2 WHERE id=$1",
+      [correctedRow.details.manpowerId, groupPeople[2].bankAccount],
+    );
+
+    // Simulate an authorised correction to the stored working period.
+    await pool.query(
+      "UPDATE freelance_payroll SET details=jsonb_set(details, '{payPeriodStart}', to_jsonb($2::text)) WHERE id=$1",
+      [correctedRow.id, "2026-09-26"],
+    );
+    assert.deepEqual((await groupRows())[1].payslip, {
+      status: "outdated",
+      version: 1,
+    });
+    assert.equal((await fetchPayslip(correctedRow.id)).status, 409);
+    const regenerated = await fetchPayslip(correctedRow.id, "POST");
+    assert.equal(regenerated.status, 200);
+    assert.match(regenerated.headers.get("content-disposition"), /-v2\.pdf/);
+    assert.match(
+      pdfText(Buffer.from(await regenerated.arrayBuffer())),
+      /26\/09\/2026 – 24\/10\/2026/,
+    );
+    assert.deepEqual((await groupRows())[1].payslip, {
+      status: "current",
+      version: 2,
+    });
+    const history = await pool.query(
+      "SELECT version FROM freelance_payroll_payslips WHERE payroll_id=$1 ORDER BY version",
+      [correctedRow.id],
+    );
+    assert.deepEqual(history.rows, [{ version: 1 }, { version: 2 }]);
+    console.log(
+      "PASS: individual hourly and lump sum PDF data, actual payment dates, protected downloads, idempotent generation, historical snapshots and versioned regeneration.",
+    );
     console.log(
       "PASS: five-person group, independent amounts and banking, sixth entry, edits/removal, stale writes, duplicate prevention, locked payments and rejected group revision through payment confirmation.",
     );
@@ -1458,10 +1615,17 @@ try {
     const later = await save({
       ...shared,
       scheduledPaymentDate: "2026-11-15",
+      payPeriodStart: "2026-10-25",
+      payPeriodEnd: "2026-11-04",
       adjustment: 25,
     });
     assert.equal(later.status, 201);
-    const adjusted = await save({ ...shared, adjustment2: -15 });
+    const adjusted = await save({
+      ...shared,
+      payPeriodStart: "2026-11-05",
+      payPeriodEnd: "2026-11-15",
+      adjustment2: -15,
+    });
     assert.equal(adjusted.status, 201);
     const contract = {
       ...shared,
@@ -1470,7 +1634,14 @@ try {
     };
     assert.equal((await save(contract)).status, 201);
     assert.equal(
-      (await save({ ...contract, scheduledPaymentDate: "2026-11-15" })).status,
+      (
+        await save({
+          ...contract,
+          payPeriodStart: "2026-10-25",
+          payPeriodEnd: "2026-11-04",
+          scheduledPaymentDate: "2026-11-15",
+        })
+      ).status,
       201,
     );
 
@@ -1489,8 +1660,14 @@ try {
         entryId: first.body.id,
         name: shared.name,
         code: shared.reference,
-        scheduledPaymentDate: date,
         grandTotal: "500.00",
+        overlap: {
+          payPeriodStart: shared.payPeriodStart,
+          payPeriodEnd: shared.payPeriodEnd,
+          year: 2026,
+          month: 11,
+          status: "PENDING",
+        },
       },
     ]);
     assert.deepEqual((await getRegister()).records, beforeWarning);
@@ -1509,7 +1686,11 @@ try {
 
     const edit = {
       version: later.body.version,
-      input: { ...later.body.details, scheduledPaymentDate: date },
+      input: {
+        ...later.body.details,
+        payPeriodEnd: "2026-11-05",
+        scheduledPaymentDate: date,
+      },
     };
     const update = await call(`/records/${later.body.id}`, "PUT", edit);
     assert.equal(update.status, 409);
@@ -1534,7 +1715,29 @@ try {
     assert.equal(batch1.body.records[0].id, first.body.id);
     assert.equal(batch2.body.records[0].id, later.body.id);
 
-    const { manpowerId, categoryId, ...details } = shared;
+    const separatePeriod = await save({
+      ...shared,
+      month: 12,
+      payPeriodStart: "2026-11-16",
+      payPeriodEnd: "2026-11-30",
+    });
+    assert.equal(separatePeriod.status, 201);
+    assert.equal(
+      (
+        await requestBatch(
+          payloadFor("QA Separate Working Period", [separatePeriod.body]),
+        )
+      ).status,
+      201,
+    );
+    assert.equal((await save({ ...shared, reference: "P26-016" })).status, 201);
+    assert.equal(
+      (await save({ ...shared, categoryId: scope.categoryId })).status,
+      201,
+    );
+
+    const { manpowerId, categoryId, payPeriodStart, payPeriodEnd, ...details } =
+      shared;
     const workbook = (records) =>
       call("/import", "POST", { manpower: [], categories: [], records });
     const source = {
@@ -1585,6 +1788,31 @@ try {
     });
     assert.equal(importConfirmed.status, 200);
     assert.equal(importConfirmed.body.added, 2);
+    const historicalReference = "QA-HISTORICAL-NO-PAY-PERIOD";
+    const historicalImport = await workbook([
+      {
+        categoryName: projectCategory.name,
+        sourceKey: "qa-done-without-working-dates",
+        workbookPayment: { status: "DONE", paymentDate: "2026-11-21" },
+        details: {
+          ...details,
+          reference: historicalReference,
+          scheduledPaymentDate: null,
+        },
+      },
+    ]);
+    assert.equal(historicalImport.body.added, 1);
+    const historical = (await getRegister()).records.find(
+      ({ details }) => details.reference === historicalReference,
+    );
+    assert.equal(historical.details.payPeriodStart, undefined);
+    const historicalPdf = await fetchPayslip(historical.id, "POST");
+    assert.equal(historicalPdf.status, 200);
+    const historicalText = pdfText(
+      Buffer.from(await historicalPdf.arrayBuffer()),
+    );
+    assert.match(historicalText, /Pay Period +Not recorded/);
+    assert.match(historicalText, /Payment Date +21\/11\/2026/);
     console.log(
       "PASS: distinct contractor payments save across project and contract codes, exact payments require confirmation on create/update/import, and separate payment IDs can be batched independently.",
     );
@@ -1832,6 +2060,12 @@ try {
       batch.workflow.paymentConfirmed,
     );
     assert.equal(reversed.body.paymentDate, batch.paymentDate);
+    assert.equal((await fetchPayslip(rows[0].id)).status, 409);
+    const archived = await pool.query(
+      "SELECT version FROM freelance_payroll_payslips WHERE payroll_id=$1",
+      [rows[0].id],
+    );
+    assert.deepEqual(archived.rows, [{ version: 1 }]);
     const importedPerson = await addAuditPerson(
       "QA Imported Payment Contractor",
       "QA-IMPORT-PAID",
@@ -1911,6 +2145,8 @@ try {
     const {
       manpowerId: _personId,
       categoryId: _categoryId,
+      payPeriodStart: _payPeriodStart,
+      payPeriodEnd: _payPeriodEnd,
       ...details
     } = input;
     const projectImport = await call("/import", "POST", {

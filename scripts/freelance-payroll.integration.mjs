@@ -97,6 +97,12 @@ try {
       "utf8",
     ),
   );
+  await pool.query(
+    await readFile(
+      "lib/db/migrations/20261211_freelance_payroll_payslips.sql",
+      "utf8",
+    ),
+  );
   routePool = new (dbRequire("pg").Pool)({
     connectionString: testDatabase.url,
     max: 5,
@@ -115,6 +121,7 @@ try {
     write: false,
     platform: "node",
     format: "cjs",
+    loader: { ".jpeg": "dataurl" },
     plugins: [
       {
         name: "isolated-local-db",
@@ -232,6 +239,8 @@ try {
     remark: "Synthetic payroll only",
     year: 2026,
     month: 10,
+    payPeriodStart: "2026-09-25",
+    payPeriodEnd: "2026-10-24",
   };
   assert.deepEqual(calculatePayroll(input), { subtotal: 812, grandTotal: 787 });
   assert.deepEqual(
@@ -400,6 +409,8 @@ try {
   const details = { ...input };
   delete details.manpowerId;
   delete details.categoryId;
+  delete details.payPeriodStart;
+  delete details.payPeriodEnd;
   const payload = {
     manpower: [personInput],
     categories: [{ name: "Project", department: "Project" }],
@@ -644,6 +655,8 @@ try {
         ...input,
         year: 2025,
         month: 1,
+        payPeriodStart: "2024-12-25",
+        payPeriodEnd: "2025-01-24",
         mode: "lump_sum",
         lumpSum: 120,
         adjustment: 0,

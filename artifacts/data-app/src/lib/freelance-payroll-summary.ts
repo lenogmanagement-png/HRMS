@@ -1,5 +1,6 @@
 import {
   PAYROLL_MONTHS,
+  formatPayPeriod,
   payrollHours,
   projectCodeKey,
   type PayrollRecord,
@@ -140,7 +141,16 @@ export function payrollSummaryCells(
 ) {
   const { details } = record;
   const money = (value: number | string) => Number(value ?? 0).toFixed(2);
-  const remark = [details.remark, ...context].filter(Boolean).join("\n") || "-";
+  const remark =
+    [
+      details.remark,
+      ...context,
+      details.payPeriodStart && details.payPeriodEnd
+        ? `Pay Period ${formatPayPeriod(details)}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n") || "-";
   return [
     String(number),
     details.name,

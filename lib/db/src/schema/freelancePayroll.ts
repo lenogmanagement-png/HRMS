@@ -13,6 +13,8 @@ import {
   unique,
   index,
   date,
+  customType,
+  primaryKey,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import type {
@@ -147,5 +149,26 @@ export const freelancePayrollTable = pgTable(
     index("freelance_payroll_year_idx").on(t.year),
     index("freelance_payroll_batch_idx").on(t.batchId),
     index("freelance_payroll_group_idx").on(t.groupId),
+    index("freelance_payroll_manpower_idx").on(t.manpowerId),
   ],
+);
+
+const pdfBytes = customType<{ data: Buffer }>({ dataType: () => "bytea" });
+
+export const freelancePayrollPayslipsTable = pgTable(
+  "freelance_payroll_payslips",
+  {
+    // Keep issued PDFs for audit if an entry is removed after a reversal.
+    payrollId: integer("payroll_id").notNull(),
+    version: integer("version").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    pdf: pdfBytes("pdf").notNull(),
+    generatedBy: integer("generated_by").references(() => usersTable.id, {
+      onDelete: "set null",
+    }),
+    generatedAt: timestamp("generated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.payrollId, t.version] })],
 );

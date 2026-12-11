@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
+const web = process.env.PAYROLL_QA_WEB_URL || "http://127.0.0.1:24452";
 const api = process.env.PAYROLL_QA_API,
   batchId = Number(process.env.PAYROLL_QA_BATCH),
   rowId = Number(process.env.PAYROLL_QA_ROW),
@@ -91,6 +92,19 @@ async function connect(target) {
             },
           );
           status = r.status;
+          if (r.headers.get("content-type") === "application/pdf") {
+            await cmd("Fetch.fulfillRequest", {
+              requestId: p.requestId,
+              responseCode: status,
+              responseHeaders: [...r.headers]
+                .filter(([name]) =>
+                  ["content-type", "content-disposition"].includes(name),
+                )
+                .map(([name, value]) => ({ name, value })),
+              body: Buffer.from(await r.arrayBuffer()).toString("base64"),
+            });
+            return;
+          }
           body = status === 204 ? null : await r.json();
         }
         await cmd("Fetch.fulfillRequest", {
@@ -153,11 +167,11 @@ const mainTarget = await (
 ).json();
 let main, popup;
 const number = "IC-" + String(batchId).padStart(6, "0"),
-  url = `http://127.0.0.1:24452/hr-administration/payroll-batches/${batchId}/report`;
+  url = `${web}/hr-administration/payroll-batches/${batchId}/report`;
 async function reloadAs(role) {
   actor = role;
   await main.cmd("Page.navigate", {
-    url: "http://127.0.0.1:24452/hr-administration/independant-contractor-payroll",
+    url: `${web}/hr-administration/independant-contractor-payroll`,
   });
   await main.wait(
     `document.body?.innerText.includes('Monthly payroll summary')`,
@@ -178,7 +192,7 @@ async function reloadAs(role) {
 try {
   main = await connect(mainTarget);
   await main.cmd("Page.navigate", {
-    url: "http://127.0.0.1:24452/hr-administration/independant-contractor-payroll",
+    url: `${web}/hr-administration/independant-contractor-payroll`,
   });
   await main.wait(
     `[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Retry' && !b.disabled)`,
@@ -373,6 +387,44 @@ try {
   await main.wait(
     `document.querySelector('[aria-label="Payroll status ${rowId}"]')?.dataset.status==='DONE'`,
   );
+  const doneRow = `document.querySelector('[aria-label="Payroll status ${rowId}"]').closest('tr')`;
+  await main.wait(`${doneRow}.innerText.includes('25/09/2026 – 24/10/2026')`);
+  const payslipDir = await fs.mkdtemp(
+    path.join(tmpdir(), "lenog-payslip-browser-"),
+  );
+  try {
+    await main.cmd("Browser.setDownloadBehavior", {
+      behavior: "allow",
+      downloadPath: payslipDir,
+    });
+    await main.evaluate(
+      `[...${doneRow}.querySelectorAll("button")].find(button => button.textContent.trim() === "Generate Payslip").click()`,
+    );
+    const icon = `document.querySelector('[aria-label="Download payslip for entry ${rowId}"]')`;
+    await main.wait(`Boolean(${icon} && !${icon}.disabled)`);
+    const fileName = `Payslip-${rowId}-v1.pdf`;
+    const readPayslip = async () => {
+      for (let i = 0; i < 30; i++) {
+        const bytes = await fs
+          .readFile(path.join(payslipDir, fileName))
+          .catch(() => null);
+        if (bytes) return bytes;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      throw new Error("The payslip did not download");
+    };
+    const generated = await readPayslip();
+    assert.match(generated.subarray(0, 8).toString(), /^%PDF-/);
+    await fs.unlink(path.join(payslipDir, fileName));
+    await main.evaluate(`${icon}.click()`);
+    assert.deepEqual(await readPayslip(), generated);
+    console.log(
+      "PASS: paid register row shows the working period, generates the PDF and downloads the saved bytes in Chromium.",
+    );
+  } finally {
+    await main.cmd("Browser.setDownloadBehavior", { behavior: "default" });
+    await fs.rm(payslipDir, { recursive: true, force: true });
+  }
   if (rejectedId) {
     const rejectedNumber = "IC-" + String(rejectedId).padStart(6, "0");
     const openRejected = async (role) => {
@@ -569,7 +621,7 @@ try {
   // Inspect the actual super-admin depository controls.
   actor = "admin";
   await main.cmd("Page.navigate", {
-    url: "http://127.0.0.1:24452/admin/users",
+    url: `${web}/admin/users`,
   });
   await main.wait(`document.body?.innerText.includes('Users')`);
   await main.click("Approved");
@@ -585,7 +637,7 @@ try {
   );
   actor = "hr";
   await main.cmd("Page.navigate", {
-    url: "http://127.0.0.1:24452/hr-administration/independant-contractor-payroll",
+    url: `${web}/hr-administration/independant-contractor-payroll`,
   });
   await main.wait(
     `!!document.querySelector('[aria-label="Import payroll workbook"]')`,
@@ -715,8 +767,7 @@ try {
     "PASS: Project-only bulk entry, case-insensitive deduplication, removal, detected code selection, saved codes in Overview, and filtered payroll totals.",
   );
   actor = "hr";
-  const payrollPage =
-    "http://127.0.0.1:24452/hr-administration/independant-contractor-payroll";
+  const payrollPage = `${web}/hr-administration/independant-contractor-payroll`;
   const deletionNumber = "IC-" + String(deletionBatchId).padStart(6, "0");
   const deletionCheckbox = `document.querySelector('input[aria-label="Select payroll ${deletionRowId}"]')`;
   const allocationDot = `${deletionCheckbox}?.closest('td').querySelector('button[aria-label="View payroll batch ${deletionNumber}"]')`;
@@ -860,6 +911,23 @@ try {
       `${editorField("Bank Account No. *")}.value === '0000000000${index}'`,
     );
     await editField("PIC *", "QA Browser PIC");
+    await editField("Pay Period Start Date", "2026-04-25");
+    await editField("Pay Period End Date", "2026-05-04");
+    if (index === 1) {
+      const month = editorField("Payroll month *", "select");
+      assert.equal(await main.evaluate(`${month}.value`), "5");
+      await editField("Payroll month *", "6", "select");
+      assert.equal(await main.evaluate(`${month}.value`), "6");
+      assert.equal(
+        await main.evaluate(`${editorField("Pay Period Start Date")}.value`),
+        "2026-04-25",
+      );
+      assert.equal(
+        await main.evaluate(`${editorField("Pay Period End Date")}.value`),
+        "2026-05-04",
+      );
+      await editField("Payroll month *", "5", "select");
+    }
     if (index === 6) await editField("Scheduled payment date", "2026-05-05");
     if (index < 3) {
       await editField("Pay basis", "lump_sum", "select");
@@ -908,6 +976,7 @@ try {
       "Adjustment 2 (RM)",
       "Grand Total (RM)",
       "Remark",
+      "Payroll Month",
       "Pay Period",
       "Payroll Status",
       "Actions",
@@ -953,7 +1022,11 @@ try {
       cells[11],
       index === 2 ? "-" : `Browser group payment remark ${index}`,
     );
-    assert.deepEqual(cells.slice(12, 14), ["May 2026", "Pending"]);
+    assert.deepEqual(cells.slice(12, 15), [
+      "May 2026",
+      "25/04/2026 – 04/05/2026",
+      "Pending",
+    ]);
   }
   await openGroupForNewPayroll();
   await main.click("Open existing group");
@@ -996,7 +1069,9 @@ try {
   const warningDialog = `[...document.querySelectorAll('[role=dialog]')].find(el => el.querySelector('h2')?.textContent === 'Potential duplicate payroll entry detected')`;
   const warningButton = (label) =>
     `[...${warningDialog}.querySelectorAll('button')].find(button => button.textContent === ${JSON.stringify(label)})`;
-  await main.wait(`${warningDialog}?.innerText.includes('05/05/2026')`);
+  await main.wait(
+    `${warningDialog}?.innerText.includes('25/04/2026 – 04/05/2026')`,
+  );
   assert.match(
     await main.evaluate(`${warningDialog}.innerText`),
     /QA Group Contractor 6.*QA-BROWSER-GROUP/s,

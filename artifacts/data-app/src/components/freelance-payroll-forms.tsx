@@ -22,6 +22,8 @@ import {
   isProjectCategory,
   PAYROLL_MONTHS,
   payrollInputSchema,
+  newPayrollInputSchema,
+  formatPayPeriod,
   payrollGroupScopeSchema,
   type PayrollGroup,
   type PayrollGroupInput,
@@ -156,6 +158,42 @@ function PayrollScopeFields({
   );
 }
 
+function PayPeriodFields({
+  form,
+  required,
+  onChange,
+}: {
+  form: PayrollInput;
+  required: boolean;
+  onChange: (form: PayrollInput) => void;
+}) {
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      <PayrollField label="Pay Period Start Date">
+        <Input
+          type="date"
+          required={required || Boolean(form.payPeriodEnd)}
+          value={form.payPeriodStart ?? ""}
+          onChange={(e) =>
+            onChange({ ...form, payPeriodStart: e.target.value || undefined })
+          }
+        />
+      </PayrollField>
+      <PayrollField label="Pay Period End Date">
+        <Input
+          type="date"
+          required={required || Boolean(form.payPeriodStart)}
+          min={form.payPeriodStart}
+          value={form.payPeriodEnd ?? ""}
+          onChange={(e) =>
+            onChange({ ...form, payPeriodEnd: e.target.value || undefined })
+          }
+        />
+      </PayrollField>
+    </div>
+  );
+}
+
 function ManpowerPayFields({
   form,
   people,
@@ -282,8 +320,26 @@ function ManpowerPayFields({
         )}
       </div>
       <div className="grid sm:grid-cols-2 gap-3">
-        {numeric("Adjustment 1 (RM)", "adjustment")}
-        {numeric("Adjustment 2 (RM)", "adjustment2")}
+        <div className="space-y-3">
+          {numeric("Adjustment 1 (RM)", "adjustment")}
+          <PayrollField label="Adjustment 1 description">
+            <Input
+              maxLength={250}
+              value={form.adjustmentDescription ?? ""}
+              onChange={(e) => set("adjustmentDescription", e.target.value)}
+            />
+          </PayrollField>
+        </div>
+        <div className="space-y-3">
+          {numeric("Adjustment 2 (RM)", "adjustment2")}
+          <PayrollField label="Adjustment 2 description">
+            <Input
+              maxLength={250}
+              value={form.adjustment2Description ?? ""}
+              onChange={(e) => set("adjustment2Description", e.target.value)}
+            />
+          </PayrollField>
+        </div>
       </div>
       <p className="text-xs text-muted-foreground">
         Enter deductions as negative amounts and additions as positive amounts.
@@ -363,8 +419,8 @@ export function PayrollEntryDialog({
             {existing ? "Edit payroll entry" : "New payroll entry"}
           </DialogTitle>
           <DialogDescription>
-            Record manpower pay and payroll period. Payment is set when creating
-            a batch report. Amounts are in RM.
+            Choose the payroll month for reporting and enter the working dates
+            covered by the timesheet. Amounts are in RM.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -376,7 +432,11 @@ export function PayrollEntryDialog({
               setError("Select the manpower this payroll is for.");
               return;
             }
-            const parsed = payrollInputSchema.safeParse(form);
+            const schema =
+              !existing || existing.details.payPeriodStart
+                ? newPayrollInputSchema
+                : payrollInputSchema;
+            const parsed = schema.safeParse(form);
             if (!parsed.success) {
               setError(
                 parsed.error.issues
@@ -399,6 +459,11 @@ export function PayrollEntryDialog({
               scope={form}
               categories={categories}
               onChange={(scope) => setForm((form) => ({ ...form, ...scope }))}
+            />
+            <PayPeriodFields
+              form={form}
+              required={!existing || Boolean(existing.details.payPeriodStart)}
+              onChange={setForm}
             />
             <ManpowerPayFields form={form} people={people} onChange={setForm} />
           </fieldset>
@@ -490,13 +555,17 @@ export function PayrollGroupDialog({
     const shared = payrollGroupScopeSchema.safeParse(scope);
     if (!shared.success) {
       setError(
-        "Select a contract or project and enter a valid reference and payroll period.",
+        "Select a contract or project and enter a valid reference and payroll month.",
       );
       return;
     }
     const entries: PayrollGroupInput["entries"] = [];
     for (const [index, row] of activeRows.entries()) {
-      const parsed = payrollInputSchema.safeParse({
+      const schema =
+        !row.record || row.record.details.payPeriodStart
+          ? newPayrollInputSchema
+          : payrollInputSchema;
+      const parsed = schema.safeParse({
         ...row.form,
         ...shared.data,
       });
@@ -641,8 +710,23 @@ export function PayrollGroupDialog({
                           : "The rejected report keeps its snapshot. Resubmit it through the existing correction workflow after editing."}
                       </p>
                     )}
+                    {!row.removed && !row.expanded && (
+                      <p className="px-3 pb-2 text-xs text-muted-foreground">
+                        Pay Period {formatPayPeriod(form)}
+                      </p>
+                    )}
                     {!row.removed && row.expanded && (
-                      <fieldset disabled={locked} className="border-t p-3">
+                      <fieldset
+                        disabled={locked}
+                        className="space-y-4 border-t p-3"
+                      >
+                        <PayPeriodFields
+                          form={form}
+                          required={
+                            !record || Boolean(record.details.payPeriodStart)
+                          }
+                          onChange={(form) => updateRow(row.key, { form })}
+                        />
                         <ManpowerPayFields
                           form={form}
                           people={people}

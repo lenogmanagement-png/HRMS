@@ -10,6 +10,7 @@ import {
   freelancePayrollTable as payroll,
   freelancePayrollGroupsTable as groups,
   freelancePayrollBatchesTable as batches,
+  freelancePayrollPayslipsTable as payslips,
   usersTable,
   userSignaturesTable,
 } from "@workspace/db";
@@ -24,6 +25,7 @@ import {
   uniqueProjectCodes,
   type CategoryInput,
   payrollInputSchema,
+  newPayrollInputSchema,
   payrollGroupScopeSchema,
   type PayrollInput,
   type PayrollStoredDetails,
@@ -63,6 +65,11 @@ import {
   scheduledEntryDate,
 } from "../lib/payrollDuplicates";
 import { readMailSettings, sendMail } from "../lib/mailer";
+import {
+  createFreelancePayslip,
+  payslipData,
+  payslipFingerprint,
+} from "../lib/freelancePayslip";
 import {
   appUrlFrom,
   notifyAfterSign,
@@ -117,13 +124,28 @@ function publicCategory({
 }
 
 router.get(base, async (req, res) => {
+  const latestPayslip = db
+    .select({ version: payslips.version, fingerprint: payslips.fingerprint })
+    .from(payslips)
+    .where(eq(payslips.payrollId, payroll.id))
+    .orderBy(desc(payslips.version))
+    .limit(1)
+    .as("latest_payslip");
   const [people, refs, entries, reports, detectedCodes] = await Promise.all([
     db.select().from(manpower).orderBy(manpower.name),
     db.select().from(categories).orderBy(categories.name),
     db
-      .select({ record: payroll, group: groups })
+      .select({
+        record: payroll,
+        group: groups,
+        latest: {
+          version: latestPayslip.version,
+          fingerprint: latestPayslip.fingerprint,
+        },
+      })
       .from(payroll)
       .leftJoin(groups, eq(payroll.groupId, groups.id))
+      .leftJoinLateral(latestPayslip, sql`true`)
       .orderBy(desc(payroll.id)),
     db.select().from(batches).where(openBatch).orderBy(desc(batches.id)),
     db
@@ -153,14 +175,28 @@ router.get(base, async (req, res) => {
     groups: [...entryGroups.values()],
     categories: refs.map(publicCategory),
     projectCodes: detectedCodes.map(({ code }) => code),
-    records: records.map((record) => {
+    records: entries.map(({ record, latest }) => {
       const batch =
         record.batchId === null ? undefined : reportById.get(record.batchId);
       const approval = batch?.workflow.rejected
         ? undefined
         : batch?.workflow.approved;
+      const data = req.user!.isPayrollHr
+        ? payslipData(record, batch)
+        : undefined;
       return {
         ...withoutLegacyPayment(record),
+        ...(data && {
+          payslip: !latest
+            ? { status: "missing" }
+            : {
+                status:
+                  latest.fingerprint === payslipFingerprint(data)
+                    ? "current"
+                    : "outdated",
+                version: latest.version,
+              },
+        }),
         recoverable: Boolean(
           req.user!.isPayrollHr &&
           isRecoverySource(batch) &&
@@ -180,6 +216,99 @@ router.get(base, async (req, res) => {
     })),
   });
 });
+
+for (const method of ["get", "post"] as const) {
+  router[method](`${base}/records/:id/payslip`, async (req, res) => {
+    if (!req.user!.isPayrollHr) {
+      res.status(403).json({
+        error: "Only authorised HR payroll users can access payslips.",
+      });
+      return;
+    }
+    const id = idSchema.safeParse(req.params.id);
+    if (!id.success) {
+      res.status(400).json({ error: "Choose a valid payroll entry." });
+      return;
+    }
+    const result = await db.transaction(async (tx) => {
+      // Use the same lock order as payment confirmation and reversal.
+      await tx.execute(lockBatchDecisions);
+      const [record] = await tx
+        .select()
+        .from(payroll)
+        .where(eq(payroll.id, id.data))
+        .for("update");
+      if (!record)
+        return { status: 404, error: "Payroll entry was not found." };
+      const [batch] =
+        record.batchId === null
+          ? []
+          : await tx
+              .select()
+              .from(batches)
+              .where(and(eq(batches.id, record.batchId), openBatch));
+      const data = payslipData(record, batch);
+      if (!data)
+        return {
+          status: 409,
+          error: "Payslips are available only after payment is complete.",
+        };
+      const batchEntry = batch?.records.find(({ id }) => id === record.id);
+      if (
+        data.batchId !== null &&
+        (!batchEntry ||
+          Number(batchEntry.grandTotal) !== Number(record.grandTotal))
+      )
+        return {
+          status: 409,
+          error:
+            "The recorded amount differs from the completed payment batch. Reconcile the payroll record and batch before issuing a payslip.",
+        };
+
+      const fingerprint = payslipFingerprint(data);
+      const [latest] = await tx
+        .select({
+          version: payslips.version,
+          fingerprint: payslips.fingerprint,
+          pdf: payslips.pdf,
+        })
+        .from(payslips)
+        .where(eq(payslips.payrollId, record.id))
+        .orderBy(desc(payslips.version))
+        .limit(1);
+      if (latest?.fingerprint === fingerprint) return latest;
+      if (method === "get")
+        return latest
+          ? {
+              status: 409,
+              error:
+                "This payslip is outdated. Regenerate it from the payroll register.",
+            }
+          : {
+              status: 404,
+              error: "A payslip has not been generated for this entry.",
+            };
+
+      const version = (latest?.version ?? 0) + 1;
+      const pdf = createFreelancePayslip(data, version);
+      await tx.insert(payslips).values({
+        payrollId: record.id,
+        version,
+        fingerprint,
+        pdf,
+        generatedBy: req.user!.id,
+      });
+      return { pdf, version };
+    });
+    if ("error" in result && result.status !== undefined) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res
+      .attachment(`Payslip-${id.data}-v${result.version}.pdf`)
+      .send(result.pdf);
+  });
+}
 
 router.get(`${base}/batch-report`, async (req, res) => {
   const parsed = payrollBatchReportFiltersSchema.safeParse({
@@ -277,6 +406,8 @@ router.get(`${base}/batch-report`, async (req, res) => {
       nric: details.nric,
       position: details.position || details.remark,
       reference: details.reference,
+      payPeriodStart: details.payPeriodStart,
+      payPeriodEnd: details.payPeriodEnd,
     });
   }
   const report: PayrollBatchReport = {
@@ -1369,6 +1500,9 @@ type EntryComparison = {
   details: PayrollStoredDetails;
   grandTotal: string;
 };
+type PeriodCandidate = EntryComparison & {
+  paymentStatus: "PENDING" | "DONE";
+};
 
 function entryComparison(
   details: PayrollStoredDetails,
@@ -1396,6 +1530,103 @@ function samePayment(a: EntryComparison, b: EntryComparison) {
   )
     return undefined;
   return matchingPayrollCode(a.details, b.details);
+}
+
+async function entriesWithPayPeriods(
+  tx: PayrollTransaction,
+  entries: EntryComparison[],
+): Promise<PeriodCandidate[]> {
+  const dated = entries.filter(
+    ({ details }) => details.payPeriodStart && details.payPeriodEnd,
+  );
+  const people = [...new Set(dated.map(({ details }) => details.manpowerId))];
+  if (!people.length) return [];
+  const identities = [
+    ...new Set(
+      dated.map(({ details }) => payrollNric(details.nric)).filter(Boolean),
+    ),
+  ];
+  const rows = await tx
+    .select({
+      id: payroll.id,
+      details: payroll.details,
+      grandTotal: payroll.grandTotal,
+      batchId: payroll.batchId,
+      batch: {
+        id: batches.id,
+        paymentStatus: batches.paymentStatus,
+        paymentDate: batches.paymentDate,
+        workflow: batches.workflow,
+      },
+    })
+    .from(payroll)
+    .leftJoin(batches, and(eq(batches.id, payroll.batchId), openBatch))
+    .where(
+      and(
+        or(
+          inArray(payroll.manpowerId, people),
+          identities.length
+            ? inArray(
+                sql<string>`regexp_replace(lower(${payroll.details}->>'nric'), '[^[:alnum:]]', '', 'g')`,
+                identities,
+              )
+            : undefined,
+        ),
+        sql`${payroll.details}->>'payPeriodStart' IS NOT NULL`,
+        sql`${payroll.details}->>'payPeriodEnd' IS NOT NULL`,
+      ),
+    )
+    .orderBy(asc(payroll.id));
+  return rows.map(({ batch, ...row }) => ({
+    ...row,
+    paymentStatus: getPayrollStatus(
+      {
+        batchId: row.batchId,
+        workbookPayment: row.details.workbookPayment,
+      },
+      batch ?? undefined,
+    ),
+  }));
+}
+
+function periodMatches(
+  entry: EntryComparison,
+  candidates: PeriodCandidate[],
+): PayrollEntryDuplicateWarning["matches"] {
+  const selected = entry.details;
+  const { payPeriodStart, payPeriodEnd } = selected;
+  if (!payPeriodStart || !payPeriodEnd) return [];
+  const nric = payrollNric(selected.nric);
+  return candidates.flatMap((candidate) => {
+    const existing = candidate.details;
+    if (
+      (selected.manpowerId !== existing.manpowerId &&
+        (!nric || nric !== payrollNric(existing.nric))) ||
+      selected.categoryId !== existing.categoryId ||
+      projectCodeKey(selected.reference) !==
+        projectCodeKey(existing.reference) ||
+      !existing.payPeriodStart ||
+      !existing.payPeriodEnd ||
+      existing.payPeriodStart > payPeriodEnd ||
+      existing.payPeriodEnd < payPeriodStart
+    )
+      return [];
+    return [
+      {
+        entryId: candidate.id,
+        name: existing.name,
+        code: existing.reference,
+        grandTotal: candidate.grandTotal,
+        overlap: {
+          payPeriodStart: existing.payPeriodStart,
+          payPeriodEnd: existing.payPeriodEnd,
+          year: existing.year,
+          month: existing.month,
+          status: candidate.paymentStatus,
+        },
+      },
+    ];
+  });
 }
 
 function paymentMatches(
@@ -1580,7 +1811,7 @@ for (const method of ["post", "put"] as const) {
       ) {
         res.status(400).json({
           error:
-            "All manpower must share the group's contract, reference and payroll period.",
+            "All manpower must share the group's contract, reference and payroll month.",
         });
         return;
       }
@@ -1659,7 +1890,15 @@ for (const method of ["post", "put"] as const) {
               ),
           };
         });
-        for (const { row, changed } of changes) {
+        for (const { row, input, changed } of changes) {
+          if (
+            (!row || row.details.payPeriodStart) &&
+            !newPayrollInputSchema.safeParse(input).success
+          )
+            return {
+              status: 400,
+              error: "Pay Period Start Date and End Date are required.",
+            };
           if (
             row &&
             changed &&
@@ -1684,7 +1923,10 @@ for (const method of ["post", "put"] as const) {
         );
         const checking = final.map((entry, index) => {
           const row = changes[index].row;
-          return !row || (changes[index].changed && !samePayment(entry, row));
+          return (
+            !entry.details.payPeriodStart &&
+            (!row || (changes[index].changed && !samePayment(entry, row)))
+          );
         });
         const others = (
           await entriesByPaymentDate(
@@ -1705,6 +1947,27 @@ for (const method of ["post", "put"] as const) {
               ])
             : [],
         );
+        const changedEntries = final.filter(
+          (_, index) => changes[index].changed,
+        );
+        const replaced = new Set([
+          ...removed.map(({ id }) => id),
+          ...changedEntries.map(({ id }) => id),
+        ]);
+        const periodCandidates = (
+          await entriesWithPayPeriods(tx, changedEntries)
+        ).filter(({ id }) => !replaced.has(id));
+        changedEntries.forEach((entry, index) => {
+          matches.push(
+            ...periodMatches(entry, [
+              ...periodCandidates,
+              ...changedEntries.slice(0, index).map((candidate) => ({
+                ...candidate,
+                paymentStatus: "PENDING" as const,
+              })),
+            ]),
+          );
+        });
         const warning = entryWarning(
           actor.id,
           { scope, entries, original },
@@ -1766,7 +2029,9 @@ for (const method of ["post", "put"] as const) {
       const version = versionSchema.safeParse(req.body?.version);
       const { duplicateConfirmation, ...body } = req.body ?? {};
       const confirmation = entryDuplicateToken.safeParse(duplicateConfirmation);
-      const parsed = payrollInputSchema.safeParse(updating ? body.input : body);
+      const parsed = updating
+        ? payrollInputSchema.safeParse(body.input)
+        : newPayrollInputSchema.safeParse(body);
       if (
         !parsed.success ||
         !confirmation.success ||
@@ -1783,7 +2048,7 @@ for (const method of ["post", "put"] as const) {
       const actor = req.user!;
       const result = await db.transaction(async (tx) => {
         await tx.execute(lockEntryWrites);
-        if (updating) await tx.execute(lockBatchDecisions);
+        await tx.execute(lockBatchDecisions);
         const [record] = updating
           ? await tx
               .select()
@@ -1805,6 +2070,11 @@ for (const method of ["post", "put"] as const) {
           };
         if (record && !(await mayEditEntry(tx, record, actor.isPayrollHr)))
           return { status: 409, error: lockedEntry };
+        if (record?.details.payPeriodStart && !input.payPeriodStart)
+          return {
+            status: 400,
+            error: "Pay Period Start Date and End Date are required.",
+          };
         const [category] = await tx
           .select()
           .from(categories)
@@ -1822,22 +2092,29 @@ for (const method of ["post", "put"] as const) {
           { ...record?.details, ...input },
           record?.id,
         );
-        if (!record || !samePayment(entry, record)) {
+        const periodCandidates = await entriesWithPayPeriods(tx, [entry]);
+        const matches = periodMatches(
+          entry,
+          periodCandidates.filter((row) => row.id !== record?.id),
+        );
+        if (!input.payPeriodStart && record && !samePayment(entry, record)) {
           const candidates = await entriesByPaymentDate(tx, [
             scheduledEntryDate(entry.details),
           ]);
-          const matches = paymentMatches(
-            entry,
-            candidates.filter((row) => row.id !== record?.id),
+          matches.push(
+            ...paymentMatches(
+              entry,
+              candidates.filter((row) => row.id !== record?.id),
+            ),
           );
-          const warning = entryWarning(
-            actor.id,
-            { id: record?.id, version: version.data, input },
-            matches,
-            confirmation.data,
-          );
-          if (warning) return { warning };
         }
+        const warning = entryWarning(
+          actor.id,
+          { id: record?.id, version: version.data, input },
+          matches,
+          confirmation.data,
+        );
+        if (warning) return { warning };
         if (record)
           return {
             row: await updateEntry(tx, record, input, category.name, actor.id),
@@ -1901,7 +2178,12 @@ router.delete(`${base}/records/:id`, async (req, res) => {
 // for each source row so importing the same rows again cannot double the payroll.
 const importDetailSchema = z
   .object(payrollInputSchema.shape)
-  .omit({ manpowerId: true, categoryId: true })
+  .omit({
+    manpowerId: true,
+    categoryId: true,
+    payPeriodStart: true,
+    payPeriodEnd: true,
+  })
   .refine(
     (input) =>
       payrollInputSchema.safeParse({ ...input, manpowerId: 1, categoryId: 1 })

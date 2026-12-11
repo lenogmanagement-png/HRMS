@@ -1,6 +1,9 @@
 import { jsPDF } from "jspdf";
 import { autoTable, type Table } from "jspdf-autotable";
-import type { PayrollBatchReport } from "@workspace/db/freelance-payroll";
+import {
+  formatPayPeriod,
+  type PayrollBatchReport,
+} from "@workspace/db/freelance-payroll";
 
 const title = "INDEPENDENT CONTRACTOR PAYROLL BATCH REPORT";
 const currency = new Intl.NumberFormat("en-MY", {
@@ -90,7 +93,15 @@ export function createPayrollBatchReportPdf(
       row.name,
       row.nric,
       row.position,
-      [row.contract, row.reference].filter(Boolean).join("\n"),
+      [
+        row.contract,
+        row.reference,
+        row.payPeriodStart && row.payPeriodEnd
+          ? `Pay Period ${formatPayPeriod(row)}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
       money(row.amount),
     ]),
     foot: [

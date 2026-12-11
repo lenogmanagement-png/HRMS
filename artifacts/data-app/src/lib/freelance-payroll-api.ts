@@ -61,6 +61,25 @@ async function request<T>(
   return result as T;
 }
 export const fetchPayroll = () => request<PayrollData>("");
+export async function fetchPayrollPayslip(id: number, generate: boolean) {
+  const response = await fetch(`${base}/records/${id}/payslip`, {
+    method: generate ? "POST" : "GET",
+    credentials: "include",
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+    throw new Error(
+      result?.error || `Payslip request failed (${response.status}).`,
+    );
+  }
+  return {
+    pdf: await response.blob(),
+    fileName:
+      response.headers
+        .get("Content-Disposition")
+        ?.match(/filename="([^"]+)"/)?.[1] ?? `Payslip-${id}.pdf`,
+  };
+}
 export const fetchPayrollBatch = (id: number) =>
   request<PayrollBatch>(`/batches/${id}`);
 export const fetchPayrollBatchHistory = () =>

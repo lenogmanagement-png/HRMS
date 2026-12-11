@@ -17,6 +17,8 @@
     "drizzle-orm": "catalog:",
     "express": "^5",
     "jose": "^6.2.12",
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.9",
     "nodemailer": "^6.10.1",
     "openid-client": "6.8.8",
     "pino": "^9",

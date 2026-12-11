@@ -100,14 +100,30 @@ const payrollInputFields = z
     lumpSum: money,
     adjustment: z.number().finite().min(-100_000_000).max(100_000_000),
     adjustment2: z.number().finite().min(-100_000_000).max(100_000_000),
+    adjustmentDescription: text.optional(),
+    adjustment2Description: text.optional(),
     remark: z.string().trim().max(4000),
     year: z.number().int().min(2000).max(2100),
     month: z.number().int().min(1).max(12),
+    payPeriodStart: z.iso.date().optional(),
+    payPeriodEnd: z.iso.date().optional(),
     scheduledPaymentDate: z.iso.date().nullable().optional(),
   })
   .strict();
 export const payrollInputSchema = payrollInputFields.superRefine(
   (input, ctx) => {
+    if (
+      Boolean(input.payPeriodStart) !== Boolean(input.payPeriodEnd) ||
+      (input.payPeriodStart &&
+        input.payPeriodEnd &&
+        input.payPeriodEnd < input.payPeriodStart)
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["payPeriodEnd"],
+        message:
+          "Enter both pay period dates. The end date must be on or after the start date.",
+      });
     if (input.mode === "hourly" && input.rate <= 0)
       ctx.addIssue({
         code: "custom",
@@ -127,6 +143,21 @@ export const payrollInputSchema = payrollInputFields.superRefine(
 export type ManpowerInput = z.infer<typeof manpowerInputSchema>;
 export type CategoryInput = z.infer<typeof categoryInputSchema>;
 export type PayrollInput = z.infer<typeof payrollInputSchema>;
+export const newPayrollInputSchema = payrollInputSchema.refine(
+  ({ payPeriodStart, payPeriodEnd }) => Boolean(payPeriodStart && payPeriodEnd),
+  {
+    path: ["payPeriodStart"],
+    message: "Pay Period Start Date and End Date are required.",
+  },
+);
+export type PayPeriod = Pick<PayrollInput, "payPeriodStart" | "payPeriodEnd">;
+export const formatPayrollDate = (date: string) =>
+  date.split("-").reverse().join("/");
+export function formatPayPeriod({ payPeriodStart, payPeriodEnd }: PayPeriod) {
+  return payPeriodStart && payPeriodEnd
+    ? `${formatPayrollDate(payPeriodStart)} – ${formatPayrollDate(payPeriodEnd)}`
+    : "Not recorded";
+}
 export const payrollGroupScopeSchema = payrollInputFields.pick({
   categoryId: true,
   reference: true,
@@ -187,6 +218,9 @@ export interface PayrollRecord {
   batchId?: number | null;
   groupId?: number | null;
   recoverable?: boolean;
+  payslip?:
+    | { status: "missing" }
+    | { status: "current" | "outdated"; version: number };
   workbookPayment?: PayrollWorkbookPayment;
   details: PayrollInput & { projectCode?: string };
   categoryName: string;
@@ -307,7 +341,12 @@ export interface PayrollEntryDuplicateWarning {
     entryId: number | null;
     name: string;
     code: string;
-    scheduledPaymentDate: string;
+    scheduledPaymentDate?: string;
+    overlap?: Required<PayPeriod> & {
+      year: number;
+      month: number;
+      status: PayrollStatus;
+    };
     grandTotal: string;
   }[];
 }
@@ -459,7 +498,7 @@ export const payrollBatchReportFiltersSchema = z
 export type PayrollBatchReportFilters = z.infer<
   typeof payrollBatchReportFiltersSchema
 >;
-export interface PayrollBatchReportRow {
+export interface PayrollBatchReportRow extends PayPeriod {
   id: number;
   manpowerId: number;
   name: string;

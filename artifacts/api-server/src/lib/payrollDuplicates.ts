@@ -103,6 +103,7 @@ export function findPayrollDuplicates(
     entry: summarize(record),
     owner: record.batchId,
     date: comparisonDate(record),
+    details: record.details,
   }));
   const byManpower = new Map<number, typeof selected>();
   const byNric = new Map<string, typeof selected>();
@@ -129,16 +130,24 @@ export function findPayrollDuplicates(
         ...(byNric.get(payrollNric(existing.nric)) ?? []),
       ]);
       const existingDate = comparisonDate(record);
-      return [...candidates].flatMap(({ entry, owner, date }) => {
+      return [...candidates].flatMap(({ entry, owner, date, details }) => {
         const sameEntry = record.id === entry.entryId;
-        if (
-          !sameEntry &&
-          (!date ||
-            date !== existingDate ||
-            entry.amount !== existing.amount ||
-            !matchingPayrollCode(entry, existing))
-        )
-          return [];
+        const other = record.details;
+        const matchesPayment =
+          details.payPeriodStart &&
+          details.payPeriodEnd &&
+          other.payPeriodStart &&
+          other.payPeriodEnd
+            ? details.categoryId === other.categoryId &&
+              projectCodeKey(details.reference) ===
+                projectCodeKey(other.reference) &&
+              details.payPeriodStart <= other.payPeriodEnd &&
+              other.payPeriodStart <= details.payPeriodEnd
+            : date &&
+              date === existingDate &&
+              entry.amount === existing.amount &&
+              matchingPayrollCode(entry, existing);
+        if (!sameEntry && !matchesPayment) return [];
         const differences = [
           [entry.amount, existing.amount, "Payroll amount"],
           [

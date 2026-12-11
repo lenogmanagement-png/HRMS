@@ -38,6 +38,7 @@ try {
       "20261124_freelance_payroll_batch_recovery.sql",
       "20261125_freelance_payroll_project_codes.sql",
       "20261126_freelance_payroll_groups.sql",
+      "20261211_freelance_payroll_payslips.sql",
     ]) {
       await client.query(
         await readFile(

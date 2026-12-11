@@ -105,6 +105,7 @@ try {
     write: false,
     platform: "node",
     format: "cjs",
+    loader: { ".jpeg": "dataurl" },
     external: [
       "pino",
       "pino-pretty",

@@ -30,6 +30,8 @@ import { useToast } from "@/hooks/use-toast";
 import {
   PAYROLL_MONTHS,
   payrollHours,
+  formatPayPeriod,
+  formatPayrollDate,
   type PayrollGroup,
   type PayrollEntryDuplicateWarning,
   getPayrollStatus,
@@ -46,6 +48,7 @@ import {
 } from "@/lib/freelance-payroll-register";
 import {
   fetchPayroll,
+  fetchPayrollPayslip,
   saveManpower,
   saveCategory,
   savePayroll,
@@ -80,8 +83,7 @@ import {
   payrollBatchNumber,
 } from "@/components/freelance-payroll-batches";
 
-const th =
-  "px-3 py-2.5 text-[11px] font-semibold text-muted-foreground whitespace-nowrap";
+const th = "px-3 py-2.5 text-[11px] font-semibold text-muted-foreground";
 const td = "px-3 py-2.5 text-xs align-top";
 const numericCell = `${td} text-right tabular-nums whitespace-nowrap`;
 const selectCell = "w-12 min-w-12 max-w-12 px-2 py-2.5 text-center align-top";
@@ -101,6 +103,7 @@ const payrollRegisterHeaders = [
   "Contract / Reference",
   ...payrollRegisterNumericHeaders,
   "Remark",
+  "Payroll Month",
   "Pay Period",
   "Payroll Status",
   "Actions",
@@ -152,7 +155,7 @@ function SummaryTable({
                 className={
                   h === "Select"
                     ? "w-12 min-w-12 max-w-12 px-2 py-2.5 text-center text-[11px] font-semibold text-muted-foreground"
-                    : `${th} ${numericHeaders.includes(h) ? "text-right" : "text-left"}`
+                    : `${th} ${numericHeaders.includes(h) ? "text-right leading-tight whitespace-normal" : "text-left whitespace-nowrap"}`
                 }
                 key={h}
               >
@@ -228,6 +231,7 @@ export default function IndependantContractorPayroll() {
   const [reportBatchId, setReportBatchId] = useState<number | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [generatingPdf, setGeneratingPdf] = useState(false);
+  const [payslipBusy, setPayslipBusy] = useState<number | null>(null);
   const [pdfPreview, setPdfPreview] = useState<{
     pdf: Blob;
     fileName: string;
@@ -427,6 +431,26 @@ export default function IndependantContractorPayroll() {
       description: e instanceof Error ? e.message : "Please try again.",
       variant: "destructive",
     });
+  }
+  async function retrievePayslip(record: PayrollRecord) {
+    setPayslipBusy(record.id);
+    try {
+      const { pdf, fileName } = await fetchPayrollPayslip(
+        record.id,
+        record.payslip?.status !== "current",
+      );
+      const url = URL.createObjectURL(pdf);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    } catch (error) {
+      fail(error);
+    } finally {
+      await qc.invalidateQueries({ queryKey: ["freelance-payroll"] });
+      setPayslipBusy(null);
+    }
   }
   async function generatePdf() {
     if (!user) return;
@@ -1097,6 +1121,9 @@ export default function IndependantContractorPayroll() {
                             {r.details.year}
                           </p>
                         </td>
+                        <td className={`${td} min-w-28 tabular-nums`}>
+                          {formatPayPeriod(r.details)}
+                        </td>
                         <td className={`${td} min-w-36`}>
                           <Status
                             record={r}
@@ -1106,7 +1133,41 @@ export default function IndependantContractorPayroll() {
                           />
                         </td>
                         <td className={td}>
-                          <div className="flex gap-1">
+                          <div className="flex flex-wrap gap-1">
+                            {r.payslip?.status === "current" ? (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7"
+                                disabled={payslipBusy !== null}
+                                aria-label={`Download payslip for entry ${r.id}`}
+                                title={`Download payslip · Version ${r.payslip.version}`}
+                                onClick={() => void retrievePayslip(r)}
+                              >
+                                <FileDown className="h-4 w-4" />
+                              </Button>
+                            ) : r.payslip && canWrite ? (
+                              <div className="space-y-1">
+                                {r.payslip.status === "outdated" && (
+                                  <p className="text-muted-foreground">
+                                    Payslip outdated
+                                  </p>
+                                )}
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-auto px-2 py-1 text-xs whitespace-normal"
+                                  disabled={payslipBusy !== null}
+                                  onClick={() => void retrievePayslip(r)}
+                                >
+                                  {payslipBusy === r.id
+                                    ? "Generating…"
+                                    : r.payslip.status === "outdated"
+                                      ? "Regenerate Payslip"
+                                      : "Generate Payslip"}
+                                </Button>
+                              </div>
+                            ) : null}
                             {!group && (
                               <Button
                                 variant="ghost"
@@ -1774,19 +1835,36 @@ export default function IndependantContractorPayroll() {
                 Potential duplicate payroll entry detected
               </DialogTitle>
               <DialogDescription>
-                These payments match the manpower, reference or project code,
-                scheduled payment date and Grand Total. Do you want to proceed?
+                Review the matching payroll entries before continuing.
               </DialogDescription>
             </DialogHeader>
             <ul className="space-y-2 text-sm">
               {entryConfirmation.warning.matches.map((match, index) => (
                 <li key={index} className="rounded-md border p-3">
                   <p className="font-medium">{match.name}</p>
-                  <p>
-                    {match.code} ·{" "}
-                    {match.scheduledPaymentDate.split("-").reverse().join("/")}{" "}
-                    · {money(match.grandTotal)}
-                  </p>
+                  {match.overlap ? (
+                    <>
+                      <p>Contract / reference · {match.code}</p>
+                      <p>
+                        Existing pay period · {formatPayPeriod(match.overlap)}
+                      </p>
+                      <p>
+                        Payroll month ·{" "}
+                        {PAYROLL_MONTHS[match.overlap.month - 1]}{" "}
+                        {match.overlap.year}
+                        {" · "}
+                        {PAYROLL_STATUS_LABELS[match.overlap.status]}
+                      </p>
+                    </>
+                  ) : (
+                    <p>
+                      {match.code} ·{" "}
+                      {match.scheduledPaymentDate &&
+                        formatPayrollDate(match.scheduledPaymentDate)}
+                      {" · "}
+                      {money(match.grandTotal)}
+                    </p>
+                  )}
                   <p className="text-muted-foreground">
                     {match.entryId === null
                       ? "Another entry in this save"
