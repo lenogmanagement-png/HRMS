@@ -269,7 +269,7 @@ export default function HrmsSatisfactionPage() {
               value={String(current.id)}
               onValueChange={(v) => setSelectedId(Number(v))}
             >
-              <SelectTrigger className="h-9 w-64">
+              <SelectTrigger className="h-9 w-64" data-tour="survey-round">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

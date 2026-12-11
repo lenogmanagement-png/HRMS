@@ -259,4 +259,27 @@ export const PLAYS = {
     },
     "wrap-up": next,
   },
+  "employee-satisfaction": {
+    intro: next,
+    "q-enps": (p) => choose(p, 1),
+    "q-withheld": (p) => choose(p, 1),
+    "open-record": (p) => p.getByRole("button", { name: "Record Response" }).click(),
+    record: async (p) => {
+      const dlg = p.getByRole("dialog", { name: "Record Response" });
+      await pick(p, dlg.getByRole("combobox").first(), "Sales");
+      await dlg.locator("#survey-nps").fill("9");
+      await dlg.getByRole("button", { name: "Record", exact: true }).click();
+    },
+    "q-promoter": (p) => choose(p, 0),
+    "open-new-round": (p) => p.getByRole("button", { name: "New Round" }).click(),
+    "create-round": async (p) => {
+      const dlg = p.getByRole("dialog", { name: "New Survey Round" });
+      await field(p, dlg, "Name").locator("input").fill("DEMO Pulse Survey Q1 2027");
+      await field(p, dlg, "Period Label").locator("input").fill("Q1 2027");
+      await dlg.getByRole("button", { name: "Create" }).click();
+    },
+    "pick-round": (p) => pick(p, p.locator('[data-tour="survey-round"]'), "Q1 2027 — DEMO Pulse Survey Q1 2027"),
+    "open-round": (p) => p.getByRole("button", { name: "Open for responses" }).click(),
+    "wrap-up": next,
+  },
 };
