@@ -296,4 +296,34 @@ export const PLAYS = {
     reset: (p) => p.getByRole("button", { name: "Reset to overview" }).click(),
     "wrap-up": next,
   },
+  "recruitment-request": {
+    intro: next,
+    "q-open": (p) => choose(p, 1),
+    "open-new": (p) => p.getByRole("button", { name: "New RRF" }).click(),
+    create: async (p) => {
+      const dlg = p.getByRole("dialog");
+      await dlg.getByLabel("Hiring company").selectOption({ label: "LESB — DEMO Lenog Energy Sdn Bhd" });
+      await dlg.getByLabel("Department", { exact: true }).selectOption({ label: "Technical" });
+      await dlg.locator("#rrfNo").fill("RRF-2026-901");
+      await dlg.locator("#position").fill("Instrument Technician");
+      await dlg.locator("#workLocation").fill("Kerteh");
+      await dlg.locator("#employmentType").selectOption("Contract");
+      await dlg.locator("#headcount").fill("2");
+      await dlg.locator("#approverId").selectOption({ label: "DEMO Rosli Ahmad — Chief Operating Officer" });
+      await dlg.getByRole("button", { name: "Create RRF" }).click();
+    },
+    approve: (p) => p.getByRole("button", { name: "Approve request" }).click(),
+    acknowledge: (p) => p.getByRole("button", { name: "Acknowledge (HR)" }).click(),
+    "add-candidate": async (p) => {
+      const dlg = p.getByRole("dialog");
+      await dlg.getByRole("navigation", { name: "Recruitment stages" }).getByRole("button", { name: /Candidates & Documents/ }).click();
+      await dlg.locator("#fullName").fill("DEMO Nur Hidayah");
+      await dlg.locator("#email").fill("nur.hidayah@example.test");
+      await dlg.locator("#phone").fill("012-345 6789");
+      await dlg.locator("#source").fill("JobStreet");
+      await dlg.getByRole("button", { name: "Add candidate" }).click();
+    },
+    "q-next": (p) => choose(p, 0),
+    "wrap-up": next,
+  },
 };

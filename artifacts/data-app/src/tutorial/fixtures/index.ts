@@ -17,6 +17,7 @@ import { registerExternal } from "./external";
 import { registerPayroll } from "./payroll";
 import { registerSatisfaction } from "./satisfaction";
 import { registerOrgChart } from "./orgchart";
+import { registerRecruitment } from "./recruitment";
 
 export interface FixtureData {
   captured: CapturedAnswer[];
@@ -43,5 +44,6 @@ export function registerFixtures(routes: Routes, ctx: SandboxContext, data: Fixt
   registerPayroll(routes, ctx, cap);
   registerSatisfaction(routes, cap);
   registerOrgChart(routes, cap);
+  registerRecruitment(routes, ctx, cap);
   cap.register(routes);
 }
