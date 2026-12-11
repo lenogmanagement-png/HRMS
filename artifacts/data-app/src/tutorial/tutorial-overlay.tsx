@@ -61,6 +61,34 @@ function useTargetRect(spec: TargetSpec | undefined): Rect | null {
   return rect;
 }
 
+/** The app's open dialog, if any (not the tutorial's own card), polled. */
+function useAppDialogRect(active: boolean): Rect | null {
+  const [rect, setRect] = useState<Rect | null>(null);
+  useEffect(() => {
+    if (!active) {
+      setRect(null);
+      return;
+    }
+    const tick = () => {
+      const el = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"]')).find((d) => {
+        if (d.closest("[data-tutorial-ui]")) return false;
+        const r = d.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      const r = el?.getBoundingClientRect();
+      setRect((prev) => {
+        if (!r) return prev === null ? prev : null;
+        if (prev && prev.left === r.left && prev.width === r.width && prev.top === r.top && prev.height === r.height) return prev;
+        return { top: r.top, left: r.left, width: r.width, height: r.height };
+      });
+    };
+    tick();
+    const t = setInterval(tick, 300);
+    return () => clearInterval(t);
+  }, [active]);
+  return rect;
+}
+
 function LangToggle({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void }) {
   return (
     <div className="flex rounded-md border border-border overflow-hidden text-[10px] font-semibold">
@@ -88,6 +116,7 @@ export function TutorialOverlay() {
   const rect = useTargetRect(spec);
   const targetMissing = useSustained(!!spec && !rect, 1500);
   const [minimised, setMinimised] = useState(false);
+  const dialog = useAppDialogRect(!!run);
 
   useEffect(() => setConfirmExit(false), [run?.index, run?.lesson.id]);
   // A new step, a mistake or the end of the lesson always opens the card.
@@ -104,6 +133,14 @@ export function TutorialOverlay() {
   // Move the card to the left when the highlighted control sits under it.
   const overlapsRight =
     !!rect && rect.left + rect.width > vw - CARD_W - 32 && rect.top + rect.height > vh - 380;
+  // A form dialog's Save button sits at its bottom right, where the card
+  // sits. With a dialog open, the card moves to the wider free side and
+  // narrows to fit beside it, so it never covers the form.
+  const freeLeft = dialog ? dialog.left - 24 : 0;
+  const freeRight = dialog ? vw - (dialog.left + dialog.width) - 24 : 0;
+  const besideDialog = !!dialog && Math.max(freeLeft, freeRight) >= 280;
+  const cardWidth = besideDialog ? Math.min(CARD_W, Math.max(freeLeft, freeRight)) : CARD_W;
+  const onLeft = besideDialog ? freeLeft > freeRight : overlapsRight;
   const nextLesson = LESSONS.find(
     (l) => l.id !== run.lesson.id && !progress.some((p) => p.lessonId === l.id),
   );
@@ -136,9 +173,9 @@ export function TutorialOverlay() {
         style={{
           zIndex: Z + 1,
           pointerEvents: "auto",
-          width: CARD_W,
+          width: cardWidth,
           maxWidth: "calc(100vw - 32px)",
-          ...(overlapsRight ? { left: 16 } : { right: 16 }),
+          ...(onLeft ? { left: 16 } : { right: 16 }),
         }}
       >
         <div className="flex items-center gap-2 px-3 py-2 border-b border-border bg-amber-500/10 rounded-t-xl">

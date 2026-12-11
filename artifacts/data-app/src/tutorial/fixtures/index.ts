@@ -13,6 +13,7 @@ import { CapturedAnswers, type CapturedAnswer } from "./captured";
 import { registerStaff } from "./staff";
 import { registerReference } from "./reference";
 import { registerTraining } from "./training";
+import { registerExternal } from "./external";
 
 export interface FixtureData {
   captured: CapturedAnswer[];
@@ -35,5 +36,6 @@ export function registerFixtures(routes: Routes, ctx: SandboxContext, data: Fixt
   registerReference(routes, cap);
   registerStaff(routes, ctx, cap);
   registerTraining(routes, cap);
+  registerExternal(routes, cap);
   cap.register(routes);
 }

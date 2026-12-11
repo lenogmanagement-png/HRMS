@@ -33,6 +33,15 @@ export function field(p, scope, label) {
     .first();
 }
 
+/** The control inside a `<label><span>Label</span>…</label>` (payroll and external forms). */
+export function labelled(p, scope, label) {
+  return scope
+    .locator("label")
+    .filter({ has: p.locator("span", { hasText: label }) })
+    .locator("input, select, textarea")
+    .first();
+}
+
 /** A date `n` days from today, local time, as date inputs take it. */
 export function localDate(n = 0) {
   const d = new Date();
@@ -175,6 +184,39 @@ export const PLAYS = {
     },
     "open-matrix": (p) => p.getByRole("tab", { name: "Competency Matrix" }).click(),
     "q-matrix": (p) => choose(p, 0),
+    "wrap-up": next,
+  },
+
+  "external-manpower": {
+    intro: next,
+    "open-new-location": (p) => p.getByRole("button", { name: "Register location" }).click(),
+    "save-location": async (p) => {
+      const dlg = p.getByRole("dialog");
+      await labelled(p, dlg, /^Project \/ Location Name/).fill("DEMO Kemaman Supply Base");
+      await labelled(p, dlg, /^Remark/).fill("Vessel support");
+      await dlg.getByRole("button", { name: "Save" }).click();
+    },
+    "open-manpower": (p) => nav(p, "/hr-administration/external/manpower", "HR Administration", "External Administration"),
+    "open-add": (p) => p.getByRole("button", { name: "Add manpower" }).click(),
+    "save-manpower": async (p) => {
+      const dlg = p.getByRole("dialog");
+      await labelled(p, dlg, /^Name \*/).fill("DEMO Faizal Rahim");
+      await labelled(p, dlg, /^Attached To/).selectOption({ label: "DEMO Kemaman Supply Base" });
+      await labelled(p, dlg, /^Contract Term/).selectOption("CTR");
+      await labelled(p, dlg, /^IC Number/).fill("900101-88-1234");
+      await labelled(p, dlg, /^Position/).fill("Rigger");
+      await labelled(p, dlg, /^Current Basic Salary/).fill("2200");
+      await labelled(p, dlg, /^Contract Start Date/).fill(localDate(0));
+      await labelled(p, dlg, /^Contract End Date/).fill(localDate(182));
+      await dlg.getByRole("button", { name: "Save" }).click();
+    },
+    expiring: (p) => p.getByRole("tab", { name: /Expiring Soon/ }).click(),
+    "open-tracker": (p) => nav(p, "/hr-administration/external/document-submissions", "HR Administration", "External Administration"),
+    "mark-received": async (p) => {
+      await p.getByRole("button", { name: /DEMO Kerteh Yard Maintenance/ }).click();
+      const cells = p.locator('select[aria-label^="Submission status for DEMO Amir Yusof"]');
+      await cells.last().selectOption("Received");
+    },
     "wrap-up": next,
   },
 };
