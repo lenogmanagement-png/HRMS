@@ -684,6 +684,7 @@ export default function HrmsEmployeesPage() {
         <div className="relative">
           <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
           <Input
+            data-tour="employee-search"
             placeholder="Search name, code, position…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -691,7 +692,7 @@ export default function HrmsEmployeesPage() {
           />
         </div>
         <Select value={deptFilter} onValueChange={setDeptFilter}>
-          <SelectTrigger className="h-9 w-52">
+          <SelectTrigger className="h-9 w-52" data-tour="employee-department-filter">
             <SelectValue placeholder="All departments" />
           </SelectTrigger>
           <SelectContent>
@@ -716,7 +717,7 @@ export default function HrmsEmployeesPage() {
             ))}
           </SelectContent>
         </Select>
-        <span className="text-xs text-muted-foreground ml-auto">
+        <span className="text-xs text-muted-foreground ml-auto" data-tour="employee-count">
           {filtered.length} of {employees?.length ?? 0}
         </span>
       </div>

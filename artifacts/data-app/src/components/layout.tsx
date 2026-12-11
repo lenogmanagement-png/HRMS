@@ -1,4 +1,5 @@
 import RecruitmentAdminModeButton from "./recruitment-admin-mode-button";
+import { TutorialButton } from "@/tutorial/tutorial-launcher";
 import { ReactNode, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -256,6 +257,7 @@ function CollapsedNavGroup({
               <button
                 type="button"
                 aria-label={label}
+                data-tour={`nav-group:${label}`}
                 className={`w-full flex items-center justify-center h-9 rounded-lg transition-colors ${
                   active
                     ? "bg-sidebar-foreground/15 text-sidebar-foreground"
@@ -281,7 +283,7 @@ function CollapsedNavGroup({
                 </DropdownMenuLabel>
                 {item.items.map((child) => (
                   <DropdownMenuItem key={child.href} asChild>
-                    <Link href={child.href} className="gap-2 cursor-pointer">
+                    <Link href={child.href} data-tour={`nav:${child.href}`} className="gap-2 cursor-pointer">
                       <child.icon className="w-3.5 h-3.5" />
                       <span className="flex-1 whitespace-normal break-words leading-tight">
                         {child.label}
@@ -292,7 +294,7 @@ function CollapsedNavGroup({
               </div>
             ) : (
               <DropdownMenuItem key={item.href} asChild>
-                <Link href={item.href} className="gap-2 cursor-pointer">
+                <Link href={item.href} data-tour={`nav:${item.href}`} className="gap-2 cursor-pointer">
                   <item.icon className="w-3.5 h-3.5" />
                   <span className="flex-1 whitespace-normal break-words leading-tight">
                     {item.label}
@@ -399,6 +401,7 @@ function ExpandedNavGroup({
         <CollapsibleTrigger asChild>
           <button
             type="button"
+            data-tour={`nav-group:${label}`}
             className={`w-full flex items-center gap-2 text-left rounded-md transition-colors text-sidebar-foreground/80 hover:text-sidebar-foreground ${
               isCard
                 ? "px-2.5 py-2 hover:bg-sidebar-foreground/5"
@@ -461,7 +464,7 @@ function NavLeafItem({ item, isActive }: { item: NavItem; isActive: boolean }) {
         isActive={isActive}
         className="justify-start text-left text-sidebar-foreground/80 hover:text-sidebar-foreground hover:bg-sidebar-foreground/10 data-[active=true]:bg-sidebar-foreground/15 data-[active=true]:text-sidebar-foreground data-[active=true]:font-semibold rounded-md mx-1 h-8 text-[12px]"
       >
-        <Link href={item.href}>
+        <Link href={item.href} data-tour={`nav:${item.href}`}>
           <Icon className="w-3.5 h-3.5 shrink-0" />
           <span className="text-left flex-1 whitespace-normal break-words leading-tight">
             {item.label}
@@ -501,6 +504,7 @@ function NestedNavGroup({
       <CollapsibleTrigger asChild>
         <button
           type="button"
+          data-tour={`nav-group:${item.label}`}
           className="w-full flex items-center gap-2 text-left rounded-md mx-1 min-h-8 py-1.5 px-2 text-[12px] text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-sidebar-foreground/10 transition-colors"
         >
           <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -692,6 +696,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
               </p>
               <button
                 onClick={toggleTheme}
+                data-tour="sidebar-theme"
                 className="p-1 rounded hover:bg-sidebar-foreground/10 text-sidebar-foreground/60 hover:text-sidebar-foreground transition-colors"
                 title={`Switch to ${theme === "light" ? "dark" : "light"} mode`}
               >
@@ -707,7 +712,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
         <div className="flex-1 flex flex-col overflow-hidden">
           <header className="h-14 border-b border-border bg-card flex items-center px-4 gap-3 shrink-0">
-            <SidebarTrigger className="shrink-0" />
+            <SidebarTrigger className="shrink-0" data-tour="sidebar-toggle" />
             {ssoConfig?.portalUrl && (
               <a
                 href={ssoConfig.portalUrl}
@@ -718,9 +723,13 @@ export function AppLayout({ children }: { children: ReactNode }) {
                 <span className="hidden sm:inline">Home</span>
               </a>
             )}
+            {/* The tutorial: on every page and for every role, on the left
+                where the header has room for its label. */}
+            <TutorialButton />
             <div className="flex-1 min-w-0 flex items-center justify-end gap-1">
               <button
                 onClick={handleRefreshAll}
+                data-tour="header-refresh"
                 disabled={refreshing}
                 className="p-1.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
                 title="Refresh data on this page"
@@ -734,7 +743,10 @@ export function AppLayout({ children }: { children: ReactNode }) {
                 <div className="pl-2 ml-1 border-l border-border">
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <button className="flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors max-w-[220px]">
+                      <button
+                        data-tour="header-user-menu"
+                        className="flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors max-w-[220px]"
+                      >
                         <div className="w-6 h-6 rounded-full bg-primary/10 flex items-center justify-center shrink-0">
                           <UserCircle className="h-4 w-4 text-primary" />
                         </div>
