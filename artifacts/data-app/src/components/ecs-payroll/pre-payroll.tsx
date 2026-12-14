@@ -9,12 +9,19 @@ import {
   percent,
   preChecks,
   timesheetStatus,
+  timesheetStatuses,
   type CycleRollup,
   type PayrollInput,
   type RosterMember,
   type Timesheet,
 } from "@workspace/db/ecs-payroll";
 import { fileAttachment } from "@/lib/ecs-payroll-api";
+import {
+  ManpowerFilters,
+  ManpowerPagination,
+  useManpowerFilters,
+  useTimesheetRoster,
+} from "./manpower-filters";
 import {
   ActionForm,
   cellClass,
@@ -180,17 +187,9 @@ export function PrePayroll({
   const { cycle } = details;
   const { state } = cycle;
   const count = summary.timesheets;
-  const today = malaysiaToday();
   const [editor, setEditor] = useState<Editor | null>(null);
-  const [search, setSearch] = useState("");
-  const query = search.trim().toLowerCase();
-  const matchingRoster = query
-    ? state.roster.filter(({ staffId, fullName, position }) =>
-        [staffId, fullName, position].some((field) =>
-          field.toLowerCase().includes(query),
-        ),
-      )
-    : state.roster;
+  const roster = useTimesheetRoster(cycle);
+  const { filters, visibleRows, pagination } = useManpowerFilters(roster);
   function close() {
     setEditor(null);
   }
@@ -274,16 +273,13 @@ export function PrePayroll({
         </div>
         <h3 className="text-sm font-semibold">Roster and timesheets</h3>
         {state.roster.length > 0 && (
-          <Input
-            type="search"
-            aria-label="Search roster and timesheets"
-            placeholder="Search staff ID, name or position"
-            className="max-w-sm"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
+          <ManpowerFilters
+            searchLabel="Search roster and timesheets"
+            statuses={timesheetStatuses}
+            {...filters}
           />
         )}
-        {matchingRoster.length ? (
+        {visibleRows.length ? (
           <div className="overflow-auto">
             <table className="w-full text-sm">
               <thead className={headingClass}>
@@ -305,7 +301,7 @@ export function PrePayroll({
                 </tr>
               </thead>
               <tbody className="divide-y">
-                {matchingRoster.map((member) => {
+                {visibleRows.map((member) => {
                   const current =
                     state.timesheets[member.staffId] ?? emptyTimesheet;
                   return (
@@ -336,13 +332,7 @@ export function PrePayroll({
                         />
                       </td>
                       <td className={cellClass}>
-                        <Status
-                          value={timesheetStatus(
-                            current,
-                            cycle.config.deadline,
-                            today,
-                          )}
-                        />
+                        <Status value={member.status} />
                       </td>
                       <td className="min-w-32 whitespace-pre-wrap px-4 py-2">
                         {current.remarks || "—"}
@@ -368,10 +358,11 @@ export function PrePayroll({
         ) : (
           <p className="text-sm text-muted-foreground">
             {state.roster.length
-              ? "No manpower matches your search."
+              ? "No manpower matches your filters."
               : "No manpower assignments overlap this cut-off period."}
           </p>
         )}
+        <ManpowerPagination {...pagination} />
         <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-4">
           <h3 className="text-sm font-semibold">Payroll inputs</h3>
           {editable && (

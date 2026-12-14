@@ -751,11 +751,18 @@ export function progress(flags: boolean[], doneLabel: string): Progress {
   };
 }
 
+export const timesheetStatuses = [
+  "Received",
+  "Pending",
+  "Overdue",
+  "Awaiting submission",
+] as const;
+
 export function timesheetStatus(
   value: Timesheet | undefined,
   deadline: string,
   today: string,
-) {
+): (typeof timesheetStatuses)[number] {
   if (value?.received) return "Received";
   if (today > deadline) return "Overdue";
   return value?.inProgress ? "Pending" : "Awaiting submission";
