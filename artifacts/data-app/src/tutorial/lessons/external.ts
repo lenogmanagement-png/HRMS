@@ -13,10 +13,10 @@ export const externalLesson: Lesson = {
   module: "external",
   title: t("External manpower and document submissions", "Tenaga kerja luar dan penghantaran dokumen"),
   summary: t(
-    "Register a project location, add an external worker to it, check who is expiring, and track a monthly document submission.",
-    "Daftar lokasi projek, tambah pekerja luar kepadanya, semak siapa yang hampir tamat kontrak, dan jejak penghantaran dokumen bulanan.",
+    "Register a project location, add an external worker to it, terminate a leaver, check who is expiring, and track a monthly document submission.",
+    "Daftar lokasi projek, tambah pekerja luar kepadanya, tamatkan pekerja yang berhenti, semak siapa yang hampir tamat kontrak, dan jejak penghantaran dokumen bulanan.",
   ),
-  minutes: 7,
+  minutes: 8,
   startPath: "/hr-administration/external/project-locations",
   steps: [
     readStep(
@@ -101,8 +101,50 @@ export const externalLesson: Lesson = {
             [!!b.contractStartDate && !!b.contractEndDate, t("Enter both contract dates.", "Masukkan kedua-dua tarikh kontrak.")],
           );
         },
+        onPass: (_req, res, memory) => {
+          memory.faizalId = (res as { id: number }).id;
+        },
       },
       hint: t("The age fills itself in from the IC number.", "Umur diisi sendiri daripada nombor IC."),
+    },
+    {
+      id: "open-terminate",
+      title: t("When someone leaves", "Apabila seseorang berhenti"),
+      body: t(
+        "People who leave are terminated, never deleted: their record and history stay, and ODOS keeps them on their contracts for every month they worked. DEMO Faizal Rahim has resigned. Click the Terminate button on his row.",
+        "Pekerja yang berhenti ditamatkan, bukan dipadam: rekod dan sejarah mereka kekal, dan ODOS mengekalkan mereka dalam kontrak bagi setiap bulan mereka bekerja. DEMO Faizal Rahim telah meletak jawatan. Klik butang Terminate pada barisnya.",
+      ),
+      target: 'button[aria-label="Terminate DEMO Faizal Rahim"]',
+      page: "/hr-administration/external/manpower",
+      check: { kind: "dom", test: () => dialogText().includes("Terminate DEMO Faizal Rahim") },
+    },
+    {
+      id: "save-terminate",
+      title: t("Record the last working day", "Rekod hari bekerja terakhir"),
+      body: t(
+        "He is serving notice. Set his Last working day to a date later this month or next month, choose Resignation as the reason, and click Terminate. He reads Leaving until that day, then Terminated by himself.",
+        "Dia sedang menjalani notis. Tetapkan Last working day kepada tarikh lewat bulan ini atau bulan depan, pilih Resignation sebagai sebab, dan klik Terminate. Statusnya Leaving sehingga hari itu, kemudian Terminated dengan sendiri.",
+      ),
+      page: "/hr-administration/external/manpower",
+      check: {
+        kind: "request",
+        method: "POST",
+        path: /^\/api\/hr-administration\/external\/manpower\/terminate$/,
+        validate: (req, memory) => {
+          const b = req.body ?? {};
+          const ids = Array.isArray(b.people) ? b.people.map((p: { id: number }) => p.id) : [];
+          const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kuala_Lumpur" });
+          return rules(
+            [ids.length === 1 && ids[0] === memory.faizalId, t("Terminate DEMO Faizal Rahim only.", "Tamatkan DEMO Faizal Rahim sahaja.")],
+            [b.reason === "resignation", t("The reason is Resignation.", "Sebabnya Resignation.")],
+            [typeof b.lastWorkingDay === "string" && b.lastWorkingDay >= today, t("He is serving notice: pick a last working day from today onwards.", "Dia menjalani notis: pilih hari bekerja terakhir mulai hari ini.")],
+          );
+        },
+      },
+      hint: t(
+        "The box under the reason says which month he drops off the ODOS contracts.",
+        "Kotak di bawah sebab menunjukkan bulan dia keluar daripada kontrak ODOS.",
+      ),
     },
     {
       id: "expiring",

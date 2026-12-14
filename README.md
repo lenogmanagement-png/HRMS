@@ -292,6 +292,42 @@ people missing from the export remain visible under **No contract assigned**.
 This is a CSV snapshot: subsequent ODOS assignment changes require reimporting
 an updated export. The import does not change manpower or submission statuses.
 
+### Termination (December 2026)
+
+A person who leaves is **terminated**, not deleted, so their history stays.
+
+- **Terminate** (row action, or **Terminate several** for a whole demobilisation)
+  asks for the last working day, a reason and an optional note. Any HR
+  Administration editor can do it; no approval step. The bulk form is all or
+  nothing: if one person cannot be terminated, nobody is.
+- **Reasons:** Resignation, Terminated by Company, Absconded (counted as
+  attrition); End of Contract, Client Demobilisation, Death, Other (not
+  attrition). Other needs a note.
+- **Dates:** the last working day may be in the past (a warning shows above 31
+  days back) or up to a year ahead. Until that day passes the person shows as
+  **Leaving**, then **Terminated**. It cannot be before their contract start.
+- **Change or undo** the termination from the Terminated tab; undo needs a
+  reason. **Rehire** starts a new engagement after the last working day and
+  keeps the earlier one in history. Adding a new person with the IC of a
+  terminated one offers Rehire instead.
+- **Contract Ended, No Decision** lists people whose contract end date has
+  passed with no termination. Nothing is terminated automatically.
+- **History** shows every terminate, change, undo, rehire and delete with who
+  and when. The `external_manpower_events` table is append only (a database
+  trigger refuses edits and deletes).
+- **Delete** is kept for records added by mistake: super admin only, with a
+  reason, and refused once a person has a termination, history or document
+  submissions.
+- **Document Submission Tracker:** months after the last working day show N/A.
+- **ODOS:** the last working day and reason are sent with the record. ODOS keeps
+  the person on the contract's Active Manpower, PO/SRF Tracker and Payroll
+  Summary up to the month of the last working day, drops them from the month
+  after, and sets them Inactive once the day has passed.
+
+Run `node scripts/migrate-external-manpower.mjs` once on each database before
+publishing; it adds the termination columns and the history table and is safe
+to run again.
+
 ### Sync to ODOS
 
 HRMS is the only editor of the external manpower fields; ODOS receives them and
@@ -323,6 +359,9 @@ decides everything else (contracts, placements, payroll, status). The code is
     shown only; ODOS calculates its own statutory figures.
   - A delete in HRMS sets the linked placements Inactive ("Removed in HRMS");
     the rows and payroll history stay.
+  - A termination dates the linked placements: active up to the month of the
+    last working day, Inactive from the day after. Undo puts them back to
+    Active; a rehire leaves the earlier placements Inactive.
   - ODOS pulls the full list every 15 minutes while awake, and will not treat
     people as deleted from a snapshot that is empty, unreadable, or missing
     more than max(5, 25%) of them at once — it reports that to its admin.

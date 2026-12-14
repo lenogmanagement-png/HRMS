@@ -135,6 +135,15 @@ export function toOdosRecord(row: ManpowerRow, locationName: string | null) {
     // links by these when present, otherwise by IC number.
     odosManpowerIds: row.odosManpowerIds,
     updatedAt: row.updatedAt.toISOString(),
+    // Added 2026-12-14. ODOS keeps the person on every contract for every
+    // month up to the last working day and drops them from the month after.
+    // An ODOS that predates it ignores both fields.
+    termination: row.lastWorkingDay
+      ? { lastWorkingDay: row.lastWorkingDay, reason: row.terminationReason }
+      : null,
+    // Placements that ended on or before this date belong to an earlier
+    // engagement: ODOS leaves them Inactive when the person is rehired.
+    rehiredOn: row.rehiredOn,
   };
 }
 

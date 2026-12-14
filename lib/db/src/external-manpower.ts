@@ -138,6 +138,13 @@ export interface ExternalManpower extends Omit<
   version: number;
   createdAt: string;
   updatedAt: string;
+  /** Termination: null while employed (see TERMINATION_REASONS below). */
+  lastWorkingDay: string | null;
+  terminationReason: TerminationReason | null;
+  terminationNote: string;
+  terminatedAt: string | null;
+  /** Start of the current engagement when the person was rehired, else null. */
+  rehiredOn: string | null;
 }
 
 export interface ExternalManpowerData {
@@ -212,7 +219,7 @@ export function submissionMonths(from: string, to: string): string[] {
 export type SubmissionPerson = Pick<
   ExternalManpower,
   "id" | "name" | "contractStartDate" | "contractEndDate"
-> & { contractIds: number[] };
+> & { contractIds: number[]; lastWorkingDay?: string | null };
 
 /** A person may belong to several ODOS contracts; location is not a contract. */
 export function submissionContractKeys(person: {
@@ -223,13 +230,18 @@ export function submissionContractKeys(person: {
     : ["unassigned"];
 }
 export function submissionApplicable(
-  person: Pick<SubmissionPerson, "contractStartDate" | "contractEndDate">,
+  person: Pick<SubmissionPerson, "contractStartDate" | "contractEndDate"> & {
+    lastWorkingDay?: string | null;
+  },
   month: string,
 ): boolean {
   return (
     (!person.contractStartDate ||
       person.contractStartDate.slice(0, 7) <= month) &&
-    (!person.contractEndDate || person.contractEndDate.slice(0, 7) >= month)
+    (!person.contractEndDate || person.contractEndDate.slice(0, 7) >= month) &&
+    // A terminated person owes documents up to the month of their last
+    // working day, and nothing after it.
+    (!person.lastWorkingDay || person.lastWorkingDay.slice(0, 7) >= month)
   );
 }
 export const SUBMISSION_STATUSES = [
@@ -316,6 +328,9 @@ export const documentSubmissionDataSchema = z.object({
       contractIds: z.array(z.number().int().positive()),
       contractStartDate: z.string().nullable(),
       contractEndDate: z.string().nullable(),
+      // Months after the last working day are N/A. Optional so an older
+      // server's answer still parses.
+      lastWorkingDay: z.string().nullable().optional(),
     }),
   ),
   submissions: z.array(
@@ -328,3 +343,210 @@ export const documentSubmissionDataSchema = z.object({
     }),
   ),
 });
+
+/* ─── Termination (Jason, 2026-12-14) ─────────────────────────────────────
+   A person is terminated, never deleted: the record, its monthly document
+   history and ODOS's placements all stay. Delete is kept for records created
+   by mistake. Status is derived from the last working day against today in
+   Malaysia, so a termination recorded in advance takes effect by itself.
+
+   ODOS receives the termination on the ordinary upsert and keeps the person
+   on every contract for every month up to the last working day, then drops
+   them from the month after. */
+
+export const TERMINATION_REASONS = [
+  { code: "resignation", label: "Resignation", attrition: true },
+  {
+    code: "terminated_by_company",
+    label: "Terminated by company (misconduct or performance)",
+    attrition: true,
+  },
+  { code: "absconded", label: "Absconded or abandoned work", attrition: true },
+  { code: "end_of_contract", label: "End of contract, not renewed", attrition: false },
+  {
+    code: "client_demobilisation",
+    label: "Client demobilisation or project ended",
+    attrition: false,
+  },
+  { code: "death", label: "Death", attrition: false },
+  { code: "other", label: "Other (note required)", attrition: true },
+] as const;
+export type TerminationReason = (typeof TERMINATION_REASONS)[number]["code"];
+const REASON_CODES = TERMINATION_REASONS.map((r) => r.code) as [
+  TerminationReason,
+  ...TerminationReason[],
+];
+export const terminationReasonSchema = z.enum(REASON_CODES);
+export function terminationReasonLabel(code: string | null | undefined): string {
+  return TERMINATION_REASONS.find((r) => r.code === code)?.label ?? code ?? "";
+}
+/** Whether a reason counts against attrition, as for internal employees. */
+export function isAttritionReason(code: string | null | undefined): boolean {
+  return TERMINATION_REASONS.find((r) => r.code === code)?.attrition ?? true;
+}
+
+export type ManpowerStatus = "Active" | "Leaving" | "Terminated";
+export const MANPOWER_STATUSES: readonly ManpowerStatus[] = [
+  "Active",
+  "Leaving",
+  "Terminated",
+];
+
+/** Today in Malaysia, YYYY-MM-DD: the day a termination takes effect. */
+export function todayMyt(now = new Date()): string {
+  return now.toLocaleDateString("en-CA", { timeZone: "Asia/Kuala_Lumpur" });
+}
+
+/** Days from `from` to `to` (both YYYY-MM-DD); negative when `to` is earlier. */
+export function daysBetween(from: string, to: string): number {
+  return Math.round(
+    (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000,
+  );
+}
+
+/**
+ * Active: no termination. Leaving: terminated, last working day today or
+ * later (notice period). Terminated: the last working day has passed.
+ */
+export function manpowerStatus(
+  p: { lastWorkingDay?: string | null },
+  today = todayMyt(),
+): ManpowerStatus {
+  if (!p.lastWorkingDay) return "Active";
+  return p.lastWorkingDay >= today ? "Leaving" : "Terminated";
+}
+
+/**
+ * Still Active, but the contract end date has passed with no decision
+ * recorded (Jason, 2026-12-14: list these for HR, never terminate them
+ * automatically; renewal paperwork is often merely late).
+ */
+export function contractEndedNoDecision(
+  p: { lastWorkingDay?: string | null; contractEndDate?: string | null },
+  today = todayMyt(),
+): boolean {
+  return !p.lastWorkingDay && !!p.contractEndDate && p.contractEndDate < today;
+}
+
+/** A backdated last working day older than this asks for a second look. */
+export const BACKDATE_WARNING_DAYS = 31;
+/** How far ahead a notice period may run. */
+export const MAX_NOTICE_DAYS = 366;
+
+const isoDay = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Use a valid date.")
+  .refine((v) => {
+    const d = new Date(`${v}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+  }, "Use a valid date.");
+
+const terminationFields = {
+  lastWorkingDay: isoDay,
+  reason: terminationReasonSchema,
+  note: z.string().trim().max(500),
+};
+const noteForOther = <T extends { reason: TerminationReason; note: string }>(t: T) =>
+  t.reason !== "other" || t.note.length > 0;
+const NOTE_FOR_OTHER = {
+  message: "Add a note when the reason is Other.",
+  path: ["note"],
+};
+
+/** Terminate one or many people with the same date and reason. */
+export const terminateInputSchema = z
+  .object({
+    people: z
+      .array(
+        z
+          .object({
+            id: z.number().int().positive().max(2147483647),
+            version: z.number().int().positive(),
+          })
+          .strict(),
+      )
+      .min(1, "Choose at least one person.")
+      .max(500, "Terminate at most 500 people at once."),
+    ...terminationFields,
+  })
+  .strict()
+  .refine(noteForOther, NOTE_FOR_OTHER);
+export type TerminateInput = z.infer<typeof terminateInputSchema>;
+
+/** Correct the date, reason or note of a recorded termination. */
+export const editTerminationInputSchema = z
+  .object({ version: z.number().int().positive(), ...terminationFields })
+  .strict()
+  .refine(noteForOther, NOTE_FOR_OTHER);
+
+/** Undo a termination made by mistake. */
+export const undoTerminationInputSchema = z
+  .object({
+    version: z.number().int().positive(),
+    reason: z.string().trim().min(1, "Say why the termination is undone.").max(500),
+  })
+  .strict();
+
+/** Bring a terminated person back on a new engagement. */
+export const rehireInputSchema = z
+  .object({
+    version: z.number().int().positive(),
+    startDate: isoDay,
+    contractEndDate: isoDay.nullable(),
+    note: z.string().trim().max(500),
+  })
+  .strict()
+  .refine((r) => !r.contractEndDate || r.contractEndDate >= r.startDate, {
+    message: "Contract end date cannot be before the start date.",
+    path: ["contractEndDate"],
+  });
+
+/** Delete a record created by mistake (super admin only). */
+export const deleteManpowerInputSchema = z
+  .object({
+    version: z.number().int().positive(),
+    reason: z.string().trim().min(1, "Say why this record is deleted.").max(500),
+  })
+  .strict();
+
+/**
+ * Why `lastWorkingDay` can't be used for this person, or null. The date may
+ * be in the past (late paperwork is normal; the screen warns past
+ * BACKDATE_WARNING_DAYS) or ahead for a notice period, but not before the
+ * engagement began.
+ */
+export function lastWorkingDayProblem(
+  p: { contractStartDate?: string | null; rehiredOn?: string | null; name?: string },
+  lastWorkingDay: string,
+  today = todayMyt(),
+): string | null {
+  const who = p.name ? `${p.name}: ` : "";
+  const start = p.rehiredOn ?? p.contractStartDate;
+  if (start && lastWorkingDay < start)
+    return `${who}the last working day cannot be before the ${p.rehiredOn ? "rehire" : "contract start"} date (${start}).`;
+  if (daysBetween(today, lastWorkingDay) > MAX_NOTICE_DAYS)
+    return `${who}the last working day cannot be more than a year ahead.`;
+  return null;
+}
+
+/** One line of a person's termination history. */
+export const MANPOWER_EVENT_ACTIONS = [
+  "terminated",
+  "termination_edited",
+  "termination_undone",
+  "rehired",
+  "deleted",
+] as const;
+export type ManpowerEventAction = (typeof MANPOWER_EVENT_ACTIONS)[number];
+export interface ManpowerEvent {
+  id: number;
+  manpowerId: number;
+  personName: string;
+  action: ManpowerEventAction;
+  reason: string;
+  note: string;
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+  actorName: string;
+  createdAt: string;
+}

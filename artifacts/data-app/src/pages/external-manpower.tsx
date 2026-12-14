@@ -4,9 +4,13 @@ import {
   AlertCircle,
   CalendarClock,
   Contact,
+  History,
   Pencil,
   Plus,
+  RotateCcw,
   Trash2,
+  UserMinus,
+  UserX,
   Users,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -14,18 +18,42 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useCanWrite } from "@/components/module-scope";
 import { useToast } from "@/hooks/use-toast";
-import { manpowerAge } from "@workspace/db/external-manpower";
+import { useAuth } from "@/components/auth-provider";
 import {
+  contractEndedNoDecision,
+  isAttritionReason,
+  manpowerAge,
+  manpowerStatus,
+  terminationReasonLabel,
+  todayMyt,
+  type ManpowerStatus,
+} from "@workspace/db/external-manpower";
+import {
+  ApiError,
   deleteExternalManpower,
   externalManpowerQueryKey,
   fetchExternalManpower,
   saveExternalManpower,
   type ExternalManpower,
+  type ExternalManpowerInput,
 } from "@/lib/external-manpower-api";
+import { ExternalManpowerDialog } from "@/components/external-manpower-forms";
 import {
-  ConfirmDeleteDialog,
-  ExternalManpowerDialog,
-} from "@/components/external-manpower-forms";
+  DeleteManpowerDialog,
+  HistoryDialog,
+  RehireDialog,
+  TerminateDialog,
+  TerminationDialog,
+  shortDate,
+} from "@/components/manpower-termination-dialogs";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { OdosSyncStatus } from "@/components/odos-sync-status";
 import {
   RegisterTable,
@@ -40,14 +68,16 @@ import {
    for contract end dates, and the shared register table (components/
    register-table.tsx). The page runs the full width of the window. */
 
-type Tab = "all" | "expiring";
+type Tab = "all" | "expiring" | "terminated";
 type Expiry = "ok" | "expiring" | "ended";
 type Row = ExternalManpower & {
   locationName: string;
   age: number | null;
   daysLeft: number | null;
+  /** Contract end date against today; only for Active people. */
   expiry: Expiry;
   withinMonth: boolean;
+  status: ManpowerStatus;
 };
 
 // As in ODOS: "Expiring Soon" means the contract ends within two months.
@@ -80,6 +110,23 @@ const COMPARE: Record<Tab, (a: Row, b: Row) => number> = {
     byText(a.contractEndDate, b.contractEndDate) ||
     byText(a.name, b.name) ||
     a.id - b.id,
+  // Most recent leavers first.
+  terminated: (a, b) =>
+    byText(b.lastWorkingDay, a.lastWorkingDay) ||
+    byText(a.name, b.name) ||
+    a.id - b.id,
+};
+
+/* Jason, 2026-12-14: a contract end date passing never terminates anyone by
+   itself (renewals are often merely late). These are listed for HR to extend
+   the date or record "End of contract". */
+const NO_DECISION: RegisterCard<Row> = {
+  key: "ended",
+  label: "Contract Ended, No Decision",
+  hint: "Still Active, but the contract end date has passed. Extend the date or terminate with End of contract.",
+  accent: "bg-orange-400",
+  tone: "text-orange-700 dark:text-orange-300",
+  test: (r) => r.expiry === "ended",
 };
 
 const CARDS: Record<Tab, RegisterCard<Row>[]> = {
@@ -116,24 +163,18 @@ const CARDS: Record<Tab, RegisterCard<Row>[]> = {
       tone: "text-yellow-700 dark:text-yellow-300",
       test: (r) => r.expiry === "expiring",
     },
+    NO_DECISION,
     {
-      key: "ended",
-      label: "Past End Date",
-      hint: "The contract end date has passed",
-      accent: "bg-orange-400",
-      tone: "text-orange-700 dark:text-orange-300",
-      test: (r) => r.expiry === "ended",
+      key: "leaving",
+      label: "Leaving",
+      hint: "Terminated with a last working day still ahead (notice period)",
+      accent: "bg-rose-400",
+      tone: "text-rose-700 dark:text-rose-300",
+      test: (r) => r.status === "Leaving",
     },
   ],
   expiring: [
-    {
-      key: "ended",
-      label: "Past End Date",
-      hint: "The contract end date has passed",
-      accent: "bg-orange-400",
-      tone: "text-orange-700 dark:text-orange-300",
-      test: (r) => r.expiry === "ended",
-    },
+    NO_DECISION,
     {
       key: "month",
       label: "Within 1 Month",
@@ -159,7 +200,43 @@ const CARDS: Record<Tab, RegisterCard<Row>[]> = {
       test: (r) => !r.remark,
     },
   ],
+  terminated: [
+    {
+      key: "leaving",
+      label: "Leaving",
+      hint: "Last working day still ahead",
+      accent: "bg-rose-400",
+      tone: "text-rose-700 dark:text-rose-300",
+      test: (r) => r.status === "Leaving",
+    },
+    {
+      key: "terminated",
+      label: "Terminated",
+      hint: "Last working day has passed",
+      accent: "bg-slate-500",
+      tone: "text-foreground",
+      test: (r) => r.status === "Terminated",
+    },
+    {
+      key: "attrition",
+      label: "Attrition",
+      hint: "Resignation, termination by the company, absconding or other",
+      accent: "bg-red-400",
+      tone: "text-red-700 dark:text-red-300",
+      test: (r) => isAttritionReason(r.terminationReason),
+    },
+    {
+      key: "not-attrition",
+      label: "Not Attrition",
+      hint: "End of contract, client demobilisation or death",
+      accent: "bg-sky-400",
+      tone: "text-sky-700 dark:text-sky-300",
+      test: (r) => !isAttritionReason(r.terminationReason),
+    },
+  ],
 };
+
+const LEAVING_TINT = "bg-rose-50 dark:bg-rose-500/15";
 
 const LEGEND: Record<Tab, RegisterLegendItem[]> = {
   all: [
@@ -167,21 +244,25 @@ const LEGEND: Record<Tab, RegisterLegendItem[]> = {
       className: ROW_TINT.yellow,
       label: `Ends within ${EXPIRING_MONTHS} months`,
     },
-    { className: ROW_TINT.orange, label: "Past end date" },
+    { className: ROW_TINT.orange, label: "Contract ended, no decision" },
+    { className: LEAVING_TINT, label: "Leaving" },
   ],
   expiring: [
     { className: ROW_TINT.yellow, label: "Ends within 1 month" },
-    { className: ROW_TINT.orange, label: "Past end date" },
+    { className: ROW_TINT.orange, label: "Contract ended, no decision" },
   ],
+  terminated: [{ className: LEAVING_TINT, label: "Leaving (last day ahead)" }],
 };
 
 function rowTint(tab: Tab) {
   return (r: Row) =>
-    r.expiry === "ended"
-      ? ROW_TINT.orange
-      : (tab === "all" ? r.expiry === "expiring" : r.withinMonth)
-        ? ROW_TINT.yellow
-        : "";
+    r.status === "Leaving"
+      ? LEAVING_TINT
+      : r.expiry === "ended"
+        ? ROW_TINT.orange
+        : (tab === "all" ? r.expiry === "expiring" : r.withinMonth)
+          ? ROW_TINT.yellow
+          : "";
 }
 
 function buildColumns(onOpen: ((r: Row) => void) | null) {
@@ -258,6 +339,41 @@ function buildColumns(onOpen: ((r: Row) => void) | null) {
         </td>
       ),
     },
+    status: {
+      ...text("status", "Status", "min-w-[110px]"),
+      cell: (r: Row) => (
+        <td
+          key="status"
+          className={`px-2 py-2 text-center text-[11px] font-medium ${r.status === "Active" ? "text-emerald-700 dark:text-emerald-300" : r.status === "Leaving" ? "text-rose-700 dark:text-rose-300" : "text-muted-foreground"}`}
+          title={
+            r.status === "Active"
+              ? undefined
+              : `Last working day ${shortDate(r.lastWorkingDay)}`
+          }
+        >
+          {r.status === "Leaving"
+            ? `Leaving ${shortDate(r.lastWorkingDay)}`
+            : r.status}
+        </td>
+      ),
+    },
+    lastWorkingDay: date("lastWorkingDay", "Last Working Day"),
+    terminationReason: {
+      ...text("terminationReason", "Reason", "min-w-[200px]", true),
+      get: (r: Row) => terminationReasonLabel(r.terminationReason),
+    },
+    terminationNote: {
+      ...text("terminationNote", "Note", "min-w-[220px]", true),
+      cell: (r: Row) => (
+        <td
+          key="terminationNote"
+          className="max-w-[320px] truncate px-2 py-2 text-left"
+          title={r.terminationNote || undefined}
+        >
+          {r.terminationNote || dash}
+        </td>
+      ),
+    },
     remark: {
       ...text("remark", "Remark", "min-w-[240px]", true),
       cell: (r: Row) => (
@@ -276,6 +392,7 @@ function buildColumns(onOpen: ((r: Row) => void) | null) {
     // The user's column order.
     all: pick([
       "name",
+      "status",
       "attachedTo",
       "contractPic",
       "contractTerm",
@@ -306,6 +423,20 @@ function buildColumns(onOpen: ((r: Row) => void) | null) {
       "daysLeft",
       "remark",
     ]),
+    terminated: pick([
+      "name",
+      "status",
+      "lastWorkingDay",
+      "terminationReason",
+      "terminationNote",
+      "icNumber",
+      "position",
+      "contractTerm",
+      "attachedTo",
+      "contractPic",
+      "contractStartDate",
+      "contractEndDate",
+    ]),
   } satisfies Record<Tab, RegisterColumn<Row>[]>;
 }
 
@@ -318,31 +449,51 @@ export default function ExternalManpowerPage() {
     queryFn: fetchExternalManpower,
   });
   const locations = query.data?.locations ?? [];
-  const [tab, setTab] = useState<Tab>(() =>
-    typeof window !== "undefined" && window.location.hash === "#expiring"
+  const { user } = useAuth();
+  const superAdmin = user?.role === "super_admin";
+  const [tab, setTab] = useState<Tab>(() => {
+    const hash = typeof window !== "undefined" ? window.location.hash : "";
+    return hash === "#expiring"
       ? "expiring"
-      : "all",
-  );
+      : hash === "#terminated"
+        ? "terminated"
+        : "all";
+  });
   const [editing, setEditing] = useState<ExternalManpower | "new" | null>(null);
   const [deleting, setDeleting] = useState<ExternalManpower | null>(null);
+  const [terminating, setTerminating] = useState<ExternalManpower[] | "bulk" | null>(null);
+  const [termination, setTermination] = useState<ExternalManpower | null>(null);
+  const [rehiring, setRehiring] = useState<ExternalManpower | null>(null);
+  const [history, setHistory] = useState<ExternalManpower | null>(null);
+  const [duplicate, setDuplicate] = useState<{
+    error: ApiError;
+    input: ExternalManpowerInput;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
+  const refresh = () =>
+    qc.invalidateQueries({ queryKey: externalManpowerQueryKey });
 
   // Everyone, with what the table shows worked out once.
   const rows = useMemo<Row[]>(() => {
     const today = localIso(new Date());
+    const todayMy = todayMyt();
     const soon = monthsAhead(EXPIRING_MONTHS);
     const month = monthsAhead(1);
     const names = new Map(locations.map((l) => [l.id, l.name]));
     const midnight = new Date(`${today}T00:00:00`).getTime();
     return (query.data?.manpower ?? []).map((p) => {
       const end = p.contractEndDate;
-      const expiry: Expiry = !end
-        ? "ok"
-        : end < today
-          ? "ended"
-          : end <= soon
-            ? "expiring"
-            : "ok";
+      const status = manpowerStatus(p, todayMy);
+      // Only someone still Active can be expiring or awaiting a decision;
+      // a leaver's contract dates no longer call for one.
+      const expiry: Expiry =
+        status !== "Active" || !end
+          ? "ok"
+          : contractEndedNoDecision(p, today)
+            ? "ended"
+            : end <= soon
+              ? "expiring"
+              : "ok";
       return {
         ...p,
         locationName:
@@ -357,10 +508,15 @@ export default function ExternalManpowerPage() {
           : null,
         expiry,
         withinMonth: expiry !== "ok" && !!end && end <= month,
+        status,
       };
     });
   }, [query.data, locations]);
+  // All Manpower is everyone still working, leavers on notice included;
+  // the Terminated tab holds everyone with a termination.
+  const working = useMemo(() => rows.filter((r) => r.status !== "Terminated"), [rows]);
   const expiring = useMemo(() => rows.filter((r) => r.expiry !== "ok"), [rows]);
+  const leavers = useMemo(() => rows.filter((r) => r.status !== "Active"), [rows]);
   const columns = useMemo(
     () => buildColumns(canWrite ? (r) => setEditing(r) : null),
     [canWrite],
@@ -416,12 +572,16 @@ export default function ExternalManpowerPage() {
           exportTitle={
             key === "expiring"
               ? "External Manpower Expiring Soon"
-              : "External Manpower Database"
+              : key === "terminated"
+                ? "External Manpower Terminated"
+                : "External Manpower Database"
           }
           emptyText={
             key === "expiring"
               ? `No contract ends within the next ${EXPIRING_MONTHS} months.`
-              : "No external manpower yet. Add the first person to start the database."
+              : key === "terminated"
+                ? "Nobody has been terminated."
+                : "No external manpower yet. Add the first person to start the database."
           }
           cards={CARDS[key]}
           legend={LEGEND[key]}
@@ -434,20 +594,72 @@ export default function ExternalManpowerPage() {
                 className="h-6 w-6"
                 disabled={!canWrite}
                 aria-label={`Edit ${r.name}`}
+                title="Edit details"
                 onClick={() => setEditing(r)}
               >
                 <Pencil className="h-3.5 w-3.5" />
               </Button>
+              {r.status === "Active" ? (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-6 w-6 text-destructive"
+                  disabled={!canWrite}
+                  aria-label={`Terminate ${r.name}`}
+                  title="Terminate"
+                  onClick={() => setTerminating([r])}
+                >
+                  <UserX className="h-3.5 w-3.5" />
+                </Button>
+              ) : (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-6 w-6"
+                  disabled={!canWrite}
+                  aria-label={`Termination of ${r.name}`}
+                  title="Change or undo the termination"
+                  onClick={() => setTermination(r)}
+                >
+                  <UserMinus className="h-3.5 w-3.5" />
+                </Button>
+              )}
+              {r.status === "Terminated" && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-6 w-6"
+                  disabled={!canWrite}
+                  aria-label={`Rehire ${r.name}`}
+                  title="Rehire"
+                  onClick={() => setRehiring(r)}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </Button>
+              )}
               <Button
                 size="icon"
                 variant="ghost"
-                className="h-6 w-6 text-destructive"
-                disabled={!canWrite}
-                aria-label={`Delete ${r.name}`}
-                onClick={() => setDeleting(r)}
+                className="h-6 w-6"
+                aria-label={`History of ${r.name}`}
+                title="History"
+                onClick={() => setHistory(r)}
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <History className="h-3.5 w-3.5" />
               </Button>
+              {superAdmin && r.status === "Active" && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-6 w-6 text-muted-foreground"
+                  disabled={!canWrite}
+                  aria-label={`Delete ${r.name}`}
+                  title="Delete a record created by mistake"
+                  onClick={() => setDeleting(r)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+              )}
             </div>
           )}
         />
@@ -466,18 +678,29 @@ export default function ExternalManpowerPage() {
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             The master list of external manpower. Changes here are sent to ODOS
-            automatically; click a name to edit it.
+            automatically; click a name to edit it. People who leave are
+            terminated, not deleted, so their history stays.
           </p>
         </div>
-        <Button
-          size="sm"
-          className="shrink-0"
-          disabled={!canWrite || !query.data}
-          onClick={() => setEditing("new")}
-        >
-          <Plus className="mr-1.5 h-4 w-4" />
-          Add manpower
-        </Button>
+        <div className="flex shrink-0 gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!canWrite || !query.data}
+            onClick={() => setTerminating("bulk")}
+          >
+            <UserX className="mr-1.5 h-4 w-4" />
+            Terminate several
+          </Button>
+          <Button
+            size="sm"
+            disabled={!canWrite || !query.data}
+            onClick={() => setEditing("new")}
+          >
+            <Plus className="mr-1.5 h-4 w-4" />
+            Add manpower
+          </Button>
+        </div>
       </div>
 
       <Tabs value={tab} onValueChange={changeTab}>
@@ -497,17 +720,35 @@ export default function ExternalManpowerPage() {
                 </span>
               )}
             </TabsTrigger>
+            <TabsTrigger
+              value="terminated"
+              className="gap-1.5 px-2.5 text-[11px]"
+            >
+              <UserX className="h-3 w-3" /> Terminated
+              {query.data && (
+                <span className="ml-0.5 rounded-full bg-muted px-1.5 text-[10px] font-semibold tabular-nums">
+                  {leavers.length}
+                </span>
+              )}
+            </TabsTrigger>
           </TabsList>
           <OdosSyncStatus />
         </div>
         <TabsContent value="all" className="mt-3">
-          {section("all", rows, "All Manpower")}
+          {section("all", working, "All Manpower")}
         </TabsContent>
         <TabsContent value="expiring" className="mt-3">
           {section(
             "expiring",
             expiring,
             `Expiring Soon — contract ends within ${EXPIRING_MONTHS} months`,
+          )}
+        </TabsContent>
+        <TabsContent value="terminated" className="mt-3">
+          {section(
+            "terminated",
+            leavers,
+            "Terminated and Leaving",
           )}
         </TabsContent>
       </Tabs>
@@ -525,40 +766,135 @@ export default function ExternalManpowerPage() {
                 input,
                 editing === "new" ? undefined : editing,
               );
-              await qc.invalidateQueries({
-                queryKey: externalManpowerQueryKey,
-              });
+              await refresh();
               toast({ title: editing === "new" ? "Manpower added" : "Saved" });
               setEditing(null);
+            } catch (e) {
+              // Same IC as someone on record: ask before adding a second one.
+              if (
+                e instanceof ApiError &&
+                (e.code === "rehire_instead" || e.code === "duplicate_ic")
+              ) {
+                setDuplicate({ error: e, input });
+                return;
+              }
+              throw e;
             } finally {
               setBusy(false);
             }
           }}
         />
       )}
+      {duplicate && (
+        <Dialog open onOpenChange={(open) => !open && !busy && setDuplicate(null)}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>
+                {duplicate.error.code === "rehire_instead"
+                  ? "This person was terminated before"
+                  : "This IC number is already in use"}
+              </DialogTitle>
+              <DialogDescription>{duplicate.error.message}</DialogDescription>
+            </DialogHeader>
+            <DialogFooter className="gap-2">
+              <Button variant="outline" disabled={busy} onClick={() => setDuplicate(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    await saveExternalManpower(duplicate.input, undefined, true);
+                    await refresh();
+                    toast({ title: "Manpower added" });
+                    setDuplicate(null);
+                    setEditing(null);
+                  } catch (e) {
+                    toast({
+                      title: "Could not add",
+                      description: e instanceof Error ? e.message : undefined,
+                      variant: "destructive",
+                    });
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                Add anyway
+              </Button>
+              {duplicate.error.code === "rehire_instead" && (
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    const match = query.data?.manpower.find(
+                      (p) => p.id === duplicate.error.matchId,
+                    );
+                    setDuplicate(null);
+                    setEditing(null);
+                    if (match) setRehiring(match);
+                  }}
+                >
+                  Rehire instead
+                </Button>
+              )}
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+      {terminating && (
+        <TerminateDialog
+          people={terminating === "bulk" ? [] : terminating}
+          everyone={terminating === "bulk" ? query.data?.manpower ?? [] : undefined}
+          locations={locations}
+          onClose={() => setTerminating(null)}
+          onDone={async (count) => {
+            await refresh();
+            toast({
+              title: count === 1 ? "Terminated" : `${count} people terminated`,
+              description: "ODOS is updated with the last working day.",
+            });
+            setTerminating(null);
+          }}
+        />
+      )}
+      {termination && (
+        <TerminationDialog
+          person={termination}
+          onClose={() => setTermination(null)}
+          onDone={async (message) => {
+            await refresh();
+            toast({ title: message });
+            setTermination(null);
+          }}
+        />
+      )}
+      {rehiring && (
+        <RehireDialog
+          person={rehiring}
+          onClose={() => setRehiring(null)}
+          onDone={async () => {
+            await refresh();
+            toast({ title: `${rehiring.name} rehired` });
+            setRehiring(null);
+          }}
+        />
+      )}
+      {history && (
+        <HistoryDialog person={history} onClose={() => setHistory(null)} />
+      )}
       {deleting && (
-        <ConfirmDeleteDialog
-          title="Delete manpower?"
-          description={`${deleting.name} will be removed from the database, and their ODOS placements will be marked Inactive. This cannot be undone.`}
-          busy={busy}
+        <DeleteManpowerDialog
+          person={deleting}
           onClose={() => setDeleting(null)}
-          onConfirm={async () => {
-            setBusy(true);
+          onConfirm={async (reason) => {
             try {
-              await deleteExternalManpower(deleting);
+              await deleteExternalManpower(deleting, reason);
               toast({ title: "Manpower deleted" });
               setDeleting(null);
-            } catch (e) {
-              toast({
-                title: "Could not delete",
-                description: e instanceof Error ? e.message : undefined,
-                variant: "destructive",
-              });
             } finally {
-              await qc.invalidateQueries({
-                queryKey: externalManpowerQueryKey,
-              });
-              setBusy(false);
+              await refresh();
             }
           }}
         />
