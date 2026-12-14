@@ -1,14 +1,16 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { malaysiaToday } from "@workspace/db/calendar";
 import {
   emptyPayment,
+  emptyPayslip,
   isPayslipGenerated,
   issueStates,
   issueTypes,
   paymentStatus,
+  payslipStates,
   postChecks,
   type CycleRollup,
   type Issue,
@@ -16,6 +18,11 @@ import {
 } from "@workspace/db/ecs-payroll";
 import { fileAttachment } from "@/lib/ecs-payroll-api";
 import { AccountSelect } from "./configuration";
+import {
+  ManpowerFilters,
+  ManpowerPagination,
+  useManpowerFilters,
+} from "./manpower-filters";
 import {
   AttachmentField,
   ChecklistForm,
@@ -100,6 +107,15 @@ function PayslipChecklist({ details, editable, save }: StageProps) {
   const [draft, setDraft] = useState<Map<string, boolean>>(new Map());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const rows = useMemo(
+    () =>
+      roster.map((member) => ({
+        ...member,
+        status: (payslips[member.staffId] ?? emptyPayslip).status,
+      })),
+    [roster, payslips],
+  );
+  const { filters, visibleRows, pagination } = useManpowerFilters(rows);
   const saved = (staffId: string) => isPayslipGenerated(payslips[staffId]);
   const checked = (staffId: string) => draft.get(staffId) ?? saved(staffId);
   const generated = roster.filter(({ staffId }) => checked(staffId)).length;
@@ -147,7 +163,14 @@ function PayslipChecklist({ details, editable, save }: StageProps) {
           </p>
         )}
       </div>
-      {roster.length ? (
+      {roster.length > 0 && (
+        <ManpowerFilters
+          searchLabel="Search payslips"
+          statuses={payslipStates}
+          {...filters}
+        />
+      )}
+      {visibleRows.length ? (
         <div className="overflow-auto">
           <table className="w-full text-sm">
             <thead className={headingClass}>
@@ -156,7 +179,10 @@ function PayslipChecklist({ details, editable, save }: StageProps) {
                   Staff ID
                 </th>
                 <th scope="col" className={cellClass}>
-                  Name
+                  Name / Position
+                </th>
+                <th scope="col" className={cellClass}>
+                  Saved status
                 </th>
                 <th scope="col" className={cellClass}>
                   <div className="flex items-center gap-2">
@@ -187,10 +213,18 @@ function PayslipChecklist({ details, editable, save }: StageProps) {
               </tr>
             </thead>
             <tbody className="divide-y">
-              {roster.map(({ staffId, fullName }) => (
+              {visibleRows.map(({ staffId, fullName, position, status }) => (
                 <tr key={staffId}>
                   <td className={cellClass}>{staffId}</td>
-                  <td className={cellClass}>{fullName}</td>
+                  <td className={cellClass}>
+                    {fullName}
+                    <span className="block text-xs text-muted-foreground">
+                      {position}
+                    </span>
+                  </td>
+                  <td className={cellClass}>
+                    <Status value={status} />
+                  </td>
                   <td className={cellClass}>
                     <Checkbox
                       aria-label={`Payslip generated for ${fullName} (${staffId})`}
@@ -217,9 +251,12 @@ function PayslipChecklist({ details, editable, save }: StageProps) {
         </div>
       ) : (
         <p className="text-sm text-muted-foreground">
-          No payslips are due for this roster.
+          {roster.length
+            ? "No manpower matches your filters."
+            : "No payslips are due for this roster."}
         </p>
       )}
+      <ManpowerPagination {...pagination} />
       <ErrorText error={error} />
       {editable && roster.length > 0 && (
         <Button

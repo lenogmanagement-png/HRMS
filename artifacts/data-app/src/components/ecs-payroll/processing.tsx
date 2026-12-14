@@ -13,6 +13,7 @@ import {
   runPreparationChecks,
   runProcessingProgress,
   summaryCheckKeys,
+  timesheetStatuses,
   type CycleRollup,
   type Discrepancy,
   type ProcessingCheckKey,
@@ -22,10 +23,18 @@ import {
 import { fileAttachment } from "@/lib/ecs-payroll-api";
 import { ManpowerPayrollInputs } from "./manpower-inputs";
 import {
+  ManpowerFilters,
+  ManpowerPagination,
+  useManpowerFilters,
+  useTimesheetRoster,
+} from "./manpower-filters";
+import {
   ActionForm,
+  cellClass,
   Field,
   formString,
   formatCost,
+  headingClass,
   Panel,
   Status,
   TextField,
@@ -45,6 +54,70 @@ import {
 
 type ProcessingProps = StageProps & { summary: CycleRollup; canWrite: boolean };
 
+function ProcessingRoster({
+  cycle,
+}: {
+  cycle: StageProps["details"]["cycle"];
+}) {
+  const roster = useTimesheetRoster(cycle);
+  const { filters, visibleRows, pagination } = useManpowerFilters(roster);
+  if (!roster.length) return null;
+
+  return (
+    <section
+      aria-label="Timesheet submissions"
+      className="space-y-2 border-t pt-4"
+    >
+      <h3 className="text-sm font-semibold">Timesheet submissions</h3>
+      <ManpowerFilters
+        searchLabel="Search timesheet submissions"
+        statuses={timesheetStatuses}
+        {...filters}
+      />
+      {visibleRows.length > 0 ? (
+        <div className="overflow-auto">
+          <table className="w-full text-sm">
+            <thead className={headingClass}>
+              <tr>
+                <th scope="col" className={cellClass}>
+                  Staff ID
+                </th>
+                <th scope="col" className={cellClass}>
+                  Name / Position
+                </th>
+                <th scope="col" className={cellClass}>
+                  Submission status
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {visibleRows.map(({ staffId, fullName, position, status }) => (
+                <tr key={staffId}>
+                  <td className={cellClass}>{staffId}</td>
+                  <td className={cellClass}>
+                    {fullName}
+                    <span className="block text-xs text-muted-foreground">
+                      {position}
+                    </span>
+                  </td>
+                  <td className={cellClass}>
+                    <Status value={status} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          No manpower matches your filters.
+        </p>
+      )}
+      <ManpowerPagination {...pagination} />
+    </section>
+  );
+}
+
 export function Processing(props: ProcessingProps) {
   const { config, state } = props.details.cycle;
   if (!state.processingRuns) return <RunProcessing {...props} />;
@@ -59,6 +132,7 @@ export function Processing(props: ProcessingProps) {
           showDocuments={index === 0}
         />
       ))}
+      <ProcessingRoster cycle={props.details.cycle} />
     </Panel>
   );
 }
@@ -648,6 +722,7 @@ function RunProcessing({
             </>
           )}
         </div>
+        {!type && <ProcessingRoster cycle={details.cycle} />}
       </Panel>
       <EditDialog editor={editor} close={close} />
     </>

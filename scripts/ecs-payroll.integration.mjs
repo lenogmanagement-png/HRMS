@@ -1664,6 +1664,7 @@ try {
       values: {
         staffId,
         fullName: `Payslip Staff ${index + 1}`,
+        position: index === 0 ? "Roster Coordinator" : "Technician",
         contractNumber: "PAYSLIP-CHECK",
       },
     })),
@@ -1782,8 +1783,27 @@ try {
   if (process.argv.includes("--browser")) {
     const { testEcsPayrollInBrowser } =
       await import("./ecs-payroll.browser.mjs");
+    const largeRoster = Array.from({ length: 1000 }, (_, index) => ({
+      staffId: `LARGE-${String(index + 1).padStart(4, "0")}`,
+      fullName: `Large roster staff ${index + 1}`,
+      position: "Technician",
+      department: "",
+      projectCode: "",
+    }));
+    const {
+      rows: [{ id: largeRosterCycleId }],
+    } = await pool.query(
+      `INSERT INTO ecs_payroll_cycles
+        (contract_number, contract_name, project_code, period, config, state, created_by)
+       SELECT contract_number, contract_name, project_code, '2025-10', config,
+         jsonb_set(state - 'processingRuns', '{roster}', $2::jsonb), created_by
+       FROM ecs_payroll_cycles WHERE id = $1
+       RETURNING id`,
+      [payslipCycle.id, JSON.stringify(largeRoster)],
+    );
     await testEcsPayrollInBrowser(origin, cookies[1], {
       payslipCycleId: payslipCycle.id,
+      largeRosterCycleId,
     });
     assert.deepEqual(await call(cyclePath), closedWorkspace);
     assert.deepEqual(

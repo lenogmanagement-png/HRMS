@@ -24,7 +24,7 @@ async function waitFor(check, description) {
 export async function testEcsPayrollInBrowser(
   api,
   session,
-  { manualOnly = false, payslipCycleId } = {},
+  { manualOnly = false, payslipCycleId, largeRosterCycleId } = {},
 ) {
   const { preview } = await import(require.resolve("vite"));
   const dir = await mkdtemp(`${tmpdir()}/ecs-master-browser-`);
@@ -130,10 +130,10 @@ export async function testEcsPayrollInBrowser(
       })()`),
         label,
       );
-    async function setField(selector, value) {
+    async function setField(selector, value, scope = '[role="dialog"]') {
       assert.ok(
         await evaluate(`(() => {
-        const field = document.querySelector(${JSON.stringify(`[role="dialog"] ${selector}`)});
+        const field = document.querySelector(${JSON.stringify(`${scope} ${selector}`)});
         if (!field) return false;
         const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set;
         setter.call(field, ${JSON.stringify(value)});
@@ -456,6 +456,30 @@ export async function testEcsPayrollInBrowser(
     )`);
     await waitFor(pendingRow, "the amber Pending badge and saved roster remarks");
     await hasText("1 · 100%");
+    const statusFilter = 'select[aria-label="Status Filter"]';
+    const rowCount = (scope) =>
+      evaluate(`document.querySelectorAll(${JSON.stringify(`${scope} tbody tr`)}).length`);
+    const selectedStatus = (scope) =>
+      evaluate(`document.querySelector(${JSON.stringify(`${scope} ${statusFilter}`)}).value`);
+    const preSummary = () =>
+      evaluate('document.querySelector("#pre .tabular-nums").parentElement.parentElement.textContent');
+    const summary = await preSummary();
+    await setField(statusFilter, "Pending", "#pre");
+    await setField('input[type="search"]', "absent from workbook", "#pre");
+    assert.equal(await rowCount("#pre"), 1);
+    await setField('input[type="search"]', "absent from workbook", "#processing");
+    await setField(statusFilter, "Received", "#processing");
+    assert.equal(await rowCount("#processing"), 0);
+    assert.equal(await rowCount("#pre"), 1);
+    assert.equal(await selectedStatus("#pre"), "Pending");
+    await setField(statusFilter, "Overdue", "#pre");
+    assert.equal(await rowCount("#pre"), 0);
+    assert.equal(await preSummary(), summary);
+    await click("Reset Filters", "#pre button");
+    assert.equal(await rowCount("#pre"), 1);
+    assert.equal(await selectedStatus("#pre"), "");
+    assert.equal(await selectedStatus("#processing"), "Received");
+    console.log("PASS: Chromium combines search and status, keeps stage filters independent, and preserves full-roster summary figures.");
     const timeOrigin = await evaluate("performance.timeOrigin");
     await command("Page.reload");
     await waitFor(async () =>
@@ -500,6 +524,14 @@ export async function testEcsPayrollInBrowser(
       );
       await hasText("1 of 3 generated");
       await savePayslips();
+      await setField(statusFilter, "Generated", checklist);
+      await setField('input[type="search"]', "roster coordinator", checklist);
+      assert.equal(await rowCount(checklist), 1);
+      await setField('input[type="search"]', "PAY-B", checklist);
+      assert.equal(await rowCount(checklist), 0);
+      await hasText("1 of 3 generated");
+      await click("Reset Filters", `${checklist} button`);
+      assert.equal(await rowCount(checklist), 3);
       const selectAll = `${checklist} [aria-label="Toggle all generated payslips for contract PAYSLIP-CHECK"]`;
       assert.equal(
         await evaluate(
@@ -516,6 +548,50 @@ export async function testEcsPayrollInBrowser(
       console.log(
         "PASS: Chromium confirms an individual payslip, ticks the full contract roster, and reloads the saved checklist.",
       );
+    }
+    if (largeRosterCycleId) {
+      await command("Page.navigate", {
+        url: `${origin}${ecsPath}/cycle/${largeRosterCycleId}`,
+      });
+      await hasText("Large roster staff 1");
+      assert.equal(await rowCount("#pre"), 50);
+      await click("Next page", "#pre button");
+      assert.equal(
+        await evaluate('document.querySelector("#pre tbody tr td").textContent'),
+        "LARGE-0051",
+      );
+      await setField('input[type="search"]', "LARGE-1000", "#pre");
+      assert.equal(await rowCount("#pre"), 1);
+      assert.equal(await rowCount("#processing"), 50);
+      assert.equal(await rowCount("#post"), 50);
+      await click("Reset Filters", "#pre button");
+      assert.equal(
+        await evaluate('document.querySelector("#pre tbody tr td").textContent'),
+        "LARGE-0001",
+      );
+      for (const width of [1280, 390]) {
+        await command("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 900,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        for (const scope of ["#pre", "#processing", "#post"]) {
+          await waitFor(
+            () => evaluate(`(() => {
+              const root = document.querySelector(${JSON.stringify(scope)});
+              const search = root.querySelector('input[type="search"]').getBoundingClientRect();
+              const status = root.querySelector(${JSON.stringify(statusFilter)}).getBoundingClientRect();
+              return innerWidth === ${width} && (${width} === 390
+                ? status.top >= search.bottom && Math.abs(status.left - search.left) < 1
+                : status.left >= search.right && Math.abs(status.top - search.top) < 1);
+            })()`),
+            `${scope} filter layout at ${width}px`,
+          );
+        }
+      }
+      assert.deepEqual(browserErrors, []);
+      console.log("PASS: Chromium paginates a 1,000-person roster, searches across pages, and verifies desktop and mobile controls in all three stages.");
     }
   } finally {
     socket?.close();
