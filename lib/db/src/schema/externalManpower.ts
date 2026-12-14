@@ -1,6 +1,7 @@
 import {
   boolean,
   check,
+  jsonb,
   primaryKey,
   date,
   index,
@@ -16,6 +17,8 @@ import type {
   SubmissionStatus,
   ContractTerm,
   ManpowerLevel,
+  ManpowerEventAction,
+  TerminationReason,
 } from "../external-manpower";
 import { usersTable } from "./users";
 
@@ -64,6 +67,16 @@ export const externalManpowerTable = pgTable(
     // ODOS placement ids this person was copied from in the one-time import.
     // Set only by that import and echoed to ODOS so it links exactly.
     odosManpowerIds: integer("odos_manpower_ids").array().notNull().default([]),
+    // Termination (2026-12-14): a person is terminated, not deleted. All
+    // null while employed; see TERMINATION_REASONS in ../external-manpower.
+    lastWorkingDay: date("last_working_day"),
+    terminationReason: text("termination_reason").$type<TerminationReason>(),
+    terminationNote: text("termination_note").notNull().default(""),
+    terminatedBy: integer("terminated_by").references(() => usersTable.id),
+    terminatedAt: timestamp("terminated_at", { withTimezone: true }),
+    // Start of the current engagement after a rehire. ODOS leaves placements
+    // that ended on or before it Inactive.
+    rehiredOn: date("rehired_on"),
     version: integer("version").notNull().default(1),
     createdBy: integer("created_by").references(() => usersTable.id),
     updatedBy: integer("updated_by").references(() => usersTable.id),
@@ -132,4 +145,30 @@ export const externalContractPlacementsTable = pgTable(
     primaryKey({ columns: [t.contractId, t.odosManpowerId] }),
     index("external_contract_placements_manpower_idx").on(t.odosManpowerId),
   ],
+);
+
+/**
+ * Every termination, edit, undo, rehire and delete of an external manpower
+ * record. Append only: a trigger (lib/manpowerEvents.ts and migration
+ * 20261214) refuses UPDATE and DELETE. No foreign key to the person, so the
+ * history of a deleted record stays readable; `person_name` keeps who it was.
+ */
+export const externalManpowerEventsTable = pgTable(
+  "external_manpower_events",
+  {
+    id: serial("id").primaryKey(),
+    manpowerId: integer("manpower_id").notNull(),
+    personName: text("person_name").notNull(),
+    action: text("action").$type<ManpowerEventAction>().notNull(),
+    reason: text("reason").notNull().default(""),
+    note: text("note").notNull().default(""),
+    before: jsonb("before").$type<Record<string, unknown>>(),
+    after: jsonb("after").$type<Record<string, unknown>>(),
+    actorId: integer("actor_id"),
+    actorName: text("actor_name").notNull().default(""),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [index("external_manpower_events_person_idx").on(t.manpowerId, t.createdAt)],
 );

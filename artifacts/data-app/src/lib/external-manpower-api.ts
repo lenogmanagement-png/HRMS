@@ -1,6 +1,8 @@
 import { documentSubmissionDataSchema } from "@workspace/db/external-manpower";
 import type {
   OdosImportResult,
+  ManpowerEvent,
+  TerminationReason,
   ExternalManpower,
   ExternalManpowerData,
   ExternalManpowerInput,
@@ -8,6 +10,8 @@ import type {
   ProjectLocationInput,
 } from "@workspace/db/external-manpower";
 export type {
+  ManpowerEvent,
+  TerminationReason,
   ExternalManpower,
   ExternalManpowerData,
   ExternalManpowerInput,
@@ -30,22 +34,80 @@ async function request<T>(
   if (response.status === 204) return undefined as T;
   const result = await response.json().catch(() => null);
   if (!response.ok)
-    throw new Error(result?.error || `Request failed (${response.status}).`);
+    throw new ApiError(
+      result?.error || `Request failed (${response.status}).`,
+      response.status,
+      typeof result?.code === "string" ? result.code : null,
+      typeof result?.matchId === "number" ? result.matchId : null,
+    );
   return result as T;
+}
+
+/** A refused request, with the server's reason code when it sent one. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string | null,
+    readonly matchId: number | null,
+  ) {
+    super(message);
+  }
 }
 export const fetchExternalManpower = () => request<ExternalManpowerData>("");
 export const saveExternalManpower = (
   input: ExternalManpowerInput,
   existing?: ExternalManpower,
+  allowDuplicateIc = false,
 ) =>
   existing
     ? request<ExternalManpower>(`/manpower/${existing.id}`, "PUT", {
         input,
         version: existing.version,
       })
-    : request<ExternalManpower>("/manpower", "POST", input);
-export const deleteExternalManpower = (p: ExternalManpower) =>
-  request<void>(`/manpower/${p.id}?version=${p.version}`, "DELETE");
+    : request<ExternalManpower>(
+        `/manpower${allowDuplicateIc ? "?allowDuplicateIc=1" : ""}`,
+        "POST",
+        input,
+      );
+/** Super admins only, for a record created by mistake. */
+export const deleteExternalManpower = (p: ExternalManpower, reason: string) =>
+  request<void>(`/manpower/${p.id}`, "DELETE", { version: p.version, reason });
+
+export interface TerminationInput {
+  lastWorkingDay: string;
+  reason: TerminationReason;
+  note: string;
+}
+/** Terminate one or many people with the same date and reason. */
+export const terminateManpower = (
+  people: Pick<ExternalManpower, "id" | "version">[],
+  input: TerminationInput,
+) =>
+  request<{ manpower: ExternalManpower[] }>("/manpower/terminate", "POST", {
+    people: people.map((p) => ({ id: p.id, version: p.version })),
+    ...input,
+  });
+export const editTermination = (p: ExternalManpower, input: TerminationInput) =>
+  request<ExternalManpower>(`/manpower/${p.id}/termination`, "PUT", {
+    version: p.version,
+    ...input,
+  });
+export const undoTermination = (p: ExternalManpower, reason: string) =>
+  request<ExternalManpower>(`/manpower/${p.id}/termination/undo`, "POST", {
+    version: p.version,
+    reason,
+  });
+export const rehireManpower = (
+  p: ExternalManpower,
+  input: { startDate: string; contractEndDate: string | null; note: string },
+) =>
+  request<ExternalManpower>(`/manpower/${p.id}/rehire`, "POST", {
+    version: p.version,
+    ...input,
+  });
+export const fetchManpowerHistory = (id: number) =>
+  request<ManpowerEvent[]>(`/manpower/${id}/history`);
 export const saveProjectLocation = (
   input: ProjectLocationInput,
   existing?: ProjectLocation,

@@ -216,6 +216,13 @@ export const PLAYS = {
       await labelled(p, dlg, /^Contract End Date/).fill(localDate(182));
       await dlg.getByRole("button", { name: "Save" }).click();
     },
+    "open-terminate": (p) => p.getByRole("button", { name: "Terminate DEMO Faizal Rahim" }).click(),
+    "save-terminate": async (p) => {
+      const dlg = p.getByRole("dialog");
+      await labelled(p, dlg, /^Last working day/).fill(localDate(20));
+      await labelled(p, dlg, /^Reason/).selectOption("resignation");
+      await dlg.getByRole("button", { name: /^Terminate$/ }).click();
+    },
     expiring: (p) => p.getByRole("tab", { name: /Expiring Soon/ }).click(),
     "open-tracker": (p) => nav(p, "/hr-administration/external/document-submissions", "HR Administration", "External Administration"),
     "mark-received": async (p) => {

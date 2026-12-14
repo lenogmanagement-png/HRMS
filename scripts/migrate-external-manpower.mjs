@@ -20,6 +20,7 @@ try {
     "20261103_document_submissions.sql",
     "20261103_document_submission_status.sql",
     "20261103_external_contracts.sql",
+    "20261214_external_manpower_termination.sql",
   ]) {
     await client.query(
       await readFile(
