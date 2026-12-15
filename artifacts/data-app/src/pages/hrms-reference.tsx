@@ -24,6 +24,7 @@ import {
 } from "@/lib/hrms-import-columns";
 import {
   listDepartments,
+  listEmployees,
   listSubDepartments,
   listGrades,
   createDepartment,
@@ -73,6 +74,26 @@ export default function HrmsReferencePage() {
     queryKey: ["hrms-departments"],
     queryFn: listDepartments,
   });
+  // Senior leaders (G1 to G4) a department can report to on the chart.
+  const { data: employees } = useQuery({
+    queryKey: ["hrms-employees"],
+    queryFn: () => listEmployees(),
+  });
+  const leaders = useMemo(
+    () =>
+      (employees ?? [])
+        .filter((e) => {
+          const m = /^G(\d+)$/i.exec(e.gradeCode ?? "");
+          return m && Number(m[1]) <= 4;
+        })
+        .sort(
+          (a, b) =>
+            (a.gradeCode ?? "").localeCompare(b.gradeCode ?? "", undefined, {
+              numeric: true,
+            }) || a.fullName.localeCompare(b.fullName),
+        ),
+    [employees],
+  );
   const { data: subDepartments } = useQuery({
     queryKey: ["hrms-sub-departments"],
     queryFn: () => listSubDepartments(),
@@ -407,6 +428,36 @@ export default function HrmsReferencePage() {
                         editDept.mutate({ id: d.id, input: { name } });
                     }}
                   />
+                  <select
+                    aria-label={`${d.name} reports to on the organisation chart`}
+                    title="Organisation chart: the leader this department reports to"
+                    className="h-8 w-56 shrink-0 rounded-md border bg-background px-2 text-[11px]"
+                    value={d.reportsToEmployeeId ?? ""}
+                    onChange={(e) =>
+                      editDept.mutate({
+                        id: d.id,
+                        input: {
+                          reportsToEmployeeId: e.target.value
+                            ? Number(e.target.value)
+                            : null,
+                        },
+                      })
+                    }
+                  >
+                    <option value="">Reports to: automatic</option>
+                    {leaders.map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.gradeCode} · {e.position ?? "No title"} ·{" "}
+                        {e.fullName}
+                      </option>
+                    ))}
+                    {d.reportsToEmployeeId &&
+                      !leaders.some((e) => e.id === d.reportsToEmployeeId) && (
+                        <option value={d.reportsToEmployeeId}>
+                          Employee #{d.reportsToEmployeeId}
+                        </option>
+                      )}
+                  </select>
                   <Button
                     size="sm"
                     variant={d.active ? "outline" : "secondary"}
@@ -427,7 +478,9 @@ export default function HrmsReferencePage() {
               <p className="text-[10px] text-muted-foreground">
                 Departments are retired, never deleted — employees, requests and
                 survey responses point at them, and past records must keep
-                reading correctly.
+                reading correctly. "Reports to" sets who the department hangs
+                under on the organisation chart; automatic picks a G1 to G4
+                leader whose job title names the department, else the CEO.
               </p>
               {mayImport && (
                 <Button

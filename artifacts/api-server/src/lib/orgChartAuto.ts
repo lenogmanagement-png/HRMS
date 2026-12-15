@@ -12,8 +12,12 @@ import { NEEDS_PLACEMENT_ID, gradeRank } from "@workspace/db/org-chart";
  *      Assistant Manager or Manager of their team, not straight under the HOD);
  *   2. otherwise the next grade up among the department's own roles (no sub
  *      department, such as the HOD), then anywhere in the department;
- *   3. otherwise the next grade up among company wide staff (no department);
- *   4. otherwise the next grade up anywhere.
+ *   3. the top of a department never crosses into another department. It goes
+ *      to the leader that department reports to: the one HR set on the
+ *      department (Reference Lists), otherwise a senior leader (G1 to G4)
+ *      whose job title names the department ("Chief Operation Officer" for
+ *      Operation, "Chief Financial Officer" for Finance);
+ *   4. otherwise the most senior person in the company (the CEO).
  *
  * When several people tie for that place (same grade, same group), the first
  * is the parent and the rest are `coParentIds`: the chart joins them with a
@@ -37,10 +41,31 @@ const bySeniority = (a: Person, b: Person) =>
   Number(b.saved) - Number(a.saved) ||
   a.employee.id - b.employee.id;
 
+export type DepartmentLeader = {
+  id: number;
+  name: string;
+  reportsToEmployeeId?: number | null;
+};
+
+/** "Sales & Marketing" → ["sales", "market"]: words of 4+ letters, cut to 6. */
+export function departmentStems(name: string) {
+  return (name.toLocaleLowerCase().match(/\p{L}+/gu) ?? [])
+    .filter((w) => w.length >= 4 && w !== "department")
+    .map((w) => w.slice(0, 6));
+}
+/** True when a job title names the department: a title word starts with a stem. */
+export function titleNamesDepartment(title: string | null, name: string) {
+  const words = (title ?? "").toLocaleLowerCase().match(/\p{L}+/gu) ?? [];
+  return departmentStems(name).some((stem) =>
+    words.some((w) => w.startsWith(stem)),
+  );
+}
+
 export function autoPlacedNodes(
   official: OrgNode[],
   employees: OrgEmployee[],
   heldForReview: Set<number> = new Set(),
+  departments: DepartmentLeader[] = [],
 ): OrgNode[] {
   const shown = new Set(official.flatMap((n) => n.occupants.map((e) => e.id)));
   const people: Person[] = official.flatMap((n) =>
@@ -100,10 +125,27 @@ export function autoPlacedNodes(
       e.departmentId !== null
         ? above.filter((q) => q.employee.departmentId === e.departmentId)
         : [],
-      above.filter((q) => q.employee.departmentId === null),
-      above,
     ];
-    const group = groups.find((g) => g.length);
+    let group = groups.find((g) => g.length);
+    if (!group) {
+      // Top of the department: its own leader, never another department.
+      const dept = departments.find((d) => d.id === e.departmentId);
+      const set = dept?.reportsToEmployeeId
+        ? above.filter((q) => q.employee.id === dept.reportsToEmployeeId)
+        : [];
+      const named = dept
+        ? above.filter(
+            (q) =>
+              q.rank! <= COMPANY_WIDE_GRADE &&
+              q.employee.departmentId !== e.departmentId &&
+              titleNamesDepartment(q.employee.position, dept.name),
+          )
+        : [];
+      const top = above.length ? Math.min(...above.map((q) => q.rank!)) : 0;
+      group = [set, named, above.filter((q) => q.rank === top)].find(
+        (g) => g.length,
+      );
+    }
     if (!group) return [];
     // The nearest grade above: the person's own line manager level.
     const top = Math.max(...group.map((q) => q.rank!));
