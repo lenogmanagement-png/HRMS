@@ -225,6 +225,18 @@ router.patch("/hrms/departments/:id", async (req, res): Promise<void> => {
     res.status(400).json({ error: parsed.error.message });
     return;
   }
+  // Organisation chart leader: must be a current (not exited) employee.
+  const leaderId = parsed.data.reportsToEmployeeId;
+  if (leaderId != null && leaderId !== existing.reportsToEmployeeId) {
+    const [leader] = await db
+      .select({ id: employeesTable.id, exitDate: employeesTable.exitDate })
+      .from(employeesTable)
+      .where(eq(employeesTable.id, leaderId));
+    if (!leader || leader.exitDate) {
+      res.status(400).json({ error: "Choose a current employee as the department's leader." });
+      return;
+    }
+  }
   try {
     const [updated] = await db
       .update(hrmsDepartmentsTable)

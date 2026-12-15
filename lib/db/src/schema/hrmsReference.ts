@@ -24,6 +24,14 @@ export const hrmsDepartmentsTable = pgTable("hrms_departments", {
   // Display order in charts/dropdowns; HR controls it without a code change.
   sortOrder: integer("sort_order").notNull().default(0),
   active: integer("active").notNull().default(1),
+  /**
+   * The senior leader (an employee, usually a C-level) this department
+   * reports to on the organisation chart. Null: the chart matches a C-level
+   * whose job title names the department, otherwise the CEO. Additive and
+   * nullable; checked in the API rather than by a foreign key, because the
+   * employees schema already imports this file.
+   */
+  reportsToEmployeeId: integer("reports_to_employee_id"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
