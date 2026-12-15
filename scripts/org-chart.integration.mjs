@@ -97,7 +97,7 @@ try {
   globalThis.__orgQaPool = pool;
   const built = await require("esbuild").build({
     stdin: {
-      contents: `export {default as app} from './artifacts/api-server/src/app';export * as schema from './lib/db/src/schema';export {createSession} from './lib/db/src/auth/session';export * as domain from './artifacts/api-server/src/lib/orgChart';export * as reference from './artifacts/api-server/src/lib/orgChartReference';export * as layout from './artifacts/data-app/src/lib/org-chart-layout';export {pdfTiles} from './artifacts/data-app/src/lib/org-chart-export';export * as hrmsApi from './artifacts/data-app/src/lib/hrms-api';export * as orgApi from './artifacts/data-app/src/lib/org-chart-api';export {queryClient} from './artifacts/data-app/src/lib/query-client';`,
+      contents: `export {default as app} from './artifacts/api-server/src/app';export * as schema from './lib/db/src/schema';export {createSession} from './lib/db/src/auth/session';export * as domain from './artifacts/api-server/src/lib/orgChart';export * as reference from './artifacts/api-server/src/lib/orgChartReference';export * as layout from './artifacts/data-app/src/lib/org-chart-layout';export {onePageLayout} from './artifacts/data-app/src/lib/org-chart-export';export * as hrmsApi from './artifacts/data-app/src/lib/hrms-api';export * as orgApi from './artifacts/data-app/src/lib/org-chart-api';export {queryClient} from './artifacts/data-app/src/lib/query-client';`,
       resolveDir: root,
       loader: "ts",
     },
@@ -253,6 +253,10 @@ try {
       },
     );
     const result = await response.json();
+    // These checks cover the saved structure. Directory staff placed
+    // automatically on read (autoPlaced) have their own tests.
+    if (Array.isArray(result?.positions))
+      result.positions = result.positions.filter((p) => !p.autoPlaced);
     assert.equal(
       response.status,
       expected,
@@ -1185,36 +1189,18 @@ try {
                 b.y + b.height <= a.y,
               "Compact cards never overlap",
             );
-      const compactTiles = m.pdfTiles(compact);
-      check(
-        new Set(compactTiles.flatMap((t) => t.nodes.map((n) => n.node.id)))
-          .size === 78,
-        "All adaptive Compact cards appear whole on PDF pages",
-      );
-      for (const tile of compactTiles)
-        for (const n of tile.nodes)
-          check(
-            n.x >= tile.left &&
-              n.x + compact.cardWidth <= tile.left + tile.width &&
-              n.y >= tile.top &&
-              n.y + n.height <= tile.top + tile.height,
-            "Compact PDF cards are not clipped",
-          );
-      const tiles = m.pdfTiles(layout),
-        covered = new Set(tiles.flatMap((t) => t.nodes.map((n) => n.node.id)));
-      check(
-        covered.size === 78,
-        "every position appears whole on at least one PDF sheet",
-      );
-      for (const tile of tiles)
-        for (const node of tile.nodes)
-          check(
-            node.x >= tile.left &&
-              node.x + m.layout.CARD_WIDTH <= tile.left + tile.width &&
-              node.y >= tile.top &&
-              node.y + node.height <= tile.top + tile.height,
-            "PDF sheets never cut through cards",
-          );
+      // The PDF is one landscape vector page holding the whole chart.
+      for (const chart of [compact, layout]) {
+        const page = m.onePageLayout(chart.width, chart.height);
+        check(
+          page.width >= page.height &&
+            page.width <= 14_400 &&
+            page.x >= page.margin - 0.01 &&
+            page.x + page.contentWidth <= page.width - page.margin + 0.01 &&
+            page.y + page.contentHeight <= page.height - page.margin + 0.01,
+          "the whole chart fits on one landscape PDF page",
+        );
+      }
       for (const a of layout.nodes)
         for (const b of layout.nodes)
           if (a !== b)

@@ -1,67 +1,5 @@
 import { malaysiaToday } from "@workspace/db/calendar";
-import {
-  CARD_WIDTH,
-  lines,
-  chartSvg,
-  type OrgLayout,
-} from "./org-chart-layout";
-export function pdfTiles(layout: OrgLayout) {
-  const tileWidth = 1600,
-    stride = 1280;
-  const levels = [...new Set(layout.nodes.map((n) => n.y))].sort(
-    (a, b) => a - b,
-  );
-  const bands: { top: number; height: number }[] = [];
-  if (layout.density === "compact") {
-    // Leaf stacks have interleaved row heights. Overlap vertical tiles by the
-    // tallest card so every card is whole on at least one readable PDF page.
-    const tallest = Math.max(...layout.nodes.map((n) => n.height), 0);
-    const tileHeight = Math.max(1000, tallest + 80),
-      strideY = tileHeight - tallest - 32;
-    for (let top = 0; top < layout.height; top += strideY)
-      bands.push({ top, height: Math.min(tileHeight, layout.height - top) });
-  } else {
-    let top = 0,
-      bottom = 0;
-    for (const y of levels) {
-      const rowBottom = Math.max(
-        ...layout.nodes.filter((n) => n.y === y).map((n) => n.y + n.height),
-      );
-      if (rowBottom - top > 1000 && bottom > top) {
-        const boundary = y - 32;
-        bands.push({ top, height: boundary - top });
-        top = boundary;
-      }
-      bottom = rowBottom;
-    }
-    bands.push({ top, height: layout.height - top });
-  }
-  const columns = Math.max(1, Math.ceil((layout.width - 320) / stride));
-  return bands.flatMap((band, row) =>
-    Array.from({ length: columns }, (_, col) => {
-      const left = col * stride;
-      // Overlapping columns ensure each card fits completely on at least one
-      // sheet. Omit partial cards instead of cutting through names or photos.
-      const nodes = layout.nodes.filter(
-        (n) =>
-          n.x >= left &&
-          n.x + (layout.cardWidth ?? CARD_WIDTH) <= left + tileWidth &&
-          n.y >= band.top &&
-          n.y + n.height <= band.top + band.height,
-      );
-      return {
-        ...band,
-        left,
-        width: tileWidth,
-        row,
-        col,
-        rows: bands.length,
-        columns,
-        nodes,
-      };
-    }).filter((tile) => tile.nodes.length),
-  );
-}
+import { lines, chartSvg, type OrgLayout } from "./org-chart-layout";
 async function raster(svg: string, width: number, height: number) {
   const url = URL.createObjectURL(
     new Blob([svg], { type: "image/svg+xml;charset=utf-8" }),
@@ -140,7 +78,7 @@ export async function exportOrgChart(
     );
     if (scale < 0.5)
       throw new Error(
-        "This chart is too large for a readable PNG. Select a department or export a multipage PDF.",
+        "This chart is too large for a readable PNG. Select a department or export the PDF, which fits the whole chart on one page.",
       );
     const canvas = await raster(
       svg,
@@ -156,59 +94,124 @@ export async function exportOrgChart(
     download(blob, file + ".png");
     return;
   }
-  const { jsPDF } = await import("jspdf");
+  const doc = await vectorPdf(
+    svg,
+    layout.width,
+    layout.height,
+    reference
+      ? "LENOG · Reference Structure — Not Yet Approved"
+      : "LENOG · Company Organisation Chart",
+    `${label.slice(0, 160)} · ${malaysiaToday()}`,
+  );
+  doc.save(file + ".pdf");
+}
+
+/** Points per chart pixel (CSS pixels are 0.75 pt). */
+const PT_PER_PX = 0.75;
+/** PDF viewers refuse pages longer than 200 inches (14,400 pt) on a side. */
+const MAX_PAGE_PT = 14_400;
+/** Never smaller than A3 landscape, so a small chart still prints normally. */
+const A3_LANDSCAPE = { width: 1190.55, height: 841.89 };
+
+/**
+ * Size of the single landscape page: the whole chart at full size, with a
+ * header, padded to at least A3 landscape and to a landscape shape, and scaled
+ * down only when the chart is wider than a PDF page may be.
+ */
+export function onePageLayout(chartWidth: number, chartHeight: number) {
+  const margin = 24,
+    header = 40;
+  // Largest landscape page: MAX_PAGE_PT wide and MAX_PAGE_PT / √2 high.
+  const maxContentWidth = MAX_PAGE_PT - margin * 2,
+    maxContentHeight = MAX_PAGE_PT / Math.SQRT2 - margin * 2 - header;
+  const scale = Math.min(
+    1,
+    maxContentWidth / (chartWidth * PT_PER_PX),
+    maxContentHeight / (chartHeight * PT_PER_PX),
+  );
+  const contentWidth = chartWidth * PT_PER_PX * scale,
+    contentHeight = chartHeight * PT_PER_PX * scale;
+  const height = Math.max(
+    A3_LANDSCAPE.height,
+    contentHeight + margin * 2 + header,
+  );
+  // Landscape: a tall chart gets a wider page instead of a portrait one.
+  const width = Math.max(
+    A3_LANDSCAPE.width,
+    contentWidth + margin * 2,
+    height * Math.SQRT2,
+  );
+  return {
+    width,
+    height,
+    margin,
+    header,
+    scale,
+    x: (width - contentWidth) / 2,
+    y: margin + header,
+    contentWidth,
+    contentHeight,
+  };
+}
+
+/**
+ * The whole chart as vector drawing on one landscape page: text and lines stay
+ * sharp at any zoom, and names can be searched and copied.
+ */
+async function vectorPdf(
+  svg: string,
+  chartWidth: number,
+  chartHeight: number,
+  title: string,
+  subtitle: string,
+) {
+  const [{ jsPDF }] = await Promise.all([
+    import("jspdf"),
+    import("svg2pdf.js"),
+  ]);
+  const page = onePageLayout(chartWidth, chartHeight);
   const doc = new jsPDF({
     orientation: "landscape",
-    unit: "mm",
-    format: "a3",
+    unit: "pt",
+    format: [page.width, page.height],
     compress: true,
   });
-  const tiles = pdfTiles(layout);
-  if (tiles.length > 200)
-    throw new Error("Select a department to export fewer than 200 pages");
-  let page = 0;
-  for (const tile of tiles) {
-    if (page++) doc.addPage();
-    doc.setFontSize(12);
-    doc.text(
-      reference
-        ? "LENOG · Reference Structure — Not Yet Approved"
-        : "LENOG · Company Organisation Chart",
-      10,
-      10,
-    );
-    doc.setFontSize(8);
-    doc.text(
-      `${label.slice(0, 100)} · ${new Date().toISOString()} · row ${tile.row + 1}/${tile.rows}, column ${tile.col + 1}/${tile.columns}`,
-      10,
-      16,
-    );
-    if (tile.width * tile.height > 32_000_000 || tile.height > 16000)
-      throw new Error(
-        "This position contains too many occupants for one PDF sheet. Export a smaller structure.",
-      );
-    const pageSvg = chartSvg(
-      { ...layout, nodes: tile.nodes },
-      new Set(),
-      false,
-      { label },
-    ).replace(
-      /width="[^"]+" height="[^"]+" viewBox="[^"]+"/,
-      `width="${tile.width}" height="${tile.height}" viewBox="${tile.left} ${tile.top} ${tile.width} ${tile.height}"`,
-    );
-    const canvas = await raster(pageSvg, tile.width, tile.height);
-    const width = Math.min(400, (250 * tile.width) / tile.height),
-      height = (width * tile.height) / tile.width;
-    doc.addImage(
-      canvas.toDataURL("image/png"),
-      "PNG",
-      10,
-      22,
-      width,
-      height,
-      undefined,
-      "FAST",
-    );
+  doc.setProperties({ title, subject: subtitle, creator: "LENOG HRMS" });
+  doc.setFillColor("#f4f8f6");
+  doc.rect(0, 0, page.width, page.height, "F");
+  doc.setTextColor("#123d32");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(16);
+  doc.text(title, page.margin, page.margin + 14);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10);
+  doc.setTextColor("#526d64");
+  doc.text(subtitle, page.margin, page.margin + 30);
+  // The PDF has Helvetica regular and bold only. Match what browsers draw for
+  // Arial (500 regular, 600 bold) instead of falling back to a serif face.
+  const pdfSvg = svg.replace(/font-weight="(\d+)"/g, (_, w: string) =>
+    Number(w) >= 600 ? 'font-weight="bold"' : 'font-weight="normal"',
+  );
+  const element = new DOMParser().parseFromString(
+    pdfSvg,
+    "image/svg+xml",
+  ).documentElement;
+  if (element.nodeName !== "svg") throw new Error("PDF generation failed");
+  // svg2pdf measures text through the live document, so attach it off screen.
+  const holder = document.createElement("div");
+  holder.style.cssText =
+    "position:fixed;left:-100000px;top:0;visibility:hidden";
+  holder.appendChild(document.importNode(element, true));
+  document.body.appendChild(holder);
+  try {
+    await doc.svg(holder.firstElementChild as Element, {
+      x: page.x,
+      y: page.y,
+      width: page.contentWidth,
+      height: page.contentHeight,
+    });
+  } finally {
+    holder.remove();
   }
-  doc.save(file + ".pdf");
+  return doc;
 }
