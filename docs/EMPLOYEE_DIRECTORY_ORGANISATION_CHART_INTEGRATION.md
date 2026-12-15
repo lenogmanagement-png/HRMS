@@ -6,6 +6,7 @@
 2. **Every active Directory employee appears.** An employee with no saved position is shown under the next grade up in their sub department, then the department's own roles (such as the HOD), then the department, then company wide staff. People tied for that place are joined by a dashed bridge and HR picks one. No grade, or no department below G4, goes under **Needs placement**. Nothing is written by this; it is computed on each read (`artifacts/api-server/src/lib/orgChartAuto.ts`).
 3. **HR Admin edits from the card** (title and Reports to). The change saves at once as a change set that is approved in the same step, because the Directory record is already HR approved. Auto placed managers above the chosen one are saved with it. Only HR sees the "Reporting line set automatically" and "possible managers" hints. Code: `artifacts/data-app/src/lib/org-chart-placement.ts` and `components/org-chart-placement.tsx`.
 4. Tests: `node --test scripts/org-chart-grade-layout.test.mjs` (no database).
+5. **Departments never cross.** The top of a department goes to the leader it reports to: `hrms_departments.reports_to_employee_id` (additive, nullable; set in Reference Lists → Departments), otherwise a G1 to G4 leader whose job title names the department ("Chief Operation Officer" for Operation, "Deputy Chief Financial Officer" for Finance), otherwise the CEO.
 
 
 ## Final adaptive Compact optimization — 12 November 2026

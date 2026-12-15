@@ -138,9 +138,16 @@ async function state(tx: Tx) {
     .from(employeesTable)
     .innerJoin(hrmsGradesTable, eq(employeesTable.gradeId, hrmsGradesTable.id));
   const grades = new Map(gradeRows.map((g) => [g.id, g.code]));
-  const departments = await tx
-    .select({ id: hrmsDepartmentsTable.id, name: hrmsDepartmentsTable.name })
+  const departmentRows = await tx
+    .select({
+      id: hrmsDepartmentsTable.id,
+      name: hrmsDepartmentsTable.name,
+      reportsToEmployeeId: hrmsDepartmentsTable.reportsToEmployeeId,
+    })
     .from(hrmsDepartmentsTable);
+  // `departments` keeps its { id, name } shape (it feeds the matching
+  // fingerprint and the chart response); leaders travel separately.
+  const departments = departmentRows.map(({ id, name }) => ({ id, name }));
   const subDepartments = await tx
     .select({
       id: hrmsSubDepartmentsTable.id,
@@ -178,6 +185,7 @@ async function state(tx: Tx) {
     employees,
     grades,
     departments,
+    departmentLeaders: departmentRows,
     subDepartments,
     version: r[0].version,
   };
@@ -290,6 +298,7 @@ router.get(
           official,
           s.employees.map((e) => employeeView(s, e)),
           held,
+          s.departmentLeaders,
         ),
       ],
       departments: s.departments,

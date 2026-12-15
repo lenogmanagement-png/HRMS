@@ -78,6 +78,8 @@ export interface HrmsDepartment {
   name: string;
   sortOrder: number;
   active: number;
+  /** Organisation chart: the leader this department reports to. */
+  reportsToEmployeeId?: number | null;
 }
 
 export interface HrmsSubDepartment {
@@ -480,7 +482,12 @@ export function createDepartment(
 
 export function updateDepartment(
   id: number,
-  input: Partial<{ name: string; sortOrder: number; active: number }>,
+  input: Partial<{
+    name: string;
+    sortOrder: number;
+    active: number;
+    reportsToEmployeeId: number | null;
+  }>,
 ): Promise<HrmsDepartment> {
   return request<HrmsDepartment>(`/api/hrms/departments/${id}`, {
     method: "PATCH",

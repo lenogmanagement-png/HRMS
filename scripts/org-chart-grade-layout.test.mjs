@@ -10,7 +10,7 @@ const built = await require("esbuild").build({
   stdin: {
     contents: `export * from './artifacts/data-app/src/lib/org-chart-layout';
 export * from './artifacts/data-app/src/lib/org-chart-placement';
-export { autoPlacedNodes } from './artifacts/api-server/src/lib/orgChartAuto';
+export { autoPlacedNodes, titleNamesDepartment } from './artifacts/api-server/src/lib/orgChartAuto';
 export { proposedState, validateStructure } from './artifacts/api-server/src/lib/orgChart';`,
     resolveDir: process.cwd(),
     loader: "ts",
@@ -93,7 +93,11 @@ test("every active Directory employee is placed by department and grade", () => 
   assert.equal(by(10), undefined, "inactive staff stay off");
   assert.equal(by(11), undefined, "capacity review stays with HR");
   assert.equal(by(1), undefined, "already on a saved position");
-  assert.equal(by(2).parentId, "auto:9", "HOD goes under the next grade up");
+  assert.equal(
+    by(2).parentId,
+    ceoNode.id,
+    "a department with no leader set or named goes to the CEO",
+  );
   assert.equal(by(3).parentId, "auto:2");
   assert.equal(by(5).parentId, "auto:3");
   assert.deepEqual(by(5).coParentIds, ["auto:4"], "tie is bridged");
@@ -113,7 +117,7 @@ test("every active Directory employee is placed by department and grade", () => 
 test("with no saved chart, the most senior person becomes the top", () => {
   const auto = m.autoPlacedNodes([], directory);
   assert.equal(auto.find((n) => n.id === "auto:1").parentId, null);
-  assert.equal(auto.find((n) => n.id === "auto:2").parentId, "auto:9");
+  assert.equal(auto.find((n) => n.id === "auto:2").parentId, "auto:1");
   assert.equal(auto.find((n) => n.id === "auto:9").parentId, "auto:1");
   assert.equal(
     auto.find((n) => n.id === "auto:11").parentId,
@@ -200,17 +204,17 @@ test("saving an auto placed card also saves the auto placed manager above it", (
     { title: "Executive", parentId: "auto:4" },
     uuid,
   );
-  // C-level 9, HOD 2, manager 4, then person 5: a position and an assignment each.
-  assert.equal(ops.length, 8);
+  // HOD 2, manager 4, then person 5: a position and an assignment each.
+  assert.equal(ops.length, 6);
   const assign = ops
     .filter((o) => o.type === "assign")
     .map((o) => o.assignment);
   assert.deepEqual(
     assign.map((a) => a.employeeId),
-    [9, 2, 4, 5],
+    [2, 4, 5],
   );
   assert.equal(assign[0].managerEmployeeId, 1);
-  assert.equal(assign[3].managerEmployeeId, 4);
+  assert.equal(assign[2].managerEmployeeId, 4);
   const saved = [
     {
       ...ceoNode,
@@ -306,4 +310,92 @@ test("moving a saved position re-links its people to the new manager", () => {
   );
   assert.equal(ops[0].position.parentId, hodNode.id);
   assert.equal(ops[1].assignment.managerEmployeeId, 30);
+});
+
+test("each department hangs under its own C-level, never another department", () => {
+  const CL = 9,
+    OPS = 4,
+    FIN = 3,
+    SALES = 2,
+    HR = 5;
+  const staff = [
+    employee(100, "G1", CL, null, { position: "Chief Executive Officer" }),
+    employee(101, "G2", CL, null, { position: "Chief Operation Officer" }),
+    employee(102, "G2", CL, null, { position: "Chief Commercial Officer" }),
+    employee(103, "G2", CL, null, {
+      position: "Deputy Chief Financial Officer",
+    }),
+    employee(104, "G2", CL, null, { position: "Chief Project Officer" }),
+    employee(110, "G7", OPS, null, {
+      position: "Assistant Manager, Operation",
+    }),
+    employee(111, "G7", OPS, null, {
+      position: "Assistant Manager, Logistics",
+    }),
+    employee(112, "G9", OPS, null, { position: "Operation Executive" }),
+    employee(120, "G5", FIN, null, { position: "Finance Head of Department" }),
+    employee(130, "G6", SALES, null, { position: "Sales Manager" }),
+    employee(140, "G9", HR, null, { position: "HR Executive" }),
+  ];
+  const departments = [
+    { id: CL, name: "C-Level" },
+    { id: OPS, name: "Operation" },
+    { id: FIN, name: "Finance" },
+    { id: SALES, name: "Sales & Marketing", reportsToEmployeeId: 102 },
+    { id: HR, name: "Human Resources" },
+  ];
+  const auto = m.autoPlacedNodes([], staff, new Set(), departments);
+  const parent = (id) => auto.find((n) => n.id === "auto:" + id);
+  assert.equal(parent(101).parentId, "auto:100", "C-levels under the CEO");
+  assert.equal(
+    parent(110).parentId,
+    "auto:101",
+    "Operation top goes to the COO",
+  );
+  assert.equal(parent(111).parentId, "auto:101");
+  assert.equal(parent(112).parentId, "auto:110", "inside Operation by grade");
+  assert.deepEqual(parent(112).coParentIds, ["auto:111"]);
+  assert.equal(
+    parent(120).parentId,
+    "auto:103",
+    "Finance matches the Financial officer",
+  );
+  assert.equal(
+    parent(130).parentId,
+    "auto:102",
+    "HR set Sales & Marketing to the CCO",
+  );
+  assert.equal(parent(140).parentId, "auto:100", "no leader named: the CEO");
+  assert.ok(
+    auto.every(
+      (n) =>
+        !n.coParentIds?.some((id) =>
+          ["auto:101", "auto:102", "auto:103", "auto:104"].includes(id),
+        ),
+    ),
+    "no bridges across C-levels",
+  );
+  // Nobody in a department is linked to someone in a different department,
+  // except a department's top person to its leader.
+  const byId = new Map(auto.map((n) => [n.id, n]));
+  for (const n of auto) {
+    const p = byId.get(n.parentId);
+    if (!p || n.departmentId === CL) continue;
+    if (p.departmentId !== n.departmentId)
+      assert.equal(p.departmentId, CL, n.title);
+  }
+});
+
+test("department titles match by stem", () => {
+  assert.ok(m.titleNamesDepartment("Chief Operation Officer", "Operation"));
+  assert.ok(
+    m.titleNamesDepartment("Deputy Chief Financial Officer", "Finance"),
+  );
+  assert.ok(m.titleNamesDepartment("Chief Project Officer", "Project"));
+  assert.ok(
+    !m.titleNamesDepartment("Chief Commercial Officer", "Sales & Marketing"),
+  );
+  assert.ok(
+    !m.titleNamesDepartment("Chief Executive Officer", "Human Resources"),
+  );
 });
