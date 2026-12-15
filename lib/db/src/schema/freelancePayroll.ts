@@ -22,6 +22,7 @@ import type {
   PayrollRecord,
   PayrollWorkflow,
 } from "../freelance-payroll";
+import type { GroupOdosSrf } from "../icp-srf";
 import { usersTable } from "./users";
 
 export const freelanceManpowerTable = pgTable("freelance_manpower", {
@@ -41,6 +42,14 @@ export const freelanceCategoriesTable = pgTable("freelance_categories", {
   isProject: boolean("is_project").notNull().default(false),
   projectCodes: text("project_codes").array().notNull().default([]),
   version: integer("version").notNull().default(1),
+  /**
+   * The ODOS (Contract Management) master contract this category is, when
+   * mapped. Only a mapped category offers HR the SRF picker. Additive and
+   * nullable: an unmapped category keeps the free text reference. The label
+   * is a copy, so the list reads without ODOS awake.
+   */
+  odosContractId: integer("odos_contract_id"),
+  odosContractLabel: text("odos_contract_label"),
 });
 export const freelanceProjectCodesTable = pgTable("freelance_project_codes", {
   key: text("key").primaryKey(),
@@ -90,8 +99,17 @@ export const freelancePayrollGroupsTable = pgTable(
     referenceKey: text("reference_key").notNull(),
     year: integer("year").notNull(),
     month: integer("month").notNull(),
+    /**
+     * The ODOS Daily Manpower SRF this group's payroll is cost against, or
+     * null for No SRF. The id, not the reference text, because ODOS does not
+     * keep SRF references unique. `odos_srf` holds what HR saw when linking
+     * and whether they confirmed an additional payment. Both additive.
+     */
+    odosSrfId: integer("odos_srf_id"),
+    odosSrf: jsonb("odos_srf").$type<GroupOdosSrf>(),
   },
   (t) => [
+    index("freelance_payroll_group_odos_srf_idx").on(t.odosSrfId),
     check(
       "freelance_payroll_groups_year_check",
       sql`${t.year} BETWEEN 2000 AND 2100`,
@@ -172,3 +190,17 @@ export const freelancePayrollPayslipsTable = pgTable(
   },
   (t) => [primaryKey({ columns: [t.payrollId, t.version] })],
 );
+
+/**
+ * What HRMS last queued for ODOS per SRF, so a payroll change only sends the
+ * SRFs whose totals actually moved (lib/icpSrfSync.ts). A row is kept when
+ * the totals return to zero, so ODOS is told and the pull keeps reporting it.
+ */
+export const icpSrfSyncStateTable = pgTable("icp_srf_sync_state", {
+  srfId: integer("srf_id").primaryKey(),
+  payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+  payloadHash: text("payload_hash").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});

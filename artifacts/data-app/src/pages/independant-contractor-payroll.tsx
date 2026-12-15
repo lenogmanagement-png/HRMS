@@ -76,6 +76,11 @@ import {
 } from "@/components/freelance-payroll-forms";
 import { PayrollBatchWorkflowContent } from "@/pages/payroll-batch-workflow";
 import { PayrollTableScroll } from "@/components/payroll-table-scroll";
+import {
+  IcpCategoryContractDialog,
+  IcpGroupSrfTag,
+  IcpSrfMatchDialog,
+} from "@/components/icp-srf";
 import { PayrollRegisterPdfPreview } from "@/components/payroll-register-pdf-preview";
 import {
   PayrollBatchDialog,
@@ -273,6 +278,9 @@ export default function IndependantContractorPayroll() {
     [categoryEditing, setCategoryEditing] = useState<
       PayrollCategory | "new" | null
     >(null);
+  const [contractMapping, setContractMapping] =
+    useState<PayrollCategory | null>(null);
+  const [srfMatching, setSrfMatching] = useState(false);
   const [busy, setBusy] = useState(false),
     [reading, setReading] = useState(false),
     [preview, setPreview] = useState<PayrollImportPreview | null>(null);
@@ -1089,6 +1097,11 @@ export default function IndependantContractorPayroll() {
                               Payroll group #{group.id}
                             </Button>
                           )}
+                          {group?.odosSrf && (
+                            <div className="mt-1">
+                              <IcpGroupSrfTag srf={group.odosSrf} />
+                            </div>
+                          )}
                         </td>
                         <td className={numericCell}>
                           {r.details.mode === "hourly"
@@ -1378,20 +1391,34 @@ export default function IndependantContractorPayroll() {
                       Dropdown options based on the workbook Reference sheet.
                     </p>
                   </div>
-                  <Button
-                    size="sm"
-                    disabled={!canWrite || busy}
-                    onClick={() => setCategoryEditing("new")}
-                  >
-                    <Plus className="w-4 h-4 mr-1" />
-                    Add category
-                  </Button>
+                  <div className="flex flex-wrap gap-2">
+                    {user?.isPayrollHr &&
+                      categories.some((c) => c.odosContractId) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!canWrite || busy}
+                          onClick={() => setSrfMatching(true)}
+                        >
+                          Link older groups to SRFs
+                        </Button>
+                      )}
+                    <Button
+                      size="sm"
+                      disabled={!canWrite || busy}
+                      onClick={() => setCategoryEditing("new")}
+                    >
+                      <Plus className="w-4 h-4 mr-1" />
+                      Add category
+                    </Button>
+                  </div>
                 </div>
                 <SummaryTable
                   label="Payroll reference lists table"
                   headers={[
                     "Contract / Project / Miscellaneous",
                     "Department in charge",
+                    "Contract Management contract",
                     "Actions",
                   ]}
                 >
@@ -1407,6 +1434,13 @@ export default function IndependantContractorPayroll() {
                       </td>
                       <td className={td}>{c.department}</td>
                       <td className={td}>
+                        {c.odosContractLabel ?? (
+                          <span className="text-muted-foreground">
+                            Not mapped
+                          </span>
+                        )}
+                      </td>
+                      <td className={td}>
                         <Button
                           size="sm"
                           variant="ghost"
@@ -1415,6 +1449,16 @@ export default function IndependantContractorPayroll() {
                         >
                           Edit
                         </Button>
+                        {user?.isPayrollHr && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={!canWrite || busy}
+                            onClick={() => setContractMapping(c)}
+                          >
+                            {c.odosContractId ? "Change CM contract" : "Map to CM contract"}
+                          </Button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -1565,6 +1609,14 @@ export default function IndependantContractorPayroll() {
           }}
         />
       )}
+      {contractMapping && (
+        <IcpCategoryContractDialog
+          key={contractMapping.id}
+          category={contractMapping}
+          onClose={() => setContractMapping(null)}
+        />
+      )}
+      {srfMatching && <IcpSrfMatchDialog onClose={() => setSrfMatching(false)} />}
       {categoryEditing && (
         <CategoryDialog
           key={categoryEditing === "new" ? "new" : categoryEditing.id}

@@ -20,8 +20,13 @@ export const odosSyncOutboxTable = pgTable(
     id: bigserial("id", { mode: "number" }).primaryKey(),
     eventId: uuid("event_id").notNull().defaultRandom(),
     event: text("event")
-      .$type<"external_manpower.upserted" | "external_manpower.deleted">()
+      .$type<
+        | "external_manpower.upserted"
+        | "external_manpower.deleted"
+        | "icp_srf_cost.upserted"
+      >()
       .notNull(),
+    /** The person's id; for icp_srf_cost events, the ODOS SRF id. */
     hrmsId: integer("hrms_id").notNull(),
     payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
     attempts: integer("attempts").notNull().default(0),

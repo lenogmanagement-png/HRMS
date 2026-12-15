@@ -14,6 +14,13 @@ import type {
   PayrollDuplicateWarning,
   PayrollEntryDuplicateWarning,
 } from "@workspace/db/freelance-payroll";
+import type {
+  IcpBatchMargins,
+  IcpMatchSuggestion,
+  IcpSrfRepeatWarning,
+  OdosContractOption,
+  OdosSrfOption,
+} from "@workspace/db/icp-srf";
 export type {
   CategoryInput,
   ManpowerInput,
@@ -37,6 +44,12 @@ export class PayrollEntryDuplicateError extends Error {
     super("Potential duplicate payroll entry detected.");
   }
 }
+/** The SRF already has ICP payroll: HR must confirm this is another payment. */
+export class PayrollSrfRepeatError extends Error {
+  constructor(public warning: IcpSrfRepeatWarning) {
+    super("This SRF already has independent contractor payroll.");
+  }
+}
 async function request<T>(
   path: string,
   method = "GET",
@@ -52,6 +65,8 @@ async function request<T>(
   const result = await response.json().catch(() => null);
   if (response.status === 409 && result?.entryDuplicateWarning)
     throw new PayrollEntryDuplicateError(result.entryDuplicateWarning);
+  if (response.status === 409 && result?.srfRepeatWarning)
+    throw new PayrollSrfRepeatError(result.srfRepeatWarning);
   if (response.status === 409 && result?.duplicateWarning)
     throw new PayrollDuplicateError(result.duplicateWarning);
   if (!response.ok)
@@ -193,6 +208,43 @@ export const savePayrollGroup = (
     id ? "PUT" : "POST",
     { ...input, duplicateConfirmation },
   );
+
+/* ── ICP to Contract Management SRF link ─────────────────────────────── */
+export const fetchOdosContracts = () =>
+  request<{ contracts: OdosContractOption[] }>("/odos/contracts");
+export const setCategoryOdosContract = (
+  categoryId: number,
+  version: number,
+  contractId: number | null,
+) =>
+  request(`/categories/${categoryId}/odos-contract`, "PUT", {
+    version,
+    contractId,
+  });
+export interface OdosSrfList {
+  mapped: boolean;
+  contractLabel?: string | null;
+  cmOrigin?: string | null;
+  srfs: OdosSrfOption[];
+}
+export const fetchOdosSrfs = (categoryId: number) =>
+  request<OdosSrfList>(`/odos/srfs?categoryId=${categoryId}`);
+export const linkGroupSrf = (
+  groupId: number,
+  srfId: number | null,
+  srfRepeatConfirmation?: string,
+) =>
+  request(`/groups/${groupId}/odos-srf`, "POST", {
+    srf: srfId === null ? null : { id: srfId },
+    srfRepeatConfirmation,
+  });
+export const fetchBatchSrfMargins = (batchId: number) =>
+  request<IcpBatchMargins>(`/batches/${batchId}/srf-margins`);
+export const fetchSrfMatchSuggestions = () =>
+  request<{
+    suggestions: IcpMatchSuggestion[];
+    unlinkedInMappedCategories: number;
+  }>("/odos/match-suggestions");
 export const deletePayroll = (record: PayrollRecord) =>
   request(`/records/${record.id}?version=${record.version}`, "DELETE");
 export interface PayrollImport {

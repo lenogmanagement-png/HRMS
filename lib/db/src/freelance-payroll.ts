@@ -1,4 +1,5 @@
 import { z } from "zod/v4";
+import type { GroupOdosSrf } from "./icp-srf";
 export { PAYROLL_COMPANY_CHOP } from "./payroll-company-chop";
 
 export const PAYROLL_MONTHS = [
@@ -167,11 +168,17 @@ export const payrollGroupScopeSchema = payrollInputFields.pick({
 export type PayrollGroupScope = z.infer<typeof payrollGroupScopeSchema>;
 export interface PayrollGroup extends PayrollGroupScope {
   id: number;
+  odosSrfId?: number | null;
+  odosSrf?: GroupOdosSrf | null;
 }
 export interface PayrollGroupInput {
   scope: PayrollGroupScope;
   entries: { id?: number; input: PayrollInput }[];
   base?: { id: number; version: number }[];
+  /** New groups only: the ODOS SRF picked, or omitted for No SRF. */
+  srf?: { id: number } | null;
+  /** The token from an "SRF already has payroll" warning HR confirmed. */
+  srfRepeatConfirmation?: string;
 }
 
 export const payrollHourFields = ["hours1", "hours15", "hours2"] as const;
@@ -212,6 +219,9 @@ export interface Manpower extends ManpowerInput {
 export interface PayrollCategory extends CategoryInput {
   id: number;
   version: number;
+  /** The ODOS master contract this category is mapped to, if any. */
+  odosContractId?: number | null;
+  odosContractLabel?: string | null;
 }
 export interface PayrollRecord {
   id: number;
