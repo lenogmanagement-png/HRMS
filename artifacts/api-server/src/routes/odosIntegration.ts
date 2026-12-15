@@ -8,12 +8,15 @@ import {
   kickOdosSync,
 } from "../lib/odosSync";
 import { logger } from "../lib/logger";
+import { icpSrfSnapshot } from "../lib/icpSrfSync";
 import { importOdosManpower, OdosImportError } from "../lib/odosImport";
 import { odosImportSchema } from "@workspace/db/external-manpower";
 import { z } from "zod/v4";
 
 /* HRMS → ODOS external manpower sync — see lib/odosSync.ts.
 
+     GET  /integrations/odos/v1/icp-srf-costs — ODOS only, same bearer:
+                                       ICP payroll cost per SRF.
      GET  /integrations/odos/v1/external-manpower — ODOS only, with
                                        Authorization: Bearer ODOS_SYNC_SECRET.
                                        The whole table, for ODOS's first load
@@ -37,6 +40,24 @@ router.get(
     }
     res.json(await odosSnapshot());
     // ODOS calling is as good a moment as any to send what is waiting.
+    kickOdosSync();
+  },
+);
+
+/**
+ * ICP payroll cost per ODOS SRF (lib/icpSrfSync.ts), for ODOS's pull. Same
+ * bearer as the manpower snapshot; ODOS derives this URL from that one.
+ */
+router.get(
+  "/integrations/odos/v1/icp-srf-costs",
+  async (req, res): Promise<void> => {
+    res.set("Cache-Control", "no-store");
+    if (!isOdosBearer(req.get("authorization"))) {
+      logger.warn("ODOS ICP snapshot request refused");
+      res.status(401).json({ error: "invalid_token" });
+      return;
+    }
+    res.json(await icpSrfSnapshot());
     kickOdosSync();
   },
 );

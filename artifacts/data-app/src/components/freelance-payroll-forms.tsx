@@ -41,6 +41,19 @@ import type {
   PayrollRecord,
 } from "@/lib/freelance-payroll-api";
 import { SearchSelect } from "@/components/search-select";
+import { useAuth } from "@/components/auth-provider";
+import {
+  IcpGroupSrfLink,
+  IcpSrfPicker,
+  IcpSrfRepeatPanel,
+  useOdosSrfs,
+  type IcpSrfChoice,
+} from "@/components/icp-srf";
+import { PayrollSrfRepeatError } from "@/lib/freelance-payroll-api";
+import {
+  odosSrfReference,
+  type IcpSrfRepeatWarning,
+} from "@workspace/db/icp-srf";
 
 export const payrollSelectClass =
   "h-9 w-full rounded-md border border-input bg-background px-3 text-sm shadow-sm focus:outline-none focus:ring-1 focus:ring-ring";
@@ -96,10 +109,13 @@ function payrollForm(year: number, existing?: PayrollRecord): PayrollInput {
 function PayrollScopeFields({
   scope,
   categories,
+  referenceLocked = false,
   onChange,
 }: {
   scope: PayrollGroupScope;
   categories: PayrollCategory[];
+  /** The reference comes from the SRF picked in Contract Management. */
+  referenceLocked?: boolean;
   onChange: (scope: PayrollGroupScope) => void;
 }) {
   return (
@@ -125,6 +141,13 @@ function PayrollScopeFields({
         <Input
           required
           maxLength={250}
+          readOnly={referenceLocked}
+          title={
+            referenceLocked
+              ? "Taken from the SRF picked in Contract Management"
+              : undefined
+          }
+          className={referenceLocked ? "bg-muted" : undefined}
           value={scope.reference}
           onChange={(e) => onChange({ ...scope, reference: e.target.value })}
         />
@@ -533,6 +556,22 @@ export function PayrollGroupDialog({
   );
   const nextKey = useRef(rows.length);
   const [error, setError] = useState("");
+  const { user } = useAuth();
+  // SRF in Contract Management, for new groups in a mapped category.
+  // Picking one is optional: No SRF keeps the typed reference (Jason,
+  // 15 Dec 2026).
+  const [srfChoice, setSrfChoice] = useState<IcpSrfChoice>({
+    mode: "srf",
+    srfId: null,
+  });
+  const [srfWarning, setSrfWarning] = useState<{
+    warning: IcpSrfRepeatWarning;
+    payload: PayrollGroupInput;
+  } | null>(null);
+  const srfList = useOdosSrfs(group ? 0 : scope.categoryId);
+  const srfOffered = !group && Boolean(srfList.data?.mapped);
+  const pickedSrfId =
+    srfOffered && srfChoice.mode === "srf" ? srfChoice.srfId : null;
   const matchingGroup =
     !group &&
     groups.find(
@@ -552,6 +591,10 @@ export function PayrollGroupDialog({
   async function submit(event: FormEvent) {
     event.preventDefault();
     setError("");
+    if (srfOffered && srfChoice.mode === "srf" && !srfChoice.srfId) {
+      setError("Pick the SRF reference, or choose No SRF and type the reference.");
+      return;
+    }
     const shared = payrollGroupScopeSchema.safeParse(scope);
     if (!shared.success) {
       setError(
@@ -578,15 +621,25 @@ export function PayrollGroupDialog({
       }
       entries.push({ id: row.record?.id, input: parsed.data });
     }
+    await save({
+      scope: shared.data,
+      entries,
+      ...(group
+        ? { base: original.map(({ id, version }) => ({ id, version })) }
+        : {}),
+      ...(pickedSrfId ? { srf: { id: pickedSrfId } } : {}),
+    });
+  }
+  async function save(payload: PayrollGroupInput) {
     try {
-      await onSave({
-        scope: shared.data,
-        entries,
-        ...(group
-          ? { base: original.map(({ id, version }) => ({ id, version })) }
-          : {}),
-      });
+      await onSave(payload);
+      setSrfWarning(null);
     } catch (error) {
+      if (error instanceof PayrollSrfRepeatError) {
+        setSrfWarning({ warning: error.warning, payload });
+        return;
+      }
+      setSrfWarning(null);
       setError(
         error instanceof Error
           ? error.message
@@ -613,19 +666,48 @@ export function PayrollGroupDialog({
         </DialogHeader>
         <form className="space-y-4" noValidate onSubmit={submit}>
           {group ? (
-            <div className="rounded-lg border p-3 text-sm">
-              <p className="font-semibold">{scope.reference}</p>
-              <p className="text-muted-foreground">
-                {categories.find(({ id }) => id === scope.categoryId)?.name} ·{" "}
-                {PAYROLL_MONTHS[scope.month - 1]} {scope.year}
-              </p>
-            </div>
+            <>
+              <div className="rounded-lg border p-3 text-sm">
+                <p className="font-semibold">{scope.reference}</p>
+                <p className="text-muted-foreground">
+                  {categories.find(({ id }) => id === scope.categoryId)?.name} ·{" "}
+                  {PAYROLL_MONTHS[scope.month - 1]} {scope.year}
+                </p>
+              </div>
+              <IcpGroupSrfLink
+                groupId={group.id}
+                categoryId={group.categoryId}
+                current={group.odosSrf}
+                canEdit={Boolean(user?.isPayrollHr) && !busy}
+              />
+            </>
           ) : (
-            <fieldset disabled={busy}>
+            <fieldset disabled={busy} className="space-y-3">
               <PayrollScopeFields
                 scope={scope}
                 categories={categories}
-                onChange={setScope}
+                referenceLocked={Boolean(pickedSrfId)}
+                onChange={(next) => {
+                  if (next.categoryId !== scope.categoryId) {
+                    setSrfChoice({ mode: "srf", srfId: null });
+                    setSrfWarning(null);
+                    if (pickedSrfId) next = { ...next, reference: "" };
+                  }
+                  setScope(next);
+                }}
+              />
+              <IcpSrfPicker
+                categoryId={scope.categoryId}
+                choice={srfChoice}
+                disabled={busy}
+                onChange={(choice, srf) => {
+                  setSrfChoice(choice);
+                  setSrfWarning(null);
+                  if (srf)
+                    setScope((s) => ({ ...s, reference: odosSrfReference(srf) }));
+                  else if (pickedSrfId)
+                    setScope((s) => ({ ...s, reference: "" }));
+                }}
               />
             </fieldset>
           )}
@@ -774,7 +856,20 @@ export function PayrollGroupDialog({
               {error}
             </p>
           )}
-          {!matchingGroup && (group || activeRows.length > 0) ? (
+          {srfWarning && (
+            <IcpSrfRepeatPanel
+              warning={srfWarning.warning}
+              busy={busy}
+              onCancel={() => setSrfWarning(null)}
+              onConfirm={() =>
+                save({
+                  ...srfWarning.payload,
+                  srfRepeatConfirmation: srfWarning.warning.token,
+                })
+              }
+            />
+          )}
+          {srfWarning ? null : !matchingGroup && (group || activeRows.length > 0) ? (
             <PayrollSaveActions busy={busy} onClose={onClose} />
           ) : (
             <div className="flex justify-end">

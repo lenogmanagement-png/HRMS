@@ -43,6 +43,7 @@ import {
 import { payrollMoney } from "@/components/freelance-payroll-forms";
 import { PayrollTableScroll } from "@/components/payroll-table-scroll";
 import { PayrollRejectionNotice } from "@/components/payroll-rejection-notice";
+import { IcpBatchMarginPanel } from "@/components/icp-srf";
 import { printArea } from "@/lib/print-utils";
 import logo from "@assets/logo_lenog_1783142058982.jpeg?inline";
 
@@ -313,6 +314,7 @@ export function PayrollBatchWorkflowContent({
               onBusyChange={setBusy}
             />
           )}
+          <IcpBatchMarginPanel batchId={batch.id} />
           <Card className="min-w-0 overflow-hidden">{report}</Card>
           <Card className="p-4 space-y-3">
             <h2 className="font-semibold">

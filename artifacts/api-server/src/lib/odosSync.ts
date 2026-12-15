@@ -8,6 +8,7 @@ import {
 } from "@workspace/db";
 import { manpowerAge } from "@workspace/db/external-manpower";
 import { logger } from "./logger";
+import { queueIcpSrfChanges, reconcileIcpSrfCosts } from "./icpSrfSync";
 
 /* ── HRMS → ODOS external manpower sync ─────────────────────────────────
    HRMS is the only editor of the external manpower fields; ODOS receives
@@ -277,12 +278,14 @@ async function deliverBatches() {
     sql`DELETE FROM odos_sync_outbox WHERE delivered_at < now() - interval '30 days'`,
   );
   for (;;) {
-    // A newer queued change for the same person carries the full record, so
-    // older ones need not be sent at all.
+    // A newer queued change for the same person (or, for ICP costs, the same
+    // SRF) carries the full record, so older ones need not be sent at all.
+    // Compared within one kind of record: a person and an SRF can share an id.
     await db.execute(sql`
       UPDATE odos_sync_outbox o SET delivered_at = now(), last_error = 'superseded'
       WHERE o.delivered_at IS NULL AND EXISTS (
-        SELECT 1 FROM odos_sync_outbox n WHERE n.hrms_id = o.hrms_id AND n.id > o.id)`);
+        SELECT 1 FROM odos_sync_outbox n WHERE n.hrms_id = o.hrms_id AND n.id > o.id
+          AND split_part(n.event, '.', 1) = split_part(o.event, '.', 1))`);
     const claimed = await db.execute<{ id: number }>(sql`
       UPDATE odos_sync_outbox SET locked_until = now() + ${`${CLAIM_MS} milliseconds`}::interval
       WHERE id IN (
@@ -331,10 +334,20 @@ export function kickOdosSync(force = false) {
   void deliverOdosOutbox();
 }
 
+const ICP_RECONCILE_MS = 10 * 60_000;
+
 export function startOdosSyncWorker() {
   const timer = setInterval(() => kickOdosSync(true), SWEEP_INTERVAL_MS);
   timer.unref();
   kickOdosSync(true);
+  // Payroll routes queue ICP costs in their own transactions; this catches
+  // anything written another way (an import, a script) within minutes.
+  const icp = setInterval(() => {
+    reconcileIcpSrfCosts()
+      .then((queued) => queued && kickOdosSync(true))
+      .catch((err) => logger.error({ err }, "ICP SRF cost reconcile failed"));
+  }, ICP_RECONCILE_MS);
+  icp.unref();
 }
 
 /* ─── Snapshot (pull) and status ───────────────────────────────────────── */
@@ -406,7 +419,9 @@ export async function resendAllToOdos() {
   const queued = await db.transaction(async (tx) => {
     const ids = (await tx.select({ id: manpower.id }).from(manpower)).map((r) => r.id);
     await enqueueManpowerUpserts(tx, ids);
-    return ids.length;
+    // ICP costs per SRF too (lib/icpSrfSync.ts).
+    const srfs = await queueIcpSrfChanges(tx, { all: true });
+    return ids.length + srfs;
   });
   kickOdosSync(true);
   return queued;
