@@ -68,6 +68,8 @@ import {
 import {
   PayrollEntryDialog,
   PayrollGroupDialog,
+  NewPayrollDialog,
+  type NewPayrollStart,
   ManpowerDialog,
   CategoryDialog,
   payrollMoney as money,
@@ -270,6 +272,8 @@ export default function IndependantContractorPayroll() {
     new Set(),
   );
   const [entryChoice, setEntryChoice] = useState(false);
+  // First step of + New payroll: contract, month and SRF (kept for Change).
+  const [newStart, setNewStart] = useState<NewPayrollStart | null>(null);
   const [groupEditing, setGroupEditing] = useState<PayrollGroup | "new" | null>(
     null,
   );
@@ -559,7 +563,10 @@ export default function IndependantContractorPayroll() {
                   description:
                     "Save their details, then create a payroll entry.",
                 });
-              } else setEntryChoice(true);
+              } else {
+                setNewStart(null);
+                setEntryChoice(true);
+              }
             }}
           >
             <Plus className="w-4 h-4 mr-1.5" />
@@ -1493,35 +1500,23 @@ export default function IndependantContractorPayroll() {
         </>
       )}
       {entryChoice && (
-        <Dialog open onOpenChange={setEntryChoice}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>New payroll</DialogTitle>
-              <DialogDescription>
-                Choose how many manpower to enter.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                onClick={() => {
-                  setEntryChoice(false);
-                  setEditing("new");
-                }}
-              >
-                Single manpower
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setEntryChoice(false);
-                  setGroupEditing("new");
-                }}
-              >
-                Multiple manpower
-              </Button>
-            </div>
-          </DialogContent>
-        </Dialog>
+        <NewPayrollDialog
+          categories={categories}
+          year={year}
+          initial={newStart ?? undefined}
+          onClose={() => {
+            setEntryChoice(false);
+            setNewStart(null);
+          }}
+          onContinue={(start) => {
+            setEntryChoice(false);
+            setNewStart(start);
+            // The SRF link sits on a payroll group, so a single manpower
+            // with an SRF is saved as a group of one.
+            if (start.multiple || start.srf) setGroupEditing("new");
+            else setEditing("new");
+          }}
+        />
       )}
       {groupEditing && (
         <PayrollGroupDialog
@@ -1539,6 +1534,15 @@ export default function IndependantContractorPayroll() {
           categories={categories}
           year={year}
           busy={busy}
+          start={groupEditing === "new" ? (newStart ?? undefined) : undefined}
+          onBack={
+            groupEditing === "new" && newStart
+              ? () => {
+                  setGroupEditing(null);
+                  setEntryChoice(true);
+                }
+              : undefined
+          }
           onOpenGroup={setGroupEditing}
           onClose={() => setGroupEditing(null)}
           onSave={(payload) =>
@@ -1574,6 +1578,15 @@ export default function IndependantContractorPayroll() {
           categories={categories}
           year={year}
           busy={busy}
+          start={editing === "new" ? (newStart ?? undefined) : undefined}
+          onBack={
+            editing === "new" && newStart
+              ? () => {
+                  setEditing(null);
+                  setEntryChoice(true);
+                }
+              : undefined
+          }
           onClose={() => setEditing(null)}
           onSave={(p) =>
             saveWithDuplicateWarning(async (token) => {
