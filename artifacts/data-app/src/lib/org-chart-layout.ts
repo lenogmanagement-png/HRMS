@@ -576,6 +576,10 @@ function gradeLayout(source: OrgNode[], collapsed: Set<string>): OrgLayout {
     gutter = 76,
     top = 60;
   const nodes = splitByGrade(visibleHierarchy(source, collapsed));
+  // Count reports from the whole chart, so a folded card still offers to open.
+  const reports = new Map<string, number>();
+  for (const n of source)
+    if (n.parentId) reports.set(n.parentId, (reports.get(n.parentId) ?? 0) + 1);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const children = new Map<string | null, ChartNode[]>();
   for (const n of nodes) {
@@ -657,7 +661,7 @@ function gradeLayout(source: OrgNode[], collapsed: Set<string>): OrgLayout {
       x: left + (w - cardWidth) / 2,
       y: rowTop[row.get(n.id)!],
       height: cardHeight(n, "grade"),
-      children: n.splitOf ? 0 : (children.get(n.id)?.length ?? 0),
+      children: n.splitOf ? 0 : (reports.get(n.id) ?? 0),
     });
     let next = left;
     for (const c of kidsOf(n).filter((c) => row.has(c.id))) {
@@ -920,8 +924,12 @@ export function chartSvg(
           );
         if (interactive) {
           result += `<g role="button" tabindex="0" aria-label="Position details: ${esc(n.title)}" data-details="${esc(n.splitOf ?? n.id)}" style="cursor:pointer"><rect x="${x + 8}" y="${y + height - 28}" width="100" height="22" rx="4" fill="${root ? "#197b66" : "#edf5f1"}"/><text x="${x + 14}" y="${y + height - 13}" fill="${ink}" font-family="Arial" font-size="11">View details ↗</text></g>`;
-          if (children)
-            result += `<g role="button" tabindex="0" data-collapse="${esc(n.id)}" aria-expanded="${!collapsed.has(n.id)}" aria-label="${collapsed.has(n.id) ? "Expand" : "Collapse"} ${esc(n.title)}" style="cursor:pointer"><rect x="${x + cardWidth - 38}" y="${y + height - 28}" width="28" height="22" rx="5" fill="#08745e"/><text x="${x + cardWidth - 24}" y="${y + height - 12}" fill="white" text-anchor="middle" font-size="16">${collapsed.has(n.id) ? "+" : "−"}</text></g>`;
+          if (children) {
+            // Folded: "+ 4" opens the 4 direct reports. Open: "−" folds them.
+            const open = !collapsed.has(n.id),
+              w = open ? 28 : 18 + String(children).length * 8 + 14;
+            result += `<g role="button" tabindex="0" data-collapse="${esc(n.id)}" aria-expanded="${open}" aria-label="${open ? "Hide" : "Show"} ${children} direct report${children === 1 ? "" : "s"} of ${esc(n.title)}" style="cursor:pointer"><title>${open ? "Hide" : "Show"} ${children} direct report${children === 1 ? "" : "s"}</title><rect x="${x + cardWidth - 10 - w}" y="${y + height - 28}" width="${w}" height="22" rx="5" fill="${open ? "#08745e" : "#d68b08"}"/><text x="${x + cardWidth - 10 - w / 2}" y="${y + height - 12}" fill="white" text-anchor="middle" font-family="Arial" font-weight="700" font-size="${open ? 16 : 13}">${open ? "−" : `+ ${children}`}</text></g>`;
+          }
         }
         return result + "</g>";
       }
@@ -992,8 +1000,11 @@ export function chartSvg(
         );
       if (interactive) {
         result += `<g role="button" tabindex="0" aria-label="Position details: ${esc(n.title)}" data-details="${esc(n.id)}" style="cursor:pointer"><rect x="${x + 16}" y="${y + height - 32}" width="100" height="24" rx="6" fill="${root ? "#197b66" : "#edf5f1"}"/><text x="${x + 26}" y="${y + height - 15}" fill="${ink}" font-family="Arial" font-size="12">View details ↗</text></g>`;
-        if (children)
-          result += `<g role="button" tabindex="0" data-collapse="${esc(n.id)}" aria-expanded="${!collapsed.has(n.id)}" aria-label="${collapsed.has(n.id) ? "Expand" : "Collapse"} ${esc(n.title)}" style="cursor:pointer"><rect x="${x + CARD_WIDTH - 54}" y="${y + height - 34}" width="38" height="28" rx="8" fill="#08745e"/><text x="${x + CARD_WIDTH - 35}" y="${y + height - 14}" text-anchor="middle" fill="white" font-family="Arial" font-size="18">${collapsed.has(n.id) ? "+" : "−"}</text></g>`;
+        if (children) {
+          const open = !collapsed.has(n.id),
+            w = open ? 38 : 22 + String(children).length * 9 + 16;
+          result += `<g role="button" tabindex="0" data-collapse="${esc(n.id)}" aria-expanded="${open}" aria-label="${open ? "Hide" : "Show"} ${children} direct report${children === 1 ? "" : "s"} of ${esc(n.title)}" style="cursor:pointer"><title>${open ? "Hide" : "Show"} ${children} direct report${children === 1 ? "" : "s"}</title><rect x="${x + CARD_WIDTH - 16 - w}" y="${y + height - 34}" width="${w}" height="28" rx="8" fill="${open ? "#08745e" : "#d68b08"}"/><text x="${x + CARD_WIDTH - 16 - w / 2}" y="${y + height - 14}" text-anchor="middle" fill="white" font-family="Arial" font-weight="700" font-size="${open ? 18 : 15}">${open ? "−" : `+ ${children}`}</text></g>`;
+        }
       }
       return result + "</g>";
     })
