@@ -43,6 +43,7 @@ export function OrgChartCanvas({
   onVisibleChange,
   initialState,
   onSnapshot,
+  showAutoHint = false,
 }: {
   nodes: OrgNode[];
   onEmployee: (e: OrgEmployee) => void;
@@ -56,6 +57,8 @@ export function OrgChartCanvas({
   onVisibleChange?: (ids: string[]) => void;
   initialState?: OrgChartViewState;
   onSnapshot?: (state: OrgChartViewState) => void;
+  /** HR Admin: mark cards whose reporting line was worked out automatically. */
+  showAutoHint?: boolean;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() =>
@@ -91,8 +94,9 @@ export function OrgChartCanvas({
     () =>
       chartSvg(layout, collapsed, true, {
         highlightId: selectedBranch || focusId,
+        showAutoHint,
       }),
-    [layout, collapsed, focusId, selectedBranch],
+    [layout, collapsed, focusId, selectedBranch, showAutoHint],
   );
   const autoFit = useRef(!initialState);
   const latestState = useRef({ collapsed, depth, scale, selectedBranch });
@@ -181,7 +185,7 @@ export function OrgChartCanvas({
     if (!el || !el.clientWidth) return;
     autoFit.current = true;
     // Derive the floor from a 12px primary-text reading target, not a fixed zoom percentage.
-    const primaryFont = density === "compact" ? 14 : 16;
+    const primaryFont = density === "detailed" ? 16 : 14;
     const next = Math.min(
       1,
       Math.max(

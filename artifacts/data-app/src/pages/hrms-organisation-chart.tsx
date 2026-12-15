@@ -55,6 +55,8 @@ import {
   type OrgAdminSection,
 } from "@/components/org-chart-admin";
 import { OrgChartMatching } from "@/components/org-chart-matching";
+import { OrgPlacementEditor } from "@/components/org-chart-placement";
+import { NEEDS_PLACEMENT_ID } from "@workspace/db/org-chart";
 
 type View = "overview" | "department" | "branch" | "full";
 const selectClass =
@@ -131,7 +133,9 @@ export default function HrmsOrganisationChart() {
     return Number.isInteger(id) && id > 0 ? id : undefined;
   });
   const [viewRevision, setViewRevision] = useState(0);
-  const [density, setDensity] = useState<"compact" | "detailed">("compact");
+  const [density, setDensity] = useState<"compact" | "detailed" | "grade">(
+    "grade",
+  );
   const [placementNotice, setPlacementNotice] = useState("");
   const [view, setView] = useState<View>(() =>
     window.matchMedia("(max-width: 640px)").matches ? "department" : "overview",
@@ -727,10 +731,13 @@ export default function HrmsOrganisationChart() {
                         else {
                           if (view !== "full" && view !== "overview")
                             navigate("full");
-                          setDensity(e.target.value as "compact" | "detailed");
+                          setDensity(
+                            e.target.value as "compact" | "detailed" | "grade",
+                          );
                         }
                       }}
                     >
+                      <option value="grade">Wide by grade</option>
                       <option value="compact">Compact</option>
                       <option value="detailed">Detailed</option>
                       <option value="focus">Department Focus</option>
@@ -982,6 +989,7 @@ export default function HrmsOrganisationChart() {
                         : "detailed"
                     }
                     initialDepth={search.trim() || view === "full" ? "all" : 2}
+                    showAutoHint={!!chart.data?.canAdmin && !showMatching}
                     contextRoots={
                       search.trim()
                         ? []
@@ -1117,15 +1125,20 @@ export default function HrmsOrganisationChart() {
                   e.assignmentId.startsWith("proposed:"),
                 )
                   ? "Proposed Directory match — not approved"
-                  : selected?.requiresReview
-                    ? "Placement review required — HR must resolve conflicting assignments"
-                    : selected?.matchingPreview && !selected.occupants.length
-                      ? "Unmatched position — HR review required"
-                      : selected?.vacant
-                        ? isReference
-                          ? "Unassigned reference position — HR approval pending"
-                          : "Vacant"
-                        : "Approved assignment"}
+                  : selected?.id === NEEDS_PLACEMENT_ID
+                    ? "Staff with no grade, or no department below G4. HR to place them."
+                    : selected?.autoPlaced
+                      ? "Employee Directory record"
+                      : selected?.requiresReview
+                        ? "Placement review required — HR must resolve conflicting assignments"
+                        : selected?.matchingPreview &&
+                            !selected.occupants.length
+                          ? "Unmatched position — HR review required"
+                          : selected?.vacant
+                            ? isReference
+                              ? "Unassigned reference position — HR approval pending"
+                              : "Vacant"
+                            : "Approved assignment"}
                 {selected?.openPlaces
                   ? ` · ${selected.openPlaces} open place(s)`
                   : ""}
@@ -1187,6 +1200,19 @@ export default function HrmsOrganisationChart() {
               </dd>
             </div>
           </dl>
+          {selected &&
+            chart.data?.canAdmin &&
+            !isReference &&
+            !showMatching &&
+            all && (
+              <OrgPlacementEditor
+                key={selected.id + ":" + chart.data.version}
+                node={selected}
+                all={all}
+                version={chart.data.version}
+                onSaved={() => setSelectedId(undefined)}
+              />
+            )}
         </DialogContent>
       </Dialog>
       <Dialog

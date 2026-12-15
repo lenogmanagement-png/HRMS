@@ -1,5 +1,13 @@
 # Employee Directory / Organisation Chart integration
 
+## Update 15 December 2026: wide by grade and automatic Directory placement
+
+1. **Wide by grade** is the default Chart layout for the Overview and Full chart. Each grade has one row, G1 (CEO) at the top and G14 (Intern) at the bottom; reports sit side by side, never stacked. A position whose people hold different grades is drawn once per grade. Compact, Detailed and Department Focus are unchanged. Code: `gradeLayout` in `artifacts/data-app/src/lib/org-chart-layout.ts`.
+2. **Every active Directory employee appears.** An employee with no saved position is shown under the next grade up in their sub department, then the department's own roles (such as the HOD), then the department, then company wide staff. People tied for that place are joined by a dashed bridge and HR picks one. No grade, or no department below G4, goes under **Needs placement**. Nothing is written by this; it is computed on each read (`artifacts/api-server/src/lib/orgChartAuto.ts`).
+3. **HR Admin edits from the card** (title and Reports to). The change saves at once as a change set that is approved in the same step, because the Directory record is already HR approved. Auto placed managers above the chosen one are saved with it. Only HR sees the "Reporting line set automatically" and "possible managers" hints. Code: `artifacts/data-app/src/lib/org-chart-placement.ts` and `components/org-chart-placement.tsx`.
+4. Tests: `node --test scripts/org-chart-grade-layout.test.mjs` (no database).
+
+
 ## Final adaptive Compact optimization — 12 November 2026
 
 This supersedes the earlier vertical-stacking layout measurements below. Compact now measures alternative sibling row/column arrangements for each subtree within an allocated width budget, choosing the shortest arrangement and then the narrowest equivalent. Executive width allocation favors taller measured branches so one narrow department does not dictate the whole chart height. CEO stays at the top and executive branches stay in one horizontal row. Position IDs, parent IDs, employee assignments and source records are unchanged. Detailed uses the existing detailed tree layout.
