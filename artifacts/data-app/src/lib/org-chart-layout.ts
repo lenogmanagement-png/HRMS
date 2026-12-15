@@ -1,4 +1,5 @@
 import type { OrgNode } from "@workspace/db/org-chart";
+import { NEEDS_PLACEMENT_ID, gradeRank } from "@workspace/db/org-chart";
 export const CARD_WIDTH = 320,
   GAP_X = 40,
   GAP_Y = 72;
@@ -68,14 +69,17 @@ export function selectNodes(
   }
   return nodes.filter((n) => keep.has(n.id));
 }
+/** A card on the chart. A position whose people hold different grades is
+ * drawn once per grade; the extra cards carry `splitOf` (the real id). */
+export type ChartNode = OrgNode & { splitOf?: string };
 export type PlacedNode = {
-  node: OrgNode;
+  node: ChartNode;
   x: number;
   y: number;
   height: number;
   children: number;
 };
-export type ChartDensity = "compact" | "detailed";
+export type ChartDensity = "compact" | "detailed" | "grade";
 export type OrgLayout = {
   density?: ChartDensity;
   cardWidth?: number;
@@ -88,7 +92,13 @@ export type OrgLayout = {
     child: PlacedNode;
     stacked?: boolean;
     routeX?: number;
+    /** Grade layout: the shared horizontal line just under the parent's row. */
+    routeY?: number;
+    /** Grade layout: managers tied with `parent`, joined to it by a bridge. */
+    coParents?: PlacedNode[];
   }[];
+  /** Grade layout: one band per row, labelled with the grade(s) it holds. */
+  rows?: { top: number; height: number; label: string }[];
 };
 export function positionTier(n: OrgNode) {
   if (!n.parentId) return "Company leadership";
@@ -216,7 +226,36 @@ export function expandHierarchyBranch(
 export function orgAssignmentStatus(
   n: OrgNode,
   employee?: OrgNode["occupants"][number],
+  showAutoHint = false,
 ) {
+  if (n.id === NEEDS_PLACEMENT_ID)
+    return {
+      kind: "needs-placement",
+      label: "HR to place these staff",
+      ink: "#8a3520",
+      fill: "#fff0e8",
+    };
+  if (n.autoPlaced && n.coParentIds?.length && showAutoHint)
+    return {
+      kind: "auto",
+      label: `${n.coParentIds.length + 1} possible managers · pick one`,
+      ink: "#8a5a0c",
+      fill: "#fff3cc",
+    };
+  if (n.autoPlaced)
+    return showAutoHint
+      ? {
+          kind: "auto",
+          label: "Reporting line set automatically",
+          ink: "#1f4f86",
+          fill: "#e3eefb",
+        }
+      : {
+          kind: "approved",
+          label: "Employee Directory",
+          ink: "#075e4c",
+          fill: "#dcf3e7",
+        };
   if (n.requiresReview)
     return {
       kind: "review",
@@ -265,12 +304,21 @@ function statusBadge(
   x: number,
   y: number,
   width: number,
+  showAutoHint = false,
 ) {
-  const status = orgAssignmentStatus(n, employee);
+  const status = orgAssignmentStatus(n, employee, showAutoHint);
   return `<g data-assignment-status="${status.kind}"><rect x="${x}" y="${y - 14}" width="${width}" height="24" rx="5" fill="${status.fill}"/>${textBlock(status.label, x + 7, y + 2, 12, status.ink, 600, 30)}</g>`;
 }
+/** Job title line under a name; the grade layout leads with the grade. */
+export function occupantSubtitle(
+  e: OrgNode["occupants"][number],
+  withGrade = false,
+) {
+  const title = e.position ?? "Job title not recorded";
+  return withGrade && e.gradeCode ? `${e.gradeCode} · ${title}` : title;
+}
 export function cardHeight(n: OrgNode, density: ChartDensity = "detailed") {
-  if (density === "compact")
+  if (density !== "detailed")
     return (
       54 +
       lines(n.title, 24).length * 17 +
@@ -279,7 +327,7 @@ export function cardHeight(n: OrgNode, density: ChartDensity = "detailed") {
             (sum, e) =>
               sum +
               lines(e.fullName, 24).length * 17 +
-              lines(e.position ?? "Job title not recorded", 28).length * 15 +
+              lines(occupantSubtitle(e, density === "grade"), 28).length * 15 +
               34,
             0,
           )
@@ -481,12 +529,202 @@ function balancedCompactLayout(
     }),
   };
 }
+/** Most senior grade on a card (G1 is the top). Null when nobody on it has one. */
+export function nodeGradeRank(n: OrgNode) {
+  const ranks = n.occupants
+    .map((e) => gradeRank(e.gradeCode))
+    .filter((r): r is number => r !== null);
+  return ranks.length ? Math.min(...ranks) : null;
+}
+/** Draw a position once per grade so every person sits on their own grade row.
+ * The most senior group keeps the real id (and the position's reports). */
+export function splitByGrade(nodes: OrgNode[]): ChartNode[] {
+  return nodes.flatMap((n): ChartNode[] => {
+    const groups = new Map<number | null, OrgNode["occupants"]>();
+    for (const e of n.occupants) {
+      const r = gradeRank(e.gradeCode);
+      groups.set(r, [...(groups.get(r) ?? []), e]);
+    }
+    if (groups.size < 2) return [n];
+    const keys = [...groups.keys()].sort((a, b) => (a ?? 999) - (b ?? 999));
+    return keys.map((k, i) =>
+      i === 0
+        ? { ...n, occupants: groups.get(k)! }
+        : {
+            ...n,
+            id: `${n.id}::grade:${k ?? "none"}`,
+            splitOf: n.id,
+            occupants: groups.get(k)!,
+            openPlaces: 0,
+            vacant: false,
+          },
+    );
+  });
+}
+/**
+ * Wide layout: every grade has one row, G1 at the top. Children sit side by
+ * side (never stacked), and each card is drawn on its grade's row even when
+ * that skips rows below its manager. A card without a grade (a vacancy) sits
+ * just above its highest report, or just under its manager if it has none.
+ * A report graded at or above its manager is pushed one row below the manager;
+ * the row label then lists both grades so the exception is visible.
+ */
+function gradeLayout(source: OrgNode[], collapsed: Set<string>): OrgLayout {
+  const cardWidth = 224,
+    gapX = 20,
+    gapY = 48,
+    gutter = 76,
+    top = 60;
+  const nodes = splitByGrade(visibleHierarchy(source, collapsed));
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const children = new Map<string | null, ChartNode[]>();
+  for (const n of nodes) {
+    const parent = n.parentId && byId.has(n.parentId) ? n.parentId : null;
+    children.set(parent, [...(children.get(parent) ?? []), n]);
+  }
+  const order = (n: ChartNode) => n.splitOf ?? n.id;
+  for (const list of children.values())
+    list.sort(
+      (a, b) =>
+        (nodeGradeRank(a) ?? 999) - (nodeGradeRank(b) ?? 999) ||
+        a.displayOrder - b.displayOrder ||
+        a.title.localeCompare(b.title) ||
+        order(a).localeCompare(order(b)) ||
+        a.id.localeCompare(b.id),
+    );
+  const kidsOf = (n: ChartNode) =>
+    collapsed.has(order(n)) || n.splitOf ? [] : (children.get(n.id) ?? []);
+  // 1. Rows. Distinct grades on screen, most senior first, one row each.
+  const ranks = [
+    ...new Set(nodes.map(nodeGradeRank).filter((r): r is number => r !== null)),
+  ].sort((a, b) => a - b);
+  const band = new Map(ranks.map((r, i) => [r, i]));
+  const row = new Map<string, number>();
+  const seen = new Set<string>();
+  function assign(n: ChartNode, parentRow: number) {
+    if (seen.has(n.id)) return;
+    seen.add(n.id);
+    const r = nodeGradeRank(n);
+    row.set(
+      n.id,
+      Math.max(r === null ? parentRow + 1 : band.get(r)!, parentRow + 1),
+    );
+    for (const c of kidsOf(n)) assign(c, row.get(n.id)!);
+    // An ungraded card moves down to sit just above its highest report.
+    if (r === null) {
+      const below = kidsOf(n).map((c) => row.get(c.id)!);
+      if (below.length)
+        row.set(n.id, Math.max(row.get(n.id)!, Math.min(...below) - 1));
+    }
+  }
+  const roots = children.get(null) ?? [];
+  for (const n of roots) assign(n, -1);
+  // Drop rows nobody sits on.
+  const used = [...new Set(row.values())].sort((a, b) => a - b);
+  const compact = new Map(used.map((r, i) => [r, i]));
+  for (const [id, r] of row) row.set(id, compact.get(r)!);
+  // 2. Row heights.
+  const rowCount = used.length;
+  const heights = Array.from({ length: rowCount }, () => 0);
+  for (const n of nodes)
+    if (row.has(n.id))
+      heights[row.get(n.id)!] = Math.max(
+        heights[row.get(n.id)!],
+        cardHeight(n, "grade"),
+      );
+  const rowTop: number[] = [];
+  for (let i = 0, y = top; i < rowCount; i++) {
+    rowTop[i] = y;
+    y += heights[i] + gapY;
+  }
+  // 3. Columns: each subtree gets the width of its reports laid side by side.
+  const widths = new Map<string, number>();
+  function measure(n: ChartNode): number {
+    const kids = kidsOf(n).filter((c) => row.has(c.id));
+    const w = Math.max(
+      cardWidth,
+      kids.reduce((sum, c) => sum + measure(c), 0) +
+        Math.max(0, kids.length - 1) * gapX,
+    );
+    widths.set(n.id, w);
+    return w;
+  }
+  const placed: PlacedNode[] = [];
+  function place(n: ChartNode, left: number) {
+    const w = widths.get(n.id)!;
+    placed.push({
+      node: n,
+      x: left + (w - cardWidth) / 2,
+      y: rowTop[row.get(n.id)!],
+      height: cardHeight(n, "grade"),
+      children: n.splitOf ? 0 : (children.get(n.id)?.length ?? 0),
+    });
+    let next = left;
+    for (const c of kidsOf(n).filter((c) => row.has(c.id))) {
+      place(c, next);
+      next += widths.get(c.id)! + gapX;
+    }
+  }
+  let x = gutter + 24;
+  for (const n of roots.filter((n) => row.has(n.id))) {
+    measure(n);
+    place(n, x);
+    x += widths.get(n.id)! + gapX * 2;
+  }
+  const map = new Map(placed.map((p) => [p.node.id, p]));
+  const rows = rowTop.map((t, i) => {
+    const grades = [
+      ...new Set(
+        placed
+          .filter((p) => row.get(p.node.id) === i)
+          .map((p) => nodeGradeRank(p.node)),
+      ),
+    ];
+    const named = grades
+      .filter((g): g is number => g !== null)
+      .sort((a, b) => a - b)
+      .map((g) => `G${g}`);
+    return {
+      top: t - gapY / 2,
+      height: heights[i] + gapY,
+      label: named.length ? named.join(" / ") : "No grade",
+    };
+  });
+  return {
+    density: "grade",
+    cardWidth,
+    gapY,
+    nodes: placed,
+    rows,
+    width: Math.max(360, x - gapX * 2 + 24),
+    height: Math.max(240, ...placed.map((p) => p.y + p.height + 32)),
+    edges: placed.flatMap((child) => {
+      const parent = child.node.parentId
+        ? map.get(child.node.parentId)
+        : undefined;
+      if (!parent) return [];
+      const r = row.get(parent.node.id)!;
+      const coParents = (child.node.coParentIds ?? [])
+        .map((id) => map.get(id))
+        .filter((p): p is PlacedNode => !!p);
+      return [
+        {
+          parent,
+          child,
+          routeY: rowTop[r] + heights[r] + gapY / 2,
+          ...(coParents.length ? { coParents } : {}),
+        },
+      ];
+    }),
+  };
+}
 export function layoutChart(
   nodes: OrgNode[],
   collapsed: Set<string> = new Set(),
   density: ChartDensity = "detailed",
 ): OrgLayout {
   if (density === "compact") return balancedCompactLayout(nodes, collapsed);
+  if (density === "grade") return gradeLayout(nodes, collapsed);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const children = new Map<string | null, OrgNode[]>();
   for (const n of nodes) {
@@ -586,20 +824,30 @@ export function chartSvg(
   layout: OrgLayout,
   collapsed: Set<string> = new Set(),
   interactive = false,
-  options: { highlightId?: string; label?: string } = {},
+  options: {
+    highlightId?: string;
+    label?: string;
+    showAutoHint?: boolean;
+  } = {},
 ) {
-  const compact = layout.density === "compact",
+  const compact = layout.density === "compact" || layout.density === "grade",
+    byGrade = layout.density === "grade",
+    hint = !!options.showAutoHint,
     cardWidth = layout.cardWidth ?? CARD_WIDTH,
     gapY = layout.gapY ?? GAP_Y;
   const reference = layout.nodes.some(
     ({ node }) => node.id.startsWith("reference:") || !!node.matchingPreview,
   );
   const edges = layout.edges
-    .map(({ parent: p, child: c, stacked, routeX }) => {
+    .map(({ parent: p, child: c, stacked, routeX, routeY }) => {
       const x1 = p.x + cardWidth / 2,
         y1 = p.y + p.height,
         x2 = c.x + cardWidth / 2,
         y2 = c.y;
+      // Drop to the line under the manager's row, across, then straight down:
+      // the column under a report holds only that report's own team.
+      if (routeY !== undefined)
+        return `<path data-parent-id="${esc(p.node.id)}" data-child-id="${esc(c.node.id)}" d="M${x1} ${y1} V${routeY} H${x2} V${y2}" fill="none" stroke="#659486" stroke-width="1.5"/>`;
       if (compact && routeX !== undefined)
         return `<path data-parent-id="${esc(p.node.id)}" data-child-id="${esc(c.node.id)}" d="M${x1} ${y1} V${y1 + gapY / 2} H${routeX} V${y2 - gapY / 2} H${x2} V${y2}" fill="none" stroke="#659486" stroke-width="1.5"/>`;
       if (compact && stacked)
@@ -607,6 +855,22 @@ export function chartSvg(
       return `<path data-parent-id="${esc(p.node.id)}" data-child-id="${esc(c.node.id)}" d="M${x1} ${y1} V${y2 - gapY / 2} H${x2} V${y2}" fill="none" stroke="#7ca79c" stroke-width="2"/>`;
     })
     .join("");
+  // Tied managers: a dashed bridge joins them; HR picks one on the card.
+  const bridges = [
+    ...new Map(
+      layout.edges.flatMap(({ parent: p, coParents, routeY }) =>
+        (coParents ?? []).map((cp) => {
+          const y = routeY! - 8,
+            px = p.x + cardWidth / 2,
+            cx = cp.x + cardWidth / 2;
+          return [
+            p.node.id + ">" + cp.node.id,
+            `<path data-bridge="${esc(p.node.id)}" data-co-parent-id="${esc(cp.node.id)}" d="M${cx} ${cp.y + cp.height} V${y} H${px} V${p.y + p.height}" fill="none" stroke="#c07a12" stroke-width="2" stroke-dasharray="6 4"/>`,
+          ] as const;
+        }),
+      ),
+    ).values(),
+  ].join("");
   const cards = layout.nodes
     .map(({ node: n, x, y, height, children }) => {
       const tier = positionTier(n),
@@ -633,22 +897,15 @@ export function chartSvg(
           result += `<g ${interactive ? `role="button" tabindex="0" aria-label="View ${esc(e.fullName)}" data-employee-id="${e.id}" style="cursor:pointer"` : ""}>`;
           result += textBlock(e.fullName, x + 12, yy, 14, ink, 600, 24);
           yy += lines(e.fullName, 24).length * 17;
-          result += textBlock(
-            e.position ?? "Job title not recorded",
-            x + 12,
-            yy,
-            12,
-            muted,
-            400,
-            28,
-          );
-          yy +=
-            lines(e.position ?? "Job title not recorded", 28).length * 15 + 8;
-          result += statusBadge(n, e, x + 12, yy, cardWidth - 24) + "</g>";
+          const subtitle = occupantSubtitle(e, byGrade);
+          result += textBlock(subtitle, x + 12, yy, 12, muted, 400, 28);
+          yy += lines(subtitle, 28).length * 15 + 8;
+          result +=
+            statusBadge(n, e, x + 12, yy, cardWidth - 24, hint) + "</g>";
           yy += 26;
         }
         if (!n.occupants.length) {
-          result += statusBadge(n, undefined, x + 12, yy, cardWidth - 24);
+          result += statusBadge(n, undefined, x + 12, yy, cardWidth - 24, hint);
           yy += 28;
         }
         if (n.openPlaces && n.occupants.length)
@@ -662,7 +919,7 @@ export function chartSvg(
             28,
           );
         if (interactive) {
-          result += `<g role="button" tabindex="0" aria-label="Position details: ${esc(n.title)}" data-details="${esc(n.id)}" style="cursor:pointer"><rect x="${x + 8}" y="${y + height - 28}" width="100" height="22" rx="4" fill="${root ? "#197b66" : "#edf5f1"}"/><text x="${x + 14}" y="${y + height - 13}" fill="${ink}" font-family="Arial" font-size="11">View details ↗</text></g>`;
+          result += `<g role="button" tabindex="0" aria-label="Position details: ${esc(n.title)}" data-details="${esc(n.splitOf ?? n.id)}" style="cursor:pointer"><rect x="${x + 8}" y="${y + height - 28}" width="100" height="22" rx="4" fill="${root ? "#197b66" : "#edf5f1"}"/><text x="${x + 14}" y="${y + height - 13}" fill="${ink}" font-family="Arial" font-size="11">View details ↗</text></g>`;
           if (children)
             result += `<g role="button" tabindex="0" data-collapse="${esc(n.id)}" aria-expanded="${!collapsed.has(n.id)}" aria-label="${collapsed.has(n.id) ? "Expand" : "Collapse"} ${esc(n.title)}" style="cursor:pointer"><rect x="${x + cardWidth - 38}" y="${y + height - 28}" width="28" height="22" rx="5" fill="#08745e"/><text x="${x + cardWidth - 24}" y="${y + height - 12}" fill="white" text-anchor="middle" font-size="16">${collapsed.has(n.id) ? "+" : "−"}</text></g>`;
         }
@@ -693,7 +950,7 @@ export function chartSvg(
       );
       yy += lines(n.departmentName ?? "Company-wide", 35).length * 18 + 22;
       if (!n.occupants.length) {
-        result += statusBadge(n, undefined, x + 20, yy, CARD_WIDTH - 40);
+        result += statusBadge(n, undefined, x + 20, yy, CARD_WIDTH - 40, hint);
         yy += 38;
       }
       for (const e of n.occupants) {
@@ -719,7 +976,7 @@ export function chartSvg(
           400,
           33,
         );
-        result += statusBadge(n, e, x + 20, yy + h - 28, CARD_WIDTH - 40);
+        result += statusBadge(n, e, x + 20, yy + h - 28, CARD_WIDTH - 40, hint);
         result += "</g>";
         yy += h;
       }
@@ -751,5 +1008,11 @@ export function chartSvg(
   ]
     .filter(Boolean)
     .join(" · ");
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${layout.width}" height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}" role="${interactive ? "group" : "img"}" aria-label="${esc(label || "LENOG approved company organisation chart")}"><rect width="100%" height="100%" fill="#f4f8f6"/>${label ? textBlock(label, 40, 26, 14, "#526d64", 600, Math.max(28, Math.min(110, (layout.width - 80) / 8))) : ""}${edges}${cards}</svg>`;
+  const bands = (layout.rows ?? [])
+    .map(
+      (r, i) =>
+        `<g data-grade-row="${esc(r.label)}"><rect x="0" y="${r.top}" width="${layout.width}" height="${r.height}" fill="${i % 2 ? "#eef4f1" : "#f8fbf9"}"/><rect x="8" y="${r.top + r.height / 2 - 16}" width="60" height="32" rx="8" fill="#08745e"/>${textBlock(r.label, 14, r.top + r.height / 2 + 5, r.label.length > 5 ? 11 : 14, "#ffffff", 700, 12)}</g>`,
+    )
+    .join("");
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${layout.width}" height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}" role="${interactive ? "group" : "img"}" aria-label="${esc(label || "LENOG approved company organisation chart")}"><rect width="100%" height="100%" fill="#f4f8f6"/>${bands}${label ? textBlock(label, layout.rows ? 80 : 40, 26, 14, "#526d64", 600, Math.max(28, Math.min(110, (layout.width - 120) / 8))) : ""}${edges}${bridges}${cards}</svg>`;
 }

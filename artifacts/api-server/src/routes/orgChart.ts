@@ -4,6 +4,7 @@ import {
   db,
   employeesTable,
   hrmsDepartmentsTable,
+  hrmsGradesTable,
   hrmsSubDepartmentsTable,
   orgPositionsTable as P,
   orgAssignmentsTable as A,
@@ -36,6 +37,7 @@ import {
 import { matchingRuleSchema } from "../lib/orgChart";
 import type { OrgMatchOptions, OrgMatchReport } from "@workspace/db/org-chart";
 import { tablesReady } from "../lib/schemaReady";
+import { autoPlacedNodes } from "../lib/orgChartAuto";
 
 const router = Router(),
   base = "/hrms/organisation-chart";
@@ -129,6 +131,13 @@ async function state(tx: Tx) {
       exitDate: employeesTable.exitDate,
     })
     .from(employeesTable);
+  // Display only: grades place cards on the chart's grade rows. Kept out of
+  // `employees` so the matching fingerprint does not move when HR regrades.
+  const gradeRows = await tx
+    .select({ id: employeesTable.id, code: hrmsGradesTable.code })
+    .from(employeesTable)
+    .innerJoin(hrmsGradesTable, eq(employeesTable.gradeId, hrmsGradesTable.id));
+  const grades = new Map(gradeRows.map((g) => [g.id, g.code]));
   const departments = await tx
     .select({ id: hrmsDepartmentsTable.id, name: hrmsDepartmentsTable.name })
     .from(hrmsDepartmentsTable);
@@ -167,6 +176,7 @@ async function state(tx: Tx) {
     ),
     assignments,
     employees,
+    grades,
     departments,
     subDepartments,
     version: r[0].version,
@@ -188,6 +198,7 @@ function employeeView(s: State, e: State["employees"][number]) {
     employmentType: e.employmentType,
     employmentStatus: e.exitDate ? ("inactive" as const) : ("active" as const),
     photo: safePhoto(e.photo),
+    gradeCode: s.grades.get(e.id) ?? null,
   };
 }
 function placementCandidates(s: State, p: OrgPosition) {
@@ -262,11 +273,25 @@ router.get(
       isolationLevel: "repeatable read",
       accessMode: "read only",
     });
+    const official = chart(s);
+    // Held capacity conflicts stay with HR review; everyone else active appears.
+    const held = new Set(
+      official
+        .filter((n) => n.requiresReview)
+        .flatMap((n) => placementCandidates(s, n).map((a) => a.employeeId)),
+    );
     res.json({
       ready: true,
       version: s.version,
       canAdmin: admin(req.user),
-      positions: chart(s),
+      positions: [
+        ...official,
+        ...autoPlacedNodes(
+          official,
+          s.employees.map((e) => employeeView(s, e)),
+          held,
+        ),
+      ],
       departments: s.departments,
       generatedAt: new Date().toISOString(),
     });
