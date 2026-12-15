@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod/v4";
 import { createHash } from "node:crypto";
 import {
@@ -75,6 +75,32 @@ import {
   notifyAfterSign,
   notifyRejected,
 } from "../lib/payrollNotifications";
+import { kickOdosSync } from "../lib/odosSync";
+import {
+  icpEntryRows,
+  icpSrfRecords,
+  queueIcpSrfChanges,
+} from "../lib/icpSrfSync";
+import {
+  OdosReadError,
+  fetchOdosContracts,
+  fetchOdosSrfSummaries,
+  fetchOdosSrfs,
+  odosOrigin,
+} from "../lib/odosRead";
+import {
+  icpMargin,
+  icpMatchKey,
+  icpRepeatToken,
+  icpSrfPickSchema,
+  odosSrfReference,
+  type GroupOdosSrf,
+  type IcpBatchMargins,
+  type IcpMatchSuggestion,
+  type IcpSrfMargin,
+  type IcpSrfRepeatWarning,
+  type OdosSrfOption,
+} from "@workspace/db/icp-srf";
 
 const router: IRouter = Router();
 const base = "/hr-administration/payroll";
@@ -85,6 +111,25 @@ const openBatch = sql`${batches.workflow}->'closure' IS NULL`;
 // Serialize batch decisions so independently selected entries for the same
 // person are checked against the most recently committed batch history.
 const lockBatchDecisions = sql`SELECT pg_advisory_xact_lock(20261029, 2)`;
+/**
+ * Every payroll write goes through here: once the change is made, the ICP
+ * cost of any linked ODOS SRF it moved is queued for ODOS in the same
+ * transaction (lib/icpSrfSync.ts), and sending is nudged after commit.
+ */
+async function payrollTransaction<T>(
+  fn: (tx: PayrollTransaction) => Promise<T>,
+): Promise<T> {
+  let queued = 0;
+  const result = await db.transaction(async (tx) => {
+    const value = await fn(tx);
+    queued = await queueIcpSrfChanges(tx);
+    return value;
+  });
+  // A changed SRF cost goes out now, not at the next sweep: the delivery
+  // run already serializes itself, so forcing it is safe.
+  if (queued) kickOdosSync(true);
+  return result;
+}
 router.use(
   base,
   requireModule("hr-administration"),
@@ -654,7 +699,7 @@ router.post(`${base}/batches`, async (req, res) => {
     reviewer: reviewer ? asAssignee(reviewer) : null,
     approver: asAssignee(approver!),
   };
-  const result = await db.transaction(async (tx) => {
+  const result = await payrollTransaction(async (tx) => {
     await tx.execute(lockBatchDecisions);
     let sourceEntryIds: Set<number> | undefined;
     if (sourceBatchId !== null) {
@@ -835,7 +880,7 @@ router.post(`${base}/batches/:id/close`, async (req, res) => {
     });
     return;
   }
-  const result = await db.transaction(async (tx) => {
+  const result = await payrollTransaction(async (tx) => {
     await tx.execute(lockBatchDecisions);
     const [batch] = await tx
       .select()
@@ -970,7 +1015,7 @@ router.post(`${base}/batches/:id/sign`, async (req, res) => {
     res.status(400).json({ error: "Invalid batch, version or signing step." });
     return;
   }
-  const result = await db.transaction(async (tx) => {
+  const result = await payrollTransaction(async (tx) => {
     await tx.execute(lockBatchDecisions);
     const [batch] = await tx
       .select()
@@ -1072,7 +1117,7 @@ router.post(`${base}/batches/:id/reject`, async (req, res) => {
     });
     return;
   }
-  const result = await db.transaction(async (tx) => {
+  const result = await payrollTransaction(async (tx) => {
     await tx.execute(lockBatchDecisions);
     const [batch] = await tx
       .select()
@@ -1170,7 +1215,7 @@ router.post(`${base}/batches/:id/finalise`, async (req, res) => {
     res.status(400).json({ error: "Enter a valid expected payment date." });
     return;
   }
-  const result = await db.transaction(async (tx) => {
+  const result = await payrollTransaction(async (tx) => {
     await tx.execute(lockBatchDecisions);
     const [batch] = await tx
       .select()
@@ -1247,7 +1292,7 @@ router.post(`${base}/batches/:id/confirm-payment`, async (req, res) => {
     });
     return;
   }
-  const result = await db.transaction(async (tx) => {
+  const result = await payrollTransaction(async (tx) => {
     await tx.execute(lockBatchDecisions);
     const [batch] = await tx
       .select()
@@ -1753,10 +1798,155 @@ function canRemoveEntry(record: StoredPayroll) {
   );
 }
 
+/* ── ICP to ODOS SRF link (lib/icpSrfSync.ts, @workspace/db/icp-srf) ───── */
+
+function odosFailure(err: unknown) {
+  if (err instanceof OdosReadError)
+    return { status: err.status, error: err.message };
+  throw err;
+}
+
+/** The SRF, if it is a Daily Manpower SRF of the category's mapped contract. */
+async function checkSrfForCategory(
+  categoryId: number,
+  srfId: number,
+): Promise<
+  { srf: OdosSrfOption } | { status: number; error: string }
+> {
+  const [category] = await db
+    .select()
+    .from(categories)
+    .where(eq(categories.id, categoryId));
+  if (!category)
+    return { status: 400, error: "Select an existing contract or project." };
+  if (!category.odosContractId)
+    return {
+      status: 400,
+      error:
+        "This category is not mapped to a Contract Management contract. Map it in Reference Lists, or choose No SRF.",
+    };
+  let srfs: OdosSrfOption[];
+  try {
+    srfs = await fetchOdosSrfs(category.odosContractId);
+  } catch (err) {
+    return odosFailure(err);
+  }
+  const srf = srfs.find((s) => s.id === srfId);
+  if (!srf)
+    return {
+      status: 409,
+      error:
+        "That SRF is not a Daily Manpower SRF of this contract in Contract Management. Refresh and pick again.",
+    };
+  return { srf };
+}
+
+function groupOdosSrf(
+  srf: OdosSrfOption,
+  actor: Pick<UserRow, "firstName" | "lastName">,
+  previousTotal: string | null,
+): GroupOdosSrf {
+  const by = fullName(actor);
+  const at = new Date().toISOString();
+  return {
+    id: srf.id,
+    contractId: srf.contractId,
+    reference: odosSrfReference(srf),
+    contractLabel: srf.contractLabel,
+    runningNumber: srf.runningNumber,
+    linkedBy: by,
+    linkedAt: at,
+    additional:
+      previousTotal === null
+        ? null
+        : { confirmedBy: by, confirmedAt: at, previousTotal },
+  };
+}
+
+/**
+ * Has another payroll group already been linked to this SRF? Then HR must
+ * confirm this one is an additional payment (Jason, 15 Dec 2026). The token
+ * covers what HR was shown, so a change in between asks again.
+ */
+async function srfRepeatCheck(
+  tx: PayrollTransaction,
+  actor: number,
+  srf: Pick<OdosSrfOption, "id" | "srfReference">,
+  exceptGroupId: number | null,
+  confirmation: string | undefined,
+): Promise<
+  { warning: IcpSrfRepeatWarning } | { previousTotal: string | null }
+> {
+  const rows = (await icpEntryRows(tx, [srf.id])).filter(
+    (r) => r.groupId !== exceptGroupId,
+  );
+  const others = await tx
+    .select({
+      id: groups.id,
+      reference: groups.reference,
+      year: groups.year,
+      month: groups.month,
+      category: categories.name,
+    })
+    .from(groups)
+    .innerJoin(categories, eq(categories.id, groups.categoryId))
+    .where(eq(groups.odosSrfId, srf.id))
+    .orderBy(asc(groups.id));
+  const earlier = others.filter((g) => g.id !== exceptGroupId);
+  if (!earlier.length) return { previousTotal: null };
+  const matches = earlier.map((g) => {
+    const mine = rows.filter((r) => r.groupId === g.id);
+    const cents = mine.reduce((n, r) => n + Math.round(Number(r.grandTotal) * 100), 0);
+    const stage = mine.some((r) => r.stage === "paid")
+      ? ("paid" as const)
+      : mine.some((r) => r.stage === "approved")
+        ? ("approved" as const)
+        : ("preparing" as const);
+    return {
+      groupId: g.id,
+      reference: g.reference,
+      category: g.category,
+      year: g.year,
+      month: g.month,
+      workers: new Set(mine.map((r) => r.manpowerId)).size,
+      total: (cents / 100).toFixed(2),
+      stage,
+    };
+  });
+  const previousTotal = (
+    matches.reduce((n, m) => n + Math.round(Number(m.total) * 100), 0) / 100
+  ).toFixed(2);
+  const token = createHash("sha256")
+    .update(JSON.stringify({ actor, srf: srf.id, matches }))
+    .digest("hex");
+  if (token === confirmation) return { previousTotal };
+  return {
+    warning: {
+      token,
+      srf: { id: srf.id, reference: odosSrfReference({ id: srf.id, srfReference: srf.srfReference }) },
+      previousTotal,
+      matches,
+    },
+  };
+}
+
+function sendSrfWarning(
+  res: import("express").Response,
+  warning: IcpSrfRepeatWarning,
+) {
+  res.status(409).json({
+    error: "This SRF already has independent contractor payroll.",
+    srfRepeatWarning: warning,
+  });
+}
+
 const groupPayload = z
   .object({
     scope: payrollGroupScopeSchema,
     duplicateConfirmation: entryDuplicateToken,
+    // New groups only: the ODOS SRF HR picked. Omitted or null is No SRF.
+    srf: icpSrfPickSchema.nullable().optional(),
+    srfRepeatConfirmation: icpRepeatToken,
     base: z
       .array(z.object({ id: idSchema, version: versionSchema }).strict())
       .max(1000)
@@ -1788,8 +1978,17 @@ for (const method of ["post", "put"] as const) {
         entries,
         base: original,
         duplicateConfirmation,
+        srf: srfPick,
+        srfRepeatConfirmation,
       } = parsed.data;
       const updating = method === "put";
+      if (updating && srfPick) {
+        res.status(400).json({
+          error:
+            "Change a group's SRF with Link SRF on the group, not while editing its manpower.",
+        });
+        return;
+      }
       if (
         updating
           ? !id.success || !original
@@ -1816,7 +2015,28 @@ for (const method of ["post", "put"] as const) {
         return;
       }
       const actor = req.user!;
-      const result = await db.transaction(async (tx) => {
+      // The SRF is checked against ODOS before any lock is taken: ODOS may be
+      // asleep, and a payroll lock must not wait on the network.
+      let pickedSrf: OdosSrfOption | null = null;
+      if (srfPick) {
+        const checked = await checkSrfForCategory(scope.categoryId, srfPick.id);
+        if ("error" in checked) {
+          res.status(checked.status).json({ error: checked.error });
+          return;
+        }
+        pickedSrf = checked.srf;
+        if (
+          projectCodeKey(scope.reference) !==
+          projectCodeKey(odosSrfReference(pickedSrf))
+        ) {
+          res.status(409).json({
+            error:
+              "This SRF's reference changed in Contract Management. Pick the SRF again.",
+          });
+          return;
+        }
+      }
+      const result = await payrollTransaction(async (tx) => {
         await tx.execute(lockEntryWrites);
         await tx.execute(lockBatchDecisions);
         const [category] = await tx
@@ -1968,6 +2188,20 @@ for (const method of ["post", "put"] as const) {
             ]),
           );
         });
+        // The SRF question comes first: the group dialog answers it, and the
+        // entry duplicate confirmation that may follow resends both tokens.
+        let odosSrf: GroupOdosSrf | null = null;
+        if (pickedSrf) {
+          const repeat = await srfRepeatCheck(
+            tx,
+            actor.id,
+            pickedSrf,
+            null,
+            srfRepeatConfirmation,
+          );
+          if ("warning" in repeat) return { srfWarning: repeat.warning };
+          odosSrf = groupOdosSrf(pickedSrf, actor, repeat.previousTotal);
+        }
         const warning = entryWarning(
           actor.id,
           { scope, entries, original },
@@ -1982,6 +2216,8 @@ for (const method of ["post", "put"] as const) {
               .values({
                 ...scope,
                 referenceKey: projectCodeKey(scope.reference),
+                odosSrfId: pickedSrf?.id ?? null,
+                odosSrf,
               })
               .returning();
         if (removed.length)
@@ -2009,6 +2245,7 @@ for (const method of ["post", "put"] as const) {
         return { id: savedGroup.id };
       });
       if (result.warning) return sendEntryWarning(res, result.warning);
+      if (result.srfWarning) return sendSrfWarning(res, result.srfWarning);
       if ("error" in result) {
         res.status(result.status ?? 409).json({ error: result.error });
         return;
@@ -2046,7 +2283,7 @@ for (const method of ["post", "put"] as const) {
       }
       const input = parsed.data;
       const actor = req.user!;
-      const result = await db.transaction(async (tx) => {
+      const result = await payrollTransaction(async (tx) => {
         await tx.execute(lockEntryWrites);
         await tx.execute(lockBatchDecisions);
         const [record] = updating
@@ -2275,7 +2512,7 @@ router.post(`${base}/import`, async (req, res) => {
     return;
   }
   const { duplicateConfirmation, ...data } = parsed.data;
-  const importing = db.transaction(async (tx) => {
+  const importing = payrollTransaction(async (tx) => {
     // Serialize imports to prevent duplicate directory entries under simultaneous uploads.
     await tx.execute(lockEntryWrites);
     const people = new Map(
@@ -2624,4 +2861,369 @@ router.post(`${base}/import`, async (req, res) => {
     return sendEntryWarning(res, result.warning);
   res.json(result);
 });
+/* ── ICP to ODOS SRF link: endpoints ─────────────────────────────────── */
+
+/** CM master contracts, for mapping a category. */
+router.get(`${base}/odos/contracts`, async (_req, res) => {
+  try {
+    res.json({ contracts: await fetchOdosContracts() });
+  } catch (err) {
+    const f = odosFailure(err);
+    res.status(f.status).json({ error: f.error });
+  }
+});
+
+const categoryContractInput = z
+  .object({
+    version: versionSchema,
+    contractId: idSchema.nullable(),
+  })
+  .strict();
+
+/** Map a category to a CM contract, or clear the mapping. */
+router.put(`${base}/categories/:id/odos-contract`, async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  const parsed = categoryContractInput.safeParse(req.body);
+  if (!id.success || !parsed.success) {
+    res.status(400).json({ error: "Choose a contract and send the category version." });
+    return;
+  }
+  let label: string | null = null;
+  if (parsed.data.contractId !== null) {
+    let contracts;
+    try {
+      contracts = await fetchOdosContracts();
+    } catch (err) {
+      const f = odosFailure(err);
+      res.status(f.status).json({ error: f.error });
+      return;
+    }
+    const contract = contracts.find((c) => c.id === parsed.data.contractId);
+    if (!contract) {
+      res.status(409).json({ error: "That contract is not in Contract Management any more. Refresh the list." });
+      return;
+    }
+    label = contract.label;
+  }
+  const [row] = await db
+    .update(categories)
+    .set({
+      odosContractId: parsed.data.contractId,
+      odosContractLabel: label,
+      version: parsed.data.version + 1,
+    })
+    .where(and(eq(categories.id, id.data), eq(categories.version, parsed.data.version)))
+    .returning();
+  if (!row) {
+    res.status(409).json({ error: "This category changed. Refresh and try again." });
+    return;
+  }
+  res.json(publicCategory(row));
+});
+
+function totalsBySrf(records: ReturnType<typeof icpSrfRecords>) {
+  return (srf: OdosSrfOption): OdosSrfOption => {
+    const r = records.get(srf.id);
+    return r
+      ? { ...srf, icp: { preparing: r.preparing, approved: r.approved, paid: r.paid } }
+      : srf;
+  };
+}
+
+/** The mapped contract's Daily Manpower SRFs, with HRMS's own ICP totals. */
+router.get(`${base}/odos/srfs`, async (req, res) => {
+  const categoryId = idSchema.safeParse(req.query.categoryId);
+  if (!categoryId.success) {
+    res.status(400).json({ error: "categoryId is required." });
+    return;
+  }
+  const [category] = await db
+    .select()
+    .from(categories)
+    .where(eq(categories.id, categoryId.data));
+  if (!category?.odosContractId) {
+    res.json({ mapped: false, srfs: [] });
+    return;
+  }
+  let srfs: OdosSrfOption[];
+  try {
+    srfs = await fetchOdosSrfs(category.odosContractId);
+  } catch (err) {
+    const f = odosFailure(err);
+    res.status(f.status).json({ error: f.error });
+    return;
+  }
+  const records = icpSrfRecords(await icpEntryRows(db, srfs.map((s) => s.id)));
+  res.json({
+    mapped: true,
+    contractLabel: category.odosContractLabel,
+    cmOrigin: odosOrigin(),
+    srfs: srfs.map(totalsBySrf(records)),
+  });
+});
+
+const linkInput = z
+  .object({
+    srf: icpSrfPickSchema.nullable(),
+    srfRepeatConfirmation: icpRepeatToken,
+  })
+  .strict();
+
+/**
+ * Link an existing group to an SRF (older groups, the matching tool), move
+ * it, or clear it. HR payroll users only. The group's reference text, its
+ * entries and payslips are not changed. Once any entry is approved or paid,
+ * an SRF link can be added but not moved or removed: that cost has reached
+ * Contract Management and changing it needs the batch corrected first.
+ */
+router.post(`${base}/groups/:id/odos-srf`, async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  const parsed = linkInput.safeParse(req.body);
+  if (!id.success || !parsed.success) {
+    res.status(400).json({ error: "Choose an SRF or No SRF." });
+    return;
+  }
+  const actor = req.user!;
+  if (!actor.isPayrollHr) {
+    res.status(403).json({ error: "Only HR payroll users can link payroll groups to SRFs." });
+    return;
+  }
+  const [group] = await db.select().from(groups).where(eq(groups.id, id.data));
+  if (!group) {
+    res.status(404).json({ error: "This payroll group no longer exists." });
+    return;
+  }
+  let picked: OdosSrfOption | null = null;
+  if (parsed.data.srf) {
+    const checked = await checkSrfForCategory(group.categoryId, parsed.data.srf.id);
+    if ("error" in checked) {
+      res.status(checked.status).json({ error: checked.error });
+      return;
+    }
+    picked = checked.srf;
+  }
+  const result = await payrollTransaction(async (tx) => {
+    await tx.execute(lockEntryWrites);
+    await tx.execute(lockBatchDecisions);
+    const [current] = await tx
+      .select()
+      .from(groups)
+      .where(eq(groups.id, id.data))
+      .for("update");
+    if (!current) return { status: 404, error: "This payroll group no longer exists." };
+    if ((current.odosSrfId ?? null) === (picked?.id ?? null))
+      return { group: current };
+    if (current.odosSrfId !== null) {
+      const counted = (await icpEntryRows(tx, [current.odosSrfId])).some(
+        (r) => r.groupId === current.id && r.stage !== "preparing",
+      );
+      if (counted)
+        return {
+          status: 409,
+          error:
+            "This group's payroll is already approved or paid against its SRF. Correct the batch first, then change the SRF.",
+        };
+    }
+    let odosSrf: GroupOdosSrf | null = null;
+    if (picked) {
+      const repeat = await srfRepeatCheck(
+        tx,
+        actor.id,
+        picked,
+        current.id,
+        parsed.data.srfRepeatConfirmation,
+      );
+      if ("warning" in repeat) return { srfWarning: repeat.warning };
+      odosSrf = groupOdosSrf(picked, actor, repeat.previousTotal);
+    }
+    const [saved] = await tx
+      .update(groups)
+      .set({ odosSrfId: picked?.id ?? null, odosSrf })
+      .where(eq(groups.id, current.id))
+      .returning();
+    return { group: saved };
+  });
+  if ("srfWarning" in result && result.srfWarning)
+    return sendSrfWarning(res, result.srfWarning);
+  if ("error" in result) {
+    res.status(result.status ?? 409).json({ error: result.error });
+    return;
+  }
+  const { referenceKey: _key, ...scope } = result.group!;
+  res.json(scope);
+});
+
+/**
+ * The margin panel on a batch: per linked SRF, this batch's payroll, what
+ * is already approved or paid elsewhere, the Misc Cost on top, and the
+ * margin against the SRF claim. Reviewer, Approver and HR only (Jason,
+ * 15 Dec 2026); super admins too. Never printed on the report.
+ */
+router.get(`${base}/batches/:id/srf-margins`, async (req, res) => {
+  const id = idSchema.safeParse(req.params.id);
+  if (!id.success) {
+    res.status(400).json({ error: "Invalid batch." });
+    return;
+  }
+  const [batch] = await db.select().from(batches).where(eq(batches.id, id.data));
+  if (!batch) {
+    res.status(404).json({ error: "Batch not found." });
+    return;
+  }
+  const actor = req.user!;
+  const assigned = batch.workflow.assigned;
+  const allowed =
+    actor.isPayrollHr ||
+    actor.role === "super_admin" ||
+    assigned?.reviewer?.userId === actor.id ||
+    assigned?.approver?.userId === actor.id ||
+    // Batches from before assignment: any reviewer, any Management approver.
+    (!assigned && actor.isManagement);
+  const body: IcpBatchMargins = { allowed, odosError: null, srfs: [] };
+  if (!allowed) {
+    res.json(body);
+    return;
+  }
+  const inBatch = await db
+    .select({ id: payroll.id })
+    .from(payroll)
+    .where(eq(payroll.batchId, batch.id));
+  const inBatchIds = new Set(inBatch.map((r) => r.id));
+  const linked = await db
+    .select({ srfId: groups.odosSrfId })
+    .from(payroll)
+    .innerJoin(groups, eq(groups.id, payroll.groupId))
+    .where(and(eq(payroll.batchId, batch.id), isNotNull(groups.odosSrfId)));
+  const srfIds = [...new Set(linked.map((r) => r.srfId!))];
+  if (!srfIds.length) {
+    res.json(body);
+    return;
+  }
+  const rows = await icpEntryRows(db, srfIds);
+  const groupInfo = new Map(
+    (
+      await db
+        .select({ id: groups.id, odosSrf: groups.odosSrf })
+        .from(groups)
+        .where(inArray(groups.odosSrfId, srfIds))
+    ).map((g) => [g.id, g.odosSrf]),
+  );
+  let summaries: Awaited<ReturnType<typeof fetchOdosSrfSummaries>> = [];
+  try {
+    summaries = await fetchOdosSrfSummaries(srfIds);
+  } catch (err) {
+    body.odosError = odosFailure(err).error;
+  }
+  const bySrf = new Map(summaries.map((s) => [s.id, s]));
+  const origin = odosOrigin();
+  body.srfs = srfIds.map((srfId): IcpSrfMargin => {
+    const mine = rows.filter((r) => r.srfId === srfId);
+    const here = mine.filter((r) => inBatchIds.has(r.entryId));
+    const sum = (list: typeof mine) =>
+      list.reduce((n, r) => n + Math.round(Number(r.grandTotal) * 100), 0) / 100;
+    const summary = bySrf.get(srfId);
+    const groupIds = [...new Set(here.map((r) => r.groupId))];
+    const stored = groupInfo.get(groupIds[0]!);
+    const m = icpMargin({
+      thisBatch: sum(here),
+      otherCounted: sum(
+        mine.filter((r) => !inBatchIds.has(r.entryId) && r.stage !== "preparing"),
+      ),
+      miscRate: summary?.miscRate,
+      revenue: summary?.revenue ?? null,
+    });
+    return {
+      srfId,
+      reference: summary?.srfReference ?? stored?.reference ?? here[0]?.reference ?? `SRF #${srfId}`,
+      contractLabel: summary?.contractLabel ?? stored?.contractLabel ?? null,
+      runningNumber: summary?.runningNumber ?? stored?.runningNumber ?? null,
+      status: summary?.status ?? null,
+      cmUrl: origin && summary ? `${origin}${summary.cmPath}` : null,
+      groupIds,
+      thisBatch: sum(here),
+      otherCounted: m.payrollCost - sum(here),
+      payrollCost: m.payrollCost,
+      miscRate: m.miscRate,
+      totalCost: m.totalCost,
+      revenue: m.revenue,
+      revenueSource: summary?.revenueSource ?? null,
+      profit: m.profit,
+      margin: m.margin,
+      belowFloor: m.belowFloor,
+      estimatedTotalCost: summary?.estimatedTotalCost ?? null,
+      additional: groupIds.some((g) => Boolean(groupInfo.get(g)?.additional)),
+    };
+  });
+  res.json(body);
+});
+
+/**
+ * Older groups in mapped categories with no SRF, each with the SRFs whose
+ * reference matches its own (letters and digits only). Suggestions only:
+ * HR links each one through the link endpoint above.
+ */
+router.get(`${base}/odos/match-suggestions`, async (req, res) => {
+  if (!req.user!.isPayrollHr) {
+    res.status(403).json({ error: "Only HR payroll users can link payroll groups to SRFs." });
+    return;
+  }
+  const unlinked = await db
+    .select({
+      id: groups.id,
+      reference: groups.reference,
+      year: groups.year,
+      month: groups.month,
+      contractId: categories.odosContractId,
+      category: categories.name,
+    })
+    .from(groups)
+    .innerJoin(categories, eq(categories.id, groups.categoryId))
+    .where(and(isNull(groups.odosSrfId), isNotNull(categories.odosContractId)))
+    .orderBy(desc(groups.year), desc(groups.month), asc(groups.id));
+  const contractIds = [...new Set(unlinked.map((g) => g.contractId!))];
+  const srfsByContract = new Map<number, OdosSrfOption[]>();
+  try {
+    for (const contractId of contractIds)
+      srfsByContract.set(contractId, await fetchOdosSrfs(contractId));
+  } catch (err) {
+    const f = odosFailure(err);
+    res.status(f.status).json({ error: f.error });
+    return;
+  }
+  const entries = unlinked.length
+    ? await db
+        .select({
+          groupId: payroll.groupId,
+          manpowerId: payroll.manpowerId,
+          grandTotal: payroll.grandTotal,
+        })
+        .from(payroll)
+        .where(inArray(payroll.groupId, unlinked.map((g) => g.id)))
+    : [];
+  const suggestions: IcpMatchSuggestion[] = unlinked.flatMap((g) => {
+    const key = icpMatchKey(g.reference);
+    if (!key) return [];
+    const candidates = (srfsByContract.get(g.contractId!) ?? []).filter(
+      (s) => icpMatchKey(s.srfReference) === key,
+    );
+    if (!candidates.length) return [];
+    const mine = entries.filter((e) => e.groupId === g.id);
+    return [
+      {
+        groupId: g.id,
+        category: g.category,
+        reference: g.reference,
+        year: g.year,
+        month: g.month,
+        workers: new Set(mine.map((e) => e.manpowerId)).size,
+        total: (
+          mine.reduce((n, e) => n + Math.round(Number(e.grandTotal) * 100), 0) / 100
+        ).toFixed(2),
+        candidates,
+      },
+    ];
+  });
+  res.json({ suggestions, unlinkedInMappedCategories: unlinked.length });
+});
+
 export default router;

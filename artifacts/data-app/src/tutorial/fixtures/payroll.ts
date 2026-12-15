@@ -101,6 +101,11 @@ export function registerPayroll(routes: Routes, ctx: SandboxContext, cap: Captur
   routes.json(`${BASE}/batches/history`, []);
   routes.json(`${BASE}/email-status`, { configured: false });
   routes.get(`${BASE}/assignable-users`, () => people);
+  // The SRF margin panel: the demo payroll has no SRF linked, so it stays hidden.
+  routes.add("GET", `${BASE}/batches/:id/srf-margins`, () => ({
+    status: 200,
+    body: { allowed: true, odosError: null, srfs: [] },
+  }));
   routes.add("GET", `${BASE}/batches/:id`, (_req, m) => {
     const b = findBatch(m[1]);
     return b ? ok(view(b)) : refuse(404, "Batch not found");

@@ -4,10 +4,11 @@ export const payrollStorageCheckSql = `
   WITH required(table_name, columns) AS (
     VALUES
       ('freelance_manpower', ARRAY['id']),
-      ('freelance_categories', ARRAY['id', 'is_project', 'project_codes']),
+      ('freelance_categories', ARRAY['id', 'is_project', 'project_codes', 'odos_contract_id', 'odos_contract_label']),
       ('freelance_payroll', ARRAY['id', 'batch_id', 'group_id']),
       ('freelance_payroll_payslips', ARRAY['payroll_id', 'version', 'fingerprint', 'pdf', 'generated_by', 'generated_at']),
-      ('freelance_payroll_groups', ARRAY['id', 'category_id', 'reference', 'reference_key', 'year', 'month']),
+      ('freelance_payroll_groups', ARRAY['id', 'category_id', 'reference', 'reference_key', 'year', 'month', 'odos_srf_id', 'odos_srf']),
+      ('icp_srf_sync_state', ARRAY['srf_id', 'payload', 'payload_hash', 'updated_at']),
       ('freelance_payroll_batches', ARRAY[
         'id', 'payment_status', 'payment_date', 'version', 'updated_by',
         'updated_at', 'approved_by', 'approved_by_name', 'approved_at',

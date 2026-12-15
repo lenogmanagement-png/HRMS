@@ -28,6 +28,8 @@ _Populate as you build — short repo map plus pointers to the source-of-truth f
 
 _Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
 
+- **ICP to ODOS SRF link** (15 Dec 2026, rules in `lib/db/src/icp-srf.ts`). A payroll category can be mapped to an ODOS contract (Reference Lists). New payroll groups in a mapped category may pick one of that contract's Daily Manpower SRFs or choose No SRF and type a reference. An SRF that already has ICP payroll needs HR to confirm an additional payment. Every payroll write runs through `payrollTransaction`, which queues changed per SRF totals (`lib/icpSrfSync.ts`, `icp_srf_sync_state`) into the ODOS outbox as `icp_srf_cost.upserted`; a 10 minute reconcile catches anything else. Reviewer, Approver and HR see an SRF margin panel on the batch (not printed). Needs `ODOS_SYNC_URL` and `ODOS_SYNC_SECRET`, as the External Manpower push does.
+
 ## Product
 
 _Describe the high-level user-facing capabilities of this app once they exist._
