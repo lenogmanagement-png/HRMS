@@ -51,8 +51,10 @@ import {
 } from "@/components/icp-srf";
 import { PayrollSrfRepeatError } from "@/lib/freelance-payroll-api";
 import {
+  odosSrfLabel,
   odosSrfReference,
   type IcpSrfRepeatWarning,
+  type OdosSrfOption,
 } from "@workspace/db/icp-srf";
 
 export const payrollSelectClass =
@@ -409,12 +411,197 @@ function PayrollSaveActions({
   );
 }
 
+/**
+ * What HR chose in the first step of + New payroll: the contract, reference
+ * and month, and the SRF in Contract Management (Jason, 15 Dec 2026: the
+ * SRF is assigned at New payroll, before choosing single or multiple).
+ */
+export interface NewPayrollStart {
+  scope: PayrollGroupScope;
+  srfChoice: IcpSrfChoice;
+  /** The SRF picked in Contract Management; null for No SRF. */
+  srf: OdosSrfOption | null;
+  /** The category is mapped to a Contract Management contract. */
+  mapped: boolean;
+  multiple: boolean;
+}
+
+function PayrollStartSummary({
+  start,
+  categories,
+  busy,
+  onBack,
+}: {
+  start: NewPayrollStart;
+  categories: PayrollCategory[];
+  busy: boolean;
+  onBack?: () => void;
+}) {
+  const { scope, srf } = start;
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border p-3 text-sm">
+      <div className="min-w-0 space-y-0.5">
+        <p className="font-semibold">{scope.reference}</p>
+        <p className="text-muted-foreground">
+          {categories.find(({ id }) => id === scope.categoryId)?.name} ·{" "}
+          {PAYROLL_MONTHS[scope.month - 1]} {scope.year}
+        </p>
+        {srf ? (
+          <p className="text-xs text-muted-foreground">
+            SRF in Contract Management: {odosSrfLabel(srf)}
+          </p>
+        ) : start.mapped ? (
+          <p className="text-xs text-muted-foreground">
+            No SRF. This payroll cost is not sent to Contract Management.
+          </p>
+        ) : null}
+      </div>
+      {onBack && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={onBack}
+        >
+          Change
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * First step of + New payroll: contract, reference, month and SRF, then
+ * single or multiple manpower.
+ */
+export function NewPayrollDialog({
+  categories,
+  year,
+  initial,
+  onContinue,
+  onClose,
+}: {
+  categories: PayrollCategory[];
+  year: number;
+  initial?: NewPayrollStart;
+  onContinue: (start: NewPayrollStart) => void;
+  onClose: () => void;
+}) {
+  const [scope, setScope] = useState<PayrollGroupScope>(
+    () =>
+      initial?.scope ?? {
+        categoryId: 0,
+        reference: "",
+        year,
+        month: Number(malaysiaToday().slice(5, 7)),
+      },
+  );
+  const [srfChoice, setSrfChoice] = useState<IcpSrfChoice>(
+    () => initial?.srfChoice ?? { mode: "srf", srfId: null },
+  );
+  const [srf, setSrf] = useState<OdosSrfOption | null>(initial?.srf ?? null);
+  const [error, setError] = useState("");
+  const srfList = useOdosSrfs(scope.categoryId);
+  const mapped = Boolean(srfList.data?.mapped);
+  const pickedSrf = mapped && srfChoice.mode === "srf" ? srf : null;
+  function next(multiple: boolean) {
+    setError("");
+    if (scope.categoryId && srfList.isLoading) {
+      setError("Still checking Contract Management for SRFs. Try again in a moment.");
+      return;
+    }
+    if (mapped && srfChoice.mode === "srf" && !pickedSrf) {
+      setError("Pick the SRF reference, or choose No SRF and type the reference.");
+      return;
+    }
+    const parsed = payrollGroupScopeSchema.safeParse(scope);
+    if (!parsed.success) {
+      setError(
+        "Select a contract or project and enter a valid reference and payroll month.",
+      );
+      return;
+    }
+    onContinue({
+      scope: parsed.data,
+      srfChoice,
+      srf: pickedSrf,
+      mapped,
+      multiple,
+    });
+  }
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>New payroll</DialogTitle>
+          <DialogDescription>
+            Choose the contract, payroll month and SRF first, then how many
+            manpower to enter.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <PayrollScopeFields
+            scope={scope}
+            categories={categories}
+            referenceLocked={Boolean(pickedSrf)}
+            onChange={(next) => {
+              setError("");
+              if (next.categoryId !== scope.categoryId) {
+                setSrfChoice({ mode: "srf", srfId: null });
+                setSrf(null);
+                if (pickedSrf) next = { ...next, reference: "" };
+              }
+              setScope(next);
+            }}
+          />
+          <IcpSrfPicker
+            categoryId={scope.categoryId}
+            choice={srfChoice}
+            onChange={(choice, picked) => {
+              setError("");
+              setSrfChoice(choice);
+              setSrf(picked);
+              if (picked)
+                setScope((s) => ({ ...s, reference: odosSrfReference(picked) }));
+              else if (pickedSrf) setScope((s) => ({ ...s, reference: "" }));
+            }}
+          />
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="outline" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="button" variant="outline" onClick={() => next(true)}>
+              Multiple manpower
+            </Button>
+            <Button type="button" onClick={() => next(false)}>
+              Single manpower
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function PayrollEntryDialog({
   record,
   people,
   categories,
   year,
   busy,
+  start,
+  onBack,
   onSave,
   onClose,
 }: {
@@ -423,11 +610,18 @@ export function PayrollEntryDialog({
   categories: PayrollCategory[];
   year: number;
   busy: boolean;
+  /** Chosen in the first step of + New payroll (new entries only). */
+  start?: NewPayrollStart;
+  onBack?: () => void;
   onSave: (input: PayrollInput) => Promise<void>;
   onClose: () => void;
 }) {
   const existing = record === "new" ? undefined : record;
-  const [form, setForm] = useState(() => payrollForm(year, existing));
+  const fixedStart = existing ? undefined : start;
+  const [form, setForm] = useState(() => ({
+    ...payrollForm(year, existing),
+    ...fixedStart?.scope,
+  }));
   const [error, setError] = useState("");
   return (
     <Dialog
@@ -478,11 +672,20 @@ export function PayrollEntryDialog({
           }}
         >
           <fieldset disabled={busy} className="space-y-5 disabled:opacity-60">
-            <PayrollScopeFields
-              scope={form}
-              categories={categories}
-              onChange={(scope) => setForm((form) => ({ ...form, ...scope }))}
-            />
+            {fixedStart ? (
+              <PayrollStartSummary
+                start={fixedStart}
+                categories={categories}
+                busy={busy}
+                onBack={onBack}
+              />
+            ) : (
+              <PayrollScopeFields
+                scope={form}
+                categories={categories}
+                onChange={(scope) => setForm((form) => ({ ...form, ...scope }))}
+              />
+            )}
             <PayPeriodFields
               form={form}
               required={!existing || Boolean(existing.details.payPeriodStart)}
@@ -513,6 +716,8 @@ export function PayrollGroupDialog({
   categories,
   year,
   busy,
+  start,
+  onBack,
   onOpenGroup,
   onSave,
   onClose,
@@ -524,16 +729,28 @@ export function PayrollGroupDialog({
   categories: PayrollCategory[];
   year: number;
   busy: boolean;
+  /**
+   * Chosen in the first step of + New payroll (new groups only). A single
+   * manpower with an SRF is saved as a group of one, since the SRF link
+   * sits on the group.
+   */
+  start?: NewPayrollStart;
+  onBack?: () => void;
   onOpenGroup: (group: PayrollGroup) => void;
   onSave: (payload: PayrollGroupInput) => Promise<void>;
   onClose: () => void;
 }) {
-  const [scope, setScope] = useState<PayrollGroupScope>(() => ({
-    categoryId: group?.categoryId ?? 0,
-    reference: group?.reference ?? "",
-    year: group?.year ?? year,
-    month: group?.month ?? new Date().getMonth() + 1,
-  }));
+  const fixedStart = group ? undefined : start;
+  const single = Boolean(fixedStart && !fixedStart.multiple);
+  const [scope, setScope] = useState<PayrollGroupScope>(
+    () =>
+      fixedStart?.scope ?? {
+        categoryId: group?.categoryId ?? 0,
+        reference: group?.reference ?? "",
+        year: group?.year ?? year,
+        month: group?.month ?? new Date().getMonth() + 1,
+      },
+  );
   const [original] = useState(records);
   const [rows, setRows] = useState(() =>
     records.length
@@ -560,18 +777,20 @@ export function PayrollGroupDialog({
   // SRF in Contract Management, for new groups in a mapped category.
   // Picking one is optional: No SRF keeps the typed reference (Jason,
   // 15 Dec 2026).
-  const [srfChoice, setSrfChoice] = useState<IcpSrfChoice>({
-    mode: "srf",
-    srfId: null,
-  });
+  const [srfChoice, setSrfChoice] = useState<IcpSrfChoice>(
+    () => fixedStart?.srfChoice ?? { mode: "srf", srfId: null },
+  );
   const [srfWarning, setSrfWarning] = useState<{
     warning: IcpSrfRepeatWarning;
     payload: PayrollGroupInput;
   } | null>(null);
-  const srfList = useOdosSrfs(group ? 0 : scope.categoryId);
-  const srfOffered = !group && Boolean(srfList.data?.mapped);
-  const pickedSrfId =
-    srfOffered && srfChoice.mode === "srf" ? srfChoice.srfId : null;
+  const srfList = useOdosSrfs(group || fixedStart ? 0 : scope.categoryId);
+  const srfOffered = !group && !fixedStart && Boolean(srfList.data?.mapped);
+  const pickedSrfId = fixedStart
+    ? (fixedStart.srf?.id ?? null)
+    : srfOffered && srfChoice.mode === "srf"
+      ? srfChoice.srfId
+      : null;
   const matchingGroup =
     !group &&
     groups.find(
@@ -657,11 +876,16 @@ export function PayrollGroupDialog({
       <DialogContent className="sm:max-w-4xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
-            {group ? "Edit payroll group" : "New payroll group"}
+            {group
+              ? "Edit payroll group"
+              : single
+                ? "New payroll entry"
+                : "New payroll group"}
           </DialogTitle>
           <DialogDescription>
-            Save individual payroll entries for manpower who share a contract,
-            reference and period.
+            {single
+              ? "Saved as a payroll group of one, so its cost reaches the SRF in Contract Management. Amounts are in RM."
+              : "Save individual payroll entries for manpower who share a contract, reference and period."}
           </DialogDescription>
         </DialogHeader>
         <form className="space-y-4" noValidate onSubmit={submit}>
@@ -681,6 +905,13 @@ export function PayrollGroupDialog({
                 canEdit={Boolean(user?.isPayrollHr) && !busy}
               />
             </>
+          ) : fixedStart ? (
+            <PayrollStartSummary
+              start={fixedStart}
+              categories={categories}
+              busy={busy}
+              onBack={onBack}
+            />
           ) : (
             <fieldset disabled={busy} className="space-y-3">
               <PayrollScopeFields
@@ -732,7 +963,8 @@ export function PayrollGroupDialog({
                 const paid = record?.workbookPayment?.status === "DONE";
                 const locked =
                   paid || Boolean(record?.batchId && !record.recoverable);
-                const removable = !paid && !record?.batchId;
+                // A single entry keeps its one row; Cancel discards it.
+                const removable = !paid && !record?.batchId && !single;
                 const label = form.name || `Manpower ${index + 1}`;
                 return (
                   <section key={row.key} className="rounded-lg border">
@@ -819,6 +1051,7 @@ export function PayrollGroupDialog({
                   </section>
                 );
               })}
+              {!single && (
               <Button
                 type="button"
                 variant="outline"
@@ -838,6 +1071,7 @@ export function PayrollGroupDialog({
               >
                 Add manpower
               </Button>
+              )}
             </fieldset>
           )}
           {removedCount > 0 && (
