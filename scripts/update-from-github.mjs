@@ -40,6 +40,7 @@ const dim = paint("2");
 
 const results = [];
 const notes = [];
+let liveDatabaseStep = null; // set when a schema change must be applied to the live database by hand
 const record = (step, status, detail = "") => results.push({ step, status, detail });
 
 function git(...gitArgs) {
@@ -69,7 +70,12 @@ function finish(safe, reason) {
   if (safe) {
     const warned = results.some((r) => r.status === "warn");
     console.log(green(bold(`SAFE TO PUBLISH: the workspace matches GitHub and ${warned ? "nothing got worse (WARN lines are known, older issues)" : "every check passed"}.`)));
-    console.log("Next: press Publish (Republish) in Replit.");
+    if (liveDatabaseStep) {
+      console.log(yellow(bold(`BEFORE PUBLISHING: ${liveDatabaseStep}`)));
+      console.log("Next: apply that change to the Production Database, then press Publish (Republish) in Replit.");
+    } else {
+      console.log("Next: press Publish (Republish) in Replit.");
+    }
   } else {
     console.log(red(bold(`DO NOT PUBLISH: ${reason}`)));
   }
@@ -207,7 +213,21 @@ if (installCmd) {
 const schemaFiles = changedFiles.filter((f) => /(^|\/)(lib\/db\/|migrations?\/|drizzle\/|schema\.(ts|js|sql)$)/.test(f));
 if (schemaFiles.length) {
   const push = existsSync(join("lib", "db", "package.json")) ? ` Update the development database with: ${packageManager} --filter db push` : "";
-  notes.push(`Database files changed (${schemaFiles.length}).${push} Publishing will show any production schema change for you to approve.`);
+  if (managedMigrationsOff()) {
+    notes.push(`Database files changed (${schemaFiles.length}).${push}`);
+    liveDatabaseStep =
+      "database files changed and this Repl has automatic migrations turned off (replitManagedMigrations = false in .replit), " +
+      "so publishing will NOT change the live database. Add the new columns or tables to the Production Database " +
+      "(Database, Production Database, My Data, SQL console) or the live app will error on them.";
+  } else {
+    notes.push(`Database files changed (${schemaFiles.length}).${push} Publishing will show any production schema change for you to approve.`);
+  }
+}
+
+// True when .replit turns off Replit's own schema migration on publish.
+function managedMigrationsOff() {
+  if (!existsSync(".replit")) return false;
+  return /^\s*replitManagedMigrations\s*=\s*false\b/m.test(readFileSync(".replit", "utf8"));
 }
 
 // 5. Checks.
