@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   db,
   ecsSopContractLinks,
@@ -18,8 +18,10 @@ import {
   contractCodeOf,
   forwardedSopStatuses,
   fromSen,
+  pickContract,
   sumFigures,
   type Figures,
+  type LinkedContract,
   type SignatoryRole,
   type SopLine,
   type SopStatus,
@@ -45,6 +47,12 @@ export const SOP_TABLES = [
   "ecs_sop_counters",
   "ecs_sop_worker_months",
   "ecs_sop_contract_links",
+];
+
+/** Columns added after the tables (20261216_ecs_sop_multi_contract.sql). */
+export const SOP_COLUMNS: [string, string][] = [
+  ["ecs_sop_contract_links", "others"],
+  ["ecs_sop_worker_months", "odos_contract_id"],
 ];
 
 export type Submission = typeof ecsSopSubmissions.$inferSelect;
@@ -162,9 +170,74 @@ export async function codesInLiveSubmissions(
   return new Map(rows.rows.map((r) => [r.code, r.reference]));
 }
 
+/**
+ * Earlier Contract Management contract picks, to prefill a worker's pick at
+ * import: the other phase of the same month (a live submission), then the
+ * worker's most recent earlier month sent to Contract Management.
+ */
+export async function earlierContractPicks(
+  tx: Transaction | typeof db,
+  period: string,
+  phase: string,
+  codes: string[],
+  exceptId?: number,
+) {
+  const otherPhase = new Map<string, number>();
+  const lastMonth = new Map<string, number>();
+  if (!codes.length) return { otherPhase, lastMonth };
+  const other = await tx.execute<{ code: string; pick: number }>(sql`
+    SELECT line->>'code' AS code, (line->>'odosContractId')::int AS pick
+    FROM ecs_sop_submissions s
+    JOIN ecs_sop_versions v ON v.submission_id = s.id AND v.version = s.current_version
+    CROSS JOIN LATERAL jsonb_array_elements(v.lines) AS line
+    WHERE s.period = ${period} AND s.phase <> ${phase} AND s.status <> 'rejected'
+      AND jsonb_typeof(line->'odosContractId') = 'number'
+      ${exceptId ? sql`AND s.id <> ${exceptId}` : sql``}
+    ORDER BY s.id`);
+  for (const r of other.rows) if (codes.includes(r.code)) otherPhase.set(r.code, Number(r.pick));
+  const months = await tx
+    .select({ code: ecsSopWorkerMonths.code, pick: ecsSopWorkerMonths.odosContractId })
+    .from(ecsSopWorkerMonths)
+    .where(
+      and(
+        inArray(ecsSopWorkerMonths.code, codes),
+        sql`${ecsSopWorkerMonths.period} < ${period}`,
+        sql`${ecsSopWorkerMonths.odosContractId} IS NOT NULL`,
+      ),
+    )
+    .orderBy(desc(ecsSopWorkerMonths.period));
+  for (const m of months) if (m.pick && !lastMonth.has(m.code)) lastMonth.set(m.code, m.pick);
+  return { otherPhase, lastMonth };
+}
+
 /* ─── Contract Management feed ─────────────────────────────────────────── */
 
 const moneyText = (sen: number) => fromSen(sen).toFixed(2);
+
+/** The ODOS contracts each ECS contract code is linked to, main one first. */
+export async function contractLinks(tx: Transaction | typeof db, codes?: string[]) {
+  const rows = await tx
+    .select()
+    .from(ecsSopContractLinks)
+    .where(codes ? inArray(ecsSopContractLinks.contractCode, codes.length ? codes : [""]) : undefined);
+  return new Map(rows.map((r) => [r.contractCode, { ...r, contracts: linkedContractsOf(r) }]));
+}
+
+export function linkedContractsOf(row: {
+  odosContractId: number;
+  odosLabel: string;
+  odosCtrNumber: string | null;
+  others: LinkedContract[] | null;
+}): LinkedContract[] {
+  const main = { odosContractId: row.odosContractId, odosLabel: row.odosLabel, odosCtrNumber: row.odosCtrNumber };
+  return [main, ...(row.others ?? []).filter((o) => o.odosContractId !== main.odosContractId)];
+}
+
+/** The ODOS contract a worker's month goes to, from the code's links and the worker's own pick. */
+const linkFields = (link: { contracts: LinkedContract[] } | undefined, pick: number | null | undefined) => {
+  const c = pickContract(link?.contracts ?? [], pick);
+  return { odosContractId: c?.odosContractId ?? null, odosCtrNumber: c?.odosCtrNumber ?? null };
+};
 
 /**
  * Rebuild the Contract Management record of each worker in `codes` for this
@@ -172,20 +245,6 @@ const moneyText = (sen: number) => fromSen(sen).toFixed(2);
  * Reviewer. Only a worker with both is sent; a changed record is queued for
  * ODOS in this transaction. Returns how many were queued.
  */
-/** The ODOS contract each ECS contract code is linked to. */
-export async function contractLinks(tx: Transaction | typeof db, codes?: string[]) {
-  const rows = await tx
-    .select()
-    .from(ecsSopContractLinks)
-    .where(codes ? inArray(ecsSopContractLinks.contractCode, codes.length ? codes : [""]) : undefined);
-  return new Map(rows.map((r) => [r.contractCode, r]));
-}
-
-const linkFields = (link: { odosContractId: number; odosCtrNumber: string | null } | undefined) => ({
-  odosContractId: link?.odosContractId ?? null,
-  odosCtrNumber: link?.odosCtrNumber ?? null,
-});
-
 export async function refreshWorkerMonths(
   tx: Transaction,
   period: string,
@@ -231,7 +290,10 @@ export async function refreshWorkerMonths(
     if (!basic || !ot) continue;
     const figures: Figures = sumFigures([basic.line.figures, ot.line.figures]);
     const status = cmStatusOf([basic.sub.status as SopStatus, ot.sub.status as SopStatus]);
-    const latestSub = ot.sub.id > basic.sub.id ? ot.sub : basic.sub;
+    const newest = ot.sub.id > basic.sub.id ? ot : basic;
+    const latestSub = newest.sub;
+    const earlier = newest === ot ? basic : ot;
+    const pick = newest.line.odosContractId ?? earlier.line.odosContractId ?? null;
     const record = {
       code: person.code,
       name: basic.line.name,
@@ -240,7 +302,7 @@ export async function refreshWorkerMonths(
       month,
       contractCode: latestSub.contractCode,
       contractName: latestSub.contractName,
-      ...linkFields(links.get(latestSub.contractCode)),
+      ...linkFields(links.get(latestSub.contractCode), pick),
       status,
       basic: { reference: basic.sub.reference, status: basic.sub.status },
       ot: { reference: ot.sub.reference, status: ot.sub.status },
@@ -260,6 +322,7 @@ export async function refreshWorkerMonths(
         basicSubmissionId: basic.sub.id,
         otSubmissionId: ot.sub.id,
         figures,
+        odosContractId: pick,
         hash,
       })
       .onConflictDoUpdate({
@@ -271,6 +334,7 @@ export async function refreshWorkerMonths(
           basicSubmissionId: basic.sub.id,
           otSubmissionId: ot.sub.id,
           figures,
+          odosContractId: pick,
           hash,
           updatedAt: new Date(),
         },
@@ -340,7 +404,7 @@ export async function workerMonthSnapshot() {
               month: mm,
               contractCode: m.contractCode,
               contractName: latestSub?.contractName ?? m.contractCode,
-              ...linkFields(links.get(m.contractCode)),
+              ...linkFields(links.get(m.contractCode), m.odosContractId),
               status: m.status,
               basic: { reference: basic?.reference ?? "", status: basic?.status ?? "" },
               ot: { reference: ot?.reference ?? "", status: ot?.status ?? "" },

@@ -3,6 +3,7 @@ import { MAX_PAYROLL_FILE_BYTES } from "@workspace/db/ecs-payroll";
 import type {
   CmStatus,
   Figures,
+  LinkedContract,
   SopLine,
   SopPhase,
   SopProblem,
@@ -17,6 +18,10 @@ export const sopRequest = <T>(path: string, method = "GET", body?: unknown) =>
   ecsRequest<T>(`/sop${path}`, method, body);
 
 export type Party = "initiator" | "reviewer" | "approver";
+export type { LinkedContract };
+
+/** Where a worker's Contract Management contract came from in the preview. */
+export type ContractPickSource = "only" | "chosen" | "otherPhase" | "lastMonth";
 
 export interface SopAccess {
   userId: number;
@@ -61,6 +66,9 @@ export interface PersonMatch {
   previousContract: string | null;
   previousCode: string | null;
   nettSen: number;
+  /** The Contract Management contract this worker's month goes to. */
+  odosContractId: number | null;
+  contractFrom: ContractPickSource | null;
 }
 
 export interface OdosContractChoice {
@@ -71,18 +79,15 @@ export interface OdosContractChoice {
 }
 
 export interface OdosLink {
-  odosContractId: number;
-  odosLabel: string;
-  odosCtrNumber: string | null;
+  /** Main one first. With more than one, each worker is given one of them. */
+  contracts: LinkedContract[];
   saved: boolean;
 }
 
 export interface ContractLinkRow {
   contractCode: string;
   name: string;
-  odosContractId: number | null;
-  odosLabel: string | null;
-  odosCtrNumber: string | null;
+  linked: LinkedContract[];
   updatedAt: string | null;
 }
 
@@ -204,7 +209,10 @@ export interface UploadPayload {
   phase: SopPhase;
   cells: (string | number | boolean | null)[][];
   matches?: Record<string, number | "new">;
-  odosLinks?: Record<string, number>;
+  /** By contract code: the Contract Management contracts, main one first. */
+  odosLinks?: Record<string, number[]>;
+  /** By Infotech code: each worker's own contract, when a code has more than one. */
+  workerContracts?: Record<string, number>;
   lockVersion?: number;
 }
 

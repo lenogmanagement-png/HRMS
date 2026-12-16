@@ -42,7 +42,9 @@ import {
   sopKey,
   sopRequest,
   type ContractLinks,
+  type ContractPickSource,
   type MonthRow,
+  type OdosContractChoice,
   type Signatories,
   type SopAccess,
   type SopInbox,
@@ -494,6 +496,75 @@ function SignatoryLists({ canWrite }: { canWrite: boolean }) {
   );
 }
 
+/* ─── Contract Management contract picker ─────────────────────────────── */
+
+/** One or more ODOS contracts for an ECS contract code, main one first. */
+function ContractPicker({
+  code,
+  options,
+  value,
+  onChange,
+  disabled,
+}: {
+  code: string;
+  options: OdosContractChoice[];
+  value: number[];
+  onChange: (ids: number[]) => void;
+  disabled?: boolean;
+}) {
+  const labelOf = (id: number) => options.find((o) => o.id === id)?.label ?? `Contract ${id}`;
+  const left = options.filter((o) => !value.includes(o.id));
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {value.map((id, i) => (
+        <span
+          key={id}
+          className="inline-flex items-center gap-1 rounded-full border bg-background px-2.5 py-0.5 text-xs"
+        >
+          {labelOf(id)}
+          {i === 0 && value.length > 1 && (
+            <span className="rounded bg-muted px-1 text-[10px] uppercase text-muted-foreground">Main</span>
+          )}
+          {value.length > 1 && (
+            <button
+              type="button"
+              aria-label={`Remove ${labelOf(id)} from ${code}`}
+              className="ml-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
+              disabled={disabled}
+              onClick={() => onChange(value.filter((v) => v !== id))}
+            >
+              ×
+            </button>
+          )}
+        </span>
+      ))}
+      {left.length > 0 && (
+        <select
+          aria-label={value.length ? `Add another Contract Management contract to ${code}` : `Contract Management contract for ${code}`}
+          className={cn(selectClass, value.length ? "w-auto min-w-[200px] max-w-full" : "min-w-[320px] max-w-full")}
+          value=""
+          disabled={disabled}
+          onChange={(e) => e.target.value && onChange([...value, Number(e.target.value)])}
+        >
+          <option value="">{value.length ? "Add another contract…" : "Choose the ODOS contract…"}</option>
+          {left.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      )}
+    </div>
+  );
+}
+
+const pickSourceLabels: Record<ContractPickSource, string> = {
+  only: "",
+  chosen: "Chosen",
+  otherPhase: "Same as the other phase",
+  lastMonth: "Same as last month",
+};
+
 /* ─── Contract links ──────────────────────────────────────────────────── */
 
 /** Which ODOS contract each ECS contract code (C26-015) belongs to. Set in the
@@ -505,7 +576,7 @@ function ContractLinkList() {
     queryFn: () => sopRequest<ContractLinks>("/contract-links"),
   });
   const save = useMutation({
-    mutationFn: (v: { contractCode: string; odosContractId: number }) => sopRequest("/contract-links", "PUT", v),
+    mutationFn: (v: { contractCode: string; odosContractIds: number[] }) => sopRequest("/contract-links", "PUT", v),
     onSuccess: () => void client.invalidateQueries({ queryKey: sopKey }),
   });
   const options = links.data?.odosContracts;
@@ -513,7 +584,8 @@ function ContractLinkList() {
     <div className="space-y-3">
       <p className="text-sm text-muted-foreground">
         The Infotech file names each contract by its ECS code (for example C26-015). Contract Management numbers contracts by the client&apos;s reference,
-        so each code is linked to its ODOS contract once. Changing a link moves months already sent to the newly chosen contract.
+        so each code is linked to its ODOS contract once. A code can have more than one: each worker is then given one of them at import (one worker, one contract).
+        Removing a contract moves its workers&apos; months already sent to the main (first) contract.
       </p>
       <ErrorText error={links.error ?? save.error} />
       <Problems problems={links.data?.problems ?? []} />
@@ -534,24 +606,17 @@ function ContractLinkList() {
                 </td>
                 <td className={cellClass}>
                   {options ? (
-                    <select
-                      aria-label={`Contract Management contract for ${r.contractCode}`}
-                      className={cn(selectClass, "min-w-[320px] max-w-full")}
-                      value={r.odosContractId ? String(r.odosContractId) : ""}
+                    <ContractPicker
+                      code={r.contractCode}
+                      options={options}
+                      value={r.linked.map((c) => c.odosContractId)}
                       disabled={save.isPending}
-                      onChange={(e) =>
-                        e.target.value && save.mutate({ contractCode: r.contractCode, odosContractId: Number(e.target.value) })
-                      }
-                    >
-                      <option value="">Not linked yet</option>
-                      {options.map((o) => (
-                        <option key={o.id} value={o.id}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(ids) => ids.length && save.mutate({ contractCode: r.contractCode, odosContractIds: ids })}
+                    />
+                  ) : r.linked.length ? (
+                    r.linked.map((c) => c.odosLabel).join(", ")
                   ) : (
-                    (r.odosLabel ?? "Not linked yet")
+                    "Not linked yet"
                   )}
                 </td>
               </tr>
@@ -578,7 +643,9 @@ export function UploadDialog({
   const [phase, setPhase] = useState<SopPhase>(replace?.phase ?? "basic");
   const [payload, setPayload] = useState<UploadPayload | null>(null);
   const [matches, setMatches] = useState<Record<string, number | "new">>({});
-  const [odosLinks, setOdosLinks] = useState<Record<string, number>>({});
+  const [odosLinks, setOdosLinks] = useState<Record<string, number[]>>({});
+  /** Only the worker picks made here; prefilled ones come back in the preview. */
+  const [workerContracts, setWorkerContracts] = useState<Record<string, number>>({});
   const [readError, setReadError] = useState<unknown>(null);
   const preview = useMutation({
     mutationFn: (p: UploadPayload) =>
@@ -588,16 +655,22 @@ export function UploadDialog({
       for (const c of data.contracts)
         for (const p of c.people) if (p.kind !== "known") initial[p.code] = p.manpowerId ?? "new";
       setMatches(initial);
-      const links: Record<string, number> = {};
-      for (const c of data.contracts) if (c.odosLink) links[c.contractCode] = c.odosLink.odosContractId;
+      const links: Record<string, number[]> = {};
+      for (const c of data.contracts)
+        if (c.odosLink) links[c.contractCode] = c.odosLink.contracts.map((l) => l.odosContractId);
       setOdosLinks((prev) => ({ ...links, ...prev }));
     },
   });
-  /** Picking the Contract Management contract checks the file again with it. */
-  const chooseOdos = (contractCode: string, id: number) => {
-    const next = { ...odosLinks, [contractCode]: id };
+  /** Picking Contract Management contracts checks the file again with them. */
+  const chooseOdos = (contractCode: string, ids: number[]) => {
+    const next = { ...odosLinks, [contractCode]: ids };
     setOdosLinks(next);
-    if (payload) preview.mutate({ ...payload, matches, odosLinks: next });
+    if (payload) preview.mutate({ ...payload, matches, odosLinks: next, workerContracts });
+  };
+  const chooseWorkers = (picks: Record<string, number>) => {
+    const next = { ...workerContracts, ...picks };
+    setWorkerContracts(next);
+    if (payload) preview.mutate({ ...payload, matches, odosLinks, workerContracts: next });
   };
   const confirm = useMutation({
     mutationFn: () =>
@@ -606,12 +679,14 @@ export function UploadDialog({
             ...payload!,
             matches,
             odosLinks,
+            workerContracts,
             lockVersion: replace.lockVersion,
           })
         : sopRequest<{ submissions: { id: number; reference: string }[] }>("/uploads/confirm", "POST", {
             ...payload!,
             matches,
             odosLinks,
+            workerContracts,
           }),
     onSuccess: (data) => {
       void client.invalidateQueries({ queryKey: sopKey });
@@ -628,6 +703,7 @@ export function UploadDialog({
       const p = await readInfotechFile(file, phase);
       setPayload(p);
       setOdosLinks({});
+      setWorkerContracts({});
       preview.mutate(p);
     } catch (err) {
       setReadError(err);
@@ -642,14 +718,15 @@ export function UploadDialog({
     (p) => !replace || !p.contractCode || p.contractCode === replace.contractCode,
   );
   const blocked = relevantProblems.some((p) => p.level === "error") || !contracts.length;
+  const multi = (c: UploadPreview["contracts"][number]) => (c.odosLink?.contracts.length ?? 0) > 1;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[90vh] max-w-5xl overflow-y-auto">
+      <DialogContent className="max-h-[90vh] max-w-5xl grid-cols-[minmax(0,1fr)] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{replace ? "Replace payroll file" : "Import Payroll File"}</DialogTitle>
           <DialogDescription>
-            The Infotech Monthly PayRoll Summary Detailed Report (By Extra Classification). Each Extra Classification starts with its ECS contract code (such as C26-015), linked once to its Contract Management contract;
-            every contract in the file becomes its own submission. The file is checked, not recalculated.
+            The Infotech Monthly PayRoll Summary Detailed Report (By Extra Classification). Each Extra Classification starts with its ECS contract code (such as C26-015), linked once to its Contract Management contract or contracts;
+            every contract code in the file becomes its own submission, and with more than one Contract Management contract each worker is given one. The file is checked, not recalculated.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
@@ -694,7 +771,7 @@ export function UploadDialog({
               </div>
               <Problems problems={relevantProblems} />
               {contracts.map((c) => (
-                <div key={c.contractCode} className="rounded-md border">
+                <div key={c.contractCode} className="min-w-0 rounded-md border">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-3 py-2 text-sm">
                     <span>
                       <span className="font-semibold">{c.contractCode}</span> · {c.contractName}
@@ -706,22 +783,17 @@ export function UploadDialog({
                   <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-sm">
                     <span className="font-medium">Contract Management contract</span>
                     {data.odosContracts ? (
-                      <select
-                        aria-label={`Contract Management contract for ${c.contractCode}`}
-                        className={cn(selectClass, "min-w-[320px] max-w-full")}
-                        value={odosLinks[c.contractCode] ? String(odosLinks[c.contractCode]) : ""}
+                      <ContractPicker
+                        code={c.contractCode}
+                        options={data.odosContracts}
+                        value={odosLinks[c.contractCode] ?? []}
                         disabled={preview.isPending}
-                        onChange={(e) => e.target.value && chooseOdos(c.contractCode, Number(e.target.value))}
-                      >
-                        <option value="">Choose the ODOS contract…</option>
-                        {data.odosContracts.map((o) => (
-                          <option key={o.id} value={o.id}>
-                            {o.label}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(ids) => ids.length && chooseOdos(c.contractCode, ids)}
+                      />
                     ) : (
-                      <span>{c.odosLink?.odosLabel ?? "Contract Management could not be reached"}</span>
+                      <span>
+                        {c.odosLink?.contracts.map((l) => l.odosLabel).join(", ") ?? "Contract Management could not be reached"}
+                      </span>
                     )}
                     {c.odosLink?.saved ? (
                       <span className="text-xs text-muted-foreground">Saved for {c.contractCode}</span>
@@ -729,6 +801,46 @@ export function UploadDialog({
                       <span className="text-xs text-amber-800">Saved for {c.contractCode} when you create the submissions</span>
                     ) : null}
                   </div>
+                  {c.odosLink && c.odosLink.contracts.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-3 py-2 text-sm">
+                      <span className="text-muted-foreground">
+                        Each worker goes to one of these contracts. The submission stays one combined payroll.
+                      </span>
+                      <span className="flex flex-wrap gap-1.5">
+                        {c.odosLink.contracts.map((l) => (
+                          <span key={l.odosContractId} className="rounded bg-muted px-2 py-0.5 text-xs">
+                            {l.odosCtrNumber || l.odosLabel}: {c.people.filter((p) => p.odosContractId === l.odosContractId).length} pax
+                          </span>
+                        ))}
+                        {c.people.some((p) => !p.odosContractId) && (
+                          <span className="rounded bg-red-100 px-2 py-0.5 text-xs text-red-900">
+                            Not chosen: {c.people.filter((p) => !p.odosContractId).length} pax
+                          </span>
+                        )}
+                      </span>
+                      <label className="ml-auto flex items-center gap-1.5 whitespace-nowrap">
+                        <span>Set all to</span>
+                        <select
+                          aria-label={`Set every worker of ${c.contractCode} to`}
+                          className={cn(selectClass, "w-auto min-w-[200px] max-w-[360px]")}
+                          value=""
+                          disabled={preview.isPending}
+                          onChange={(e) =>
+                            e.target.value &&
+                            chooseWorkers(Object.fromEntries(c.people.map((p) => [p.code, Number(e.target.value)])))
+                          }
+                        >
+                          <option value="">Choose…</option>
+                          {c.odosLink.contracts.map((l) => (
+                            <option key={l.odosContractId} value={l.odosContractId}>
+                              {l.odosLabel}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  )}
+                  <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead className={headingClass}>
                       <tr>
@@ -737,6 +849,7 @@ export function UploadDialog({
                         <th className={cellClass}>Nett (RM)</th>
                         <th className={cellClass}>HRMS person</th>
                         <th className={cellClass}>Contract</th>
+                        {multi(c) && <th className={cellClass}>CM contract</th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -782,10 +895,32 @@ export function UploadDialog({
                               "Assigned from this file"
                             )}
                           </td>
+                          {multi(c) && (
+                            <td className={cellClass}>
+                              <select
+                                aria-label={`Contract Management contract for ${p.code}`}
+                                className={cn(selectClass, "w-auto min-w-[220px]", !p.odosContractId && "border-red-400")}
+                                value={p.odosContractId ? String(p.odosContractId) : ""}
+                                disabled={preview.isPending}
+                                onChange={(e) => e.target.value && chooseWorkers({ [p.code]: Number(e.target.value) })}
+                              >
+                                <option value="">Choose…</option>
+                                {c.odosLink!.contracts.map((l) => (
+                                  <option key={l.odosContractId} value={l.odosContractId}>
+                                    {l.odosCtrNumber || l.odosLabel}
+                                  </option>
+                                ))}
+                              </select>
+                              {p.contractFrom && pickSourceLabels[p.contractFrom] && (
+                                <span className="block text-xs text-muted-foreground">{pickSourceLabels[p.contractFrom]}</span>
+                              )}
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               ))}
               <div className="flex flex-wrap justify-end gap-2">
