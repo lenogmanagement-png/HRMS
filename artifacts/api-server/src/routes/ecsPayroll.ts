@@ -11,6 +11,7 @@ import activity from "./ecsPayrollActivity";
 import work from "./ecsPayrollWork";
 import cycles from "./ecsPayrollCycles";
 import master from "./ecsPayrollMaster";
+import sop from "./ecsSop";
 
 const router = Router();
 const payroll = Router();
@@ -44,6 +45,7 @@ payroll.use(async (req, res, next) => {
 payroll.get("/access", (req, res) =>
   res.json({ operator: isPayrollOperator(req.user!) }),
 );
+payroll.use(sop);
 payroll.use(master);
 payroll.use(cycles);
 payroll.use(work);

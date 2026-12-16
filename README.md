@@ -276,6 +276,18 @@ If cycle creation reports that ECS payroll assignment storage needs an update, a
 
 Run `pnpm build` followed by `node scripts/ecs-payroll.integration.mjs` for the disposable PostgreSQL integration checks. Add `--browser` to test cycle creation, Excel upload and re-import in Chromium.
 
+### ECS Payroll Review & Approval (Infotech upload, SOP sign off, CM link)
+
+Apply `lib/db/migrations/20261216_ecs_sop.sql` to the HRMS database (Production Database SQL console in Replit) before publishing. It is safe to rerun. Until it is applied the screen answers 503 with the migration name.
+
+Open **External Administration → Payroll Review & Approval**. HR Administration editors and Super Admins keep the **Reviewers and Approvers** lists. A payroll HR operator uploads the Infotech *Monthly PayRoll Summary Detailed Report (By Extra Classification)* once for **Basic Salary** and once for **OT** each month. Every classification heading must start with the ODOS master contract number (for example `C25-007 ...`); one file may hold several contracts. The upload is read in the browser, totals are rechecked on the server (Gross, Nett, subtotals and grand total), unknown workers are matched or registered into External Manpower, and one draft submission is created per contract and phase. Workers without OT must still appear in the OT file at RM 0.
+
+Each submission follows the SOP: Initiator confirms and submits, the Reviewer forwards or returns, the Approver approves or rejects. Initiator, Reviewer and Approver must be three different people. A returned submission is corrected by replacing the file (a new version); a rejected one can be resubmitted as a new linked submission. Approval stores the final summary PDF with stored signatures. Every open, download and action is logged. The Payroll Process Tracking checks for summary review and approval now need the matching forwarded or approved submission.
+
+When a worker has both Basic and OT forwarded for a month, the combined figures go to ODOS through the signed sync channel (`ecs_payroll_month.upserted`), one record per worker, and ODOS shows them in Payroll Summary tagged Reviewed, Approved or Rejected. ODOS can also pull the full set from `GET /api/integrations/odos/v1/ecs-payroll-months`.
+
+Run `node scripts/ecs-sop.integration.mjs` after `pnpm build` for the disposable PostgreSQL checks of this flow (fake ODOS included).
+
 ### ODOS contract names for document submissions
 
 Run `node scripts/migrate-external-manpower.mjs`, then
