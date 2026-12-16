@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   db,
+  ecsSopContractLinks,
   ecsSopPeople,
   ecsSopSignatories,
   ecsSopSubmissions,
@@ -14,6 +15,7 @@ import {
 } from "@workspace/db";
 import {
   cmStatusOf,
+  contractCodeOf,
   forwardedSopStatuses,
   fromSen,
   sumFigures,
@@ -42,6 +44,7 @@ export const SOP_TABLES = [
   "ecs_sop_final_pdfs",
   "ecs_sop_counters",
   "ecs_sop_worker_months",
+  "ecs_sop_contract_links",
 ];
 
 export type Submission = typeof ecsSopSubmissions.$inferSelect;
@@ -169,6 +172,20 @@ const moneyText = (sen: number) => fromSen(sen).toFixed(2);
  * Reviewer. Only a worker with both is sent; a changed record is queued for
  * ODOS in this transaction. Returns how many were queued.
  */
+/** The ODOS contract each ECS contract code is linked to. */
+export async function contractLinks(tx: Transaction | typeof db, codes?: string[]) {
+  const rows = await tx
+    .select()
+    .from(ecsSopContractLinks)
+    .where(codes ? inArray(ecsSopContractLinks.contractCode, codes.length ? codes : [""]) : undefined);
+  return new Map(rows.map((r) => [r.contractCode, r]));
+}
+
+const linkFields = (link: { odosContractId: number; odosCtrNumber: string | null } | undefined) => ({
+  odosContractId: link?.odosContractId ?? null,
+  odosCtrNumber: link?.odosCtrNumber ?? null,
+});
+
 export async function refreshWorkerMonths(
   tx: Transaction,
   period: string,
@@ -206,6 +223,7 @@ export async function refreshWorkerMonths(
     .innerJoin(externalManpowerTable, eq(externalManpowerTable.id, ecsSopPeople.manpowerId))
     .where(inArray(ecsSopPeople.code, codes));
   const [year, month] = period.split("-").map(Number);
+  const links = await contractLinks(tx);
   let queued = 0;
   for (const person of people) {
     const basic = latest("basic", person.code);
@@ -222,6 +240,7 @@ export async function refreshWorkerMonths(
       month,
       contractCode: latestSub.contractCode,
       contractName: latestSub.contractName,
+      ...linkFields(links.get(latestSub.contractCode)),
       status,
       basic: { reference: basic.sub.reference, status: basic.sub.status },
       ot: { reference: ot.sub.reference, status: ot.sub.status },
@@ -301,6 +320,7 @@ export async function workerMonthSnapshot() {
       ? await tx.select().from(ecsSopSubmissions).where(inArray(ecsSopSubmissions.id, subIds))
       : [];
     const byId = new Map(subs.map((s) => [s.id, s]));
+    const links = await contractLinks(tx);
     return {
       seq,
       records: rows.map(({ month: m, name }) => {
@@ -320,6 +340,7 @@ export async function workerMonthSnapshot() {
               month: mm,
               contractCode: m.contractCode,
               contractName: latestSub?.contractName ?? m.contractCode,
+              ...linkFields(links.get(m.contractCode)),
               status: m.status,
               basic: { reference: basic?.reference ?? "", status: basic?.status ?? "" },
               ot: { reference: ot?.reference ?? "", status: ot?.status ?? "" },
@@ -437,7 +458,8 @@ export async function requireSopEvidence(
     .from(ecsSopSubmissions)
     .where(
       and(
-        eq(ecsSopSubmissions.contractCode, contractCode.trim().toUpperCase()),
+        // A cycle holds the ECS contract's full name ("C26-015 PCMSB ..."); submissions hold its code.
+        eq(ecsSopSubmissions.contractCode, contractCodeOf(contractCode)),
         eq(ecsSopSubmissions.period, period),
         eq(ecsSopSubmissions.phase, phase),
       ),

@@ -8,6 +8,7 @@ import {
   ecsContracts,
   ecsManpower,
   ecsSopAccessLog,
+  ecsSopContractLinks,
   ecsSopEvents,
   ecsSopFinalPdfs,
   ecsSopPeople,
@@ -24,6 +25,7 @@ import {
 } from "@workspace/db";
 import { MAX_PAYROLL_FILE_BYTES, period as periodSchema } from "@workspace/db/ecs-payroll";
 import {
+  contractCodeOf,
   normalizeCode,
   normalizeName,
   parseInfotech,
@@ -52,6 +54,7 @@ import {
 } from "../lib/ecsPayrollStore";
 import {
   codesInLiveSubmissions,
+  contractLinks,
   currentVersion,
   displayName,
   eligibleSignatory,
@@ -71,6 +74,7 @@ import { ecsSopPdf, type SopSigner } from "../lib/ecsSopPdf";
 import { notifySop, type SopNotice } from "../lib/ecsSopMail";
 import { enqueueManpowerUpserts, kickOdosSync } from "../lib/odosSync";
 import { fetchOdosContracts } from "../lib/odosRead";
+import type { OdosContractOption } from "@workspace/db/icp-srf";
 import { appUrlFrom } from "../lib/payrollNotifications";
 import { tablesReady } from "../lib/schemaReady";
 import { savePeople } from "./ecsPayrollMaster";
@@ -95,7 +99,7 @@ router.use("/sop", async (_req, _res, next) => {
   if (!(await tablesReady(...SOP_TABLES)))
     throw new PayrollError(
       503,
-      "ECS payroll approval storage is unavailable. Apply migration 20261216_ecs_sop.sql.",
+      "ECS payroll approval storage is unavailable. Apply migrations 20261216_ecs_sop.sql and 20261216_ecs_sop_contract_links.sql.",
     );
   if (!(await ensureSopGuards()))
     throw new PayrollError(503, "ECS payroll approval safeguards could not be installed.");
@@ -228,6 +232,8 @@ const uploadBody = z.object({
   lockVersion: z.number().int().positive().optional(),
   /** Previewing a replacement file for this submission: its own workers are not duplicates. */
   replaceId: z.number().int().positive().optional(),
+  /** ODOS master contract chosen for a contract code in this file, by code. */
+  odosLinks: z.record(z.string(), z.number().int().positive()).optional(),
 });
 type UploadBody = z.infer<typeof uploadBody>;
 
@@ -250,6 +256,8 @@ interface PersonMatch {
   manpowerName: string | null;
   candidates: { id: number; name: string }[];
   previousContract: string | null;
+  /** Code of the contract the master list has now (C26-015), to compare with this file's. */
+  previousCode: string | null;
 }
 
 async function matchPeople(
@@ -290,6 +298,7 @@ async function matchPeople(
   return lines.map((l) => {
     const k = byCode.get(l.code);
     const previousContract = contractOf.get(l.code) ?? null;
+    const previousCode = previousContract ? contractCodeOf(previousContract) : null;
     if (k)
       return {
         code: l.code,
@@ -299,6 +308,7 @@ async function matchPeople(
         manpowerName: k.name,
         candidates: [],
         previousContract,
+        previousCode,
       };
     const key = normalizeName(l.name);
     const tokens = new Set(key.split(" ").filter((t) => t.length > 1));
@@ -338,17 +348,59 @@ async function matchPeople(
       manpowerName: manpower?.name ?? null,
       candidates,
       previousContract,
+      previousCode,
     };
   });
+}
+
+interface OdosLink {
+  odosContractId: number;
+  odosLabel: string;
+  odosCtrNumber: string | null;
+  /** Already stored for this contract code (nothing to save on confirm). */
+  saved: boolean;
 }
 
 interface Analysis {
   report: InfotechReport;
   phase: SopPhase;
   period: string | null;
-  slices: (ContractSlice & { totals: Figures; pax: number; nett: number; problems: SopProblem[]; people: PersonMatch[] })[];
+  slices: (ContractSlice & {
+    totals: Figures;
+    pax: number;
+    nett: number;
+    problems: SopProblem[];
+    people: PersonMatch[];
+    /** The HRMS ECS contract this code belongs to ("C26-015 PCMSB ..."), or the code for a new one. */
+    ecsContractNumber: string;
+    odosLink: OdosLink | null;
+  })[];
   problems: SopProblem[];
   blocked: boolean;
+  odosContracts: OdosContractOption[] | null;
+}
+
+/** The HRMS ECS contract whose number starts with this code, active ones first. */
+async function ecsContractNumbers(tx: Transaction | typeof db) {
+  const rows = await tx
+    .select({ number: ecsContracts.number, active: ecsContracts.active })
+    .from(ecsContracts);
+  return (code: string) => {
+    const same = rows.filter((r) => contractCodeOf(r.number) === code);
+    return (same.find((r) => r.active) ?? same[0])?.number ?? null;
+  };
+}
+
+async function loadOdosContracts(problems: SopProblem[]) {
+  try {
+    return await fetchOdosContracts();
+  } catch (err) {
+    problems.push({
+      level: "warning",
+      message: `Contract Management could not be reached: ${(err as Error).message}`,
+    });
+    return null;
+  }
 }
 
 async function analyze(
@@ -359,25 +411,45 @@ async function analyze(
   const report = parseInfotech(body.cells);
   const problems: SopProblem[] = [...report.problems, ...phaseProblems(report, body.phase)];
   const slices = slicesOf(report);
-  if (slices.length) {
-    try {
-      const contracts = await fetchOdosContracts();
-      const known = new Set(
-        contracts.map((c) => (c.ctrNumber ?? "").trim().toUpperCase()).filter(Boolean),
-      );
-      for (const s of slices)
-        if (!known.has(s.contractCode))
-          problems.push({
-            level: "error",
-            message: `Contract ${s.contractCode} is not in Contract Management. Check the Extra Classification Name, or add the contract in ODOS first.`,
-            contractCode: s.contractCode,
-          });
-    } catch (err) {
+  const odosContracts = slices.length ? await loadOdosContracts(problems) : null;
+  const saved = await contractLinks(tx, slices.map((s) => s.contractCode));
+  const ecsNumberOf = await ecsContractNumbers(tx);
+  const links = new Map<string, OdosLink | null>();
+  for (const s of slices) {
+    const pick = body.odosLinks?.[s.contractCode];
+    const stored = saved.get(s.contractCode);
+    const wanted = pick ?? stored?.odosContractId;
+    let link: OdosLink | null = null;
+    if (wanted) {
+      const option = odosContracts?.find((o) => o.id === wanted);
+      if (option)
+        link = {
+          odosContractId: option.id,
+          odosLabel: option.label,
+          odosCtrNumber: option.ctrNumber,
+          saved: stored?.odosContractId === option.id,
+        };
+      else if (!odosContracts && stored?.odosContractId === wanted)
+        link = { ...stored, saved: true }; // unreachable now, but checked when it was saved
+      else if (odosContracts)
+        problems.push({
+          level: "error",
+          message: `The Contract Management contract linked to ${s.contractCode} no longer exists. Choose it again.`,
+          contractCode: s.contractCode,
+        });
+      else
+        problems.push({
+          level: "error",
+          message: `Contract Management could not be reached to check the contract chosen for ${s.contractCode}. Try again shortly.`,
+          contractCode: s.contractCode,
+        });
+    } else
       problems.push({
-        level: "warning",
-        message: `Contract numbers could not be checked with Contract Management: ${(err as Error).message}`,
+        level: "error",
+        message: `Choose the Contract Management contract for ${s.contractCode}.`,
+        contractCode: s.contractCode,
       });
-    }
+    links.set(s.contractCode, link);
   }
   if (report.period) {
     const live = await codesInLiveSubmissions(tx, report.period, body.phase, exceptSubmissionId);
@@ -411,9 +483,12 @@ async function analyze(
       ...sliceTotals(s.lines),
       problems: problems.filter((p) => p.contractCode === s.contractCode),
       people: s.lines.map((l) => peopleBy.get(l.code)!),
+      ecsContractNumber: ecsNumberOf(s.contractCode) ?? s.contractCode,
+      odosLink: links.get(s.contractCode) ?? null,
     })),
     problems,
     blocked: problems.some((p) => p.level === "error"),
+    odosContracts,
   };
 }
 
@@ -425,9 +500,12 @@ function previewOf(a: Analysis) {
     company: a.report.company,
     problems: a.problems,
     blocked: a.blocked,
+    odosContracts: a.odosContracts?.map((o) => ({ id: o.id, label: o.label, ctrNumber: o.ctrNumber, client: o.client })) ?? null,
     contracts: a.slices.map((s) => ({
       contractCode: s.contractCode,
       contractName: s.contractName,
+      ecsContractNumber: s.ecsContractNumber,
+      odosLink: s.odosLink,
       pax: s.pax,
       nettSen: s.nett,
       problems: s.problems,
@@ -492,7 +570,7 @@ async function registerPeople(
       if (
         prev &&
         !prev.profile.removedOn &&
-        prev.profile.contractNumber === s.contractCode &&
+        prev.profile.contractNumber === s.ecsContractNumber &&
         prev.profile.fullName === l.name
       )
         continue;
@@ -508,7 +586,7 @@ async function registerPeople(
           ...(prev ? (({ removedOn, ...rest }) => rest)(prev.profile) : {}),
           staffId: l.code,
           fullName: l.name,
-          contractNumber: s.contractCode,
+          contractNumber: s.ecsContractNumber,
         },
         previous: prev,
       });
@@ -518,7 +596,42 @@ async function registerPeople(
     await tx
       .update(ecsContracts)
       .set({ name: s.contractName })
-      .where(and(eq(ecsContracts.number, s.contractCode), eq(ecsContracts.name, s.contractCode)));
+      .where(and(eq(ecsContracts.number, s.ecsContractNumber), eq(ecsContracts.name, s.ecsContractNumber)));
+}
+
+/** Stores the ODOS contract for an ECS contract code, with an audit row when it changes. */
+async function saveContractLink(
+  tx: Transaction,
+  actor: PublicUser,
+  contractCode: string,
+  link: Omit<OdosLink, "saved">,
+) {
+  const [before] = await tx
+    .select()
+    .from(ecsSopContractLinks)
+    .where(eq(ecsSopContractLinks.contractCode, contractCode));
+  if (before?.odosContractId === link.odosContractId && before.odosLabel === link.odosLabel) return false;
+  const values = {
+    odosContractId: link.odosContractId,
+    odosLabel: link.odosLabel,
+    odosCtrNumber: link.odosCtrNumber,
+    updatedBy: actor.id,
+    updatedAt: new Date(),
+  };
+  await tx
+    .insert(ecsSopContractLinks)
+    .values({ contractCode, ...values })
+    .onConflictDoUpdate({ target: ecsSopContractLinks.contractCode, set: values });
+  await tx.insert(ecsAudit).values(
+    auditRecord(
+      actor,
+      "link ECS contract to Contract Management",
+      contractCode,
+      before ? { odosContractId: before.odosContractId, odosLabel: before.odosLabel } : null,
+      { odosContractId: link.odosContractId, odosLabel: link.odosLabel },
+    ),
+  );
+  return true;
 }
 
 async function storeUpload(tx: Transaction, body: UploadBody, a: Analysis, actor: PublicUser) {
@@ -557,6 +670,8 @@ router.post("/sop/uploads/confirm", requirePayrollOperator, json({ limit: "40mb"
       throw new PayrollError(400, "The file has no workers.");
     const uploadId = await storeUpload(tx, body, a, actor);
     await registerPeople(tx, actor, a.period, a.slices);
+    for (const s of a.slices)
+      if (s.odosLink && !s.odosLink.saved) await saveContractLink(tx, actor, s.contractCode, s.odosLink);
     const created: { id: number; reference: string; contractCode: string }[] = [];
     for (const s of a.slices) {
       if (!s.lines.length) continue;
@@ -589,6 +704,74 @@ router.post("/sop/uploads/confirm", requirePayrollOperator, json({ limit: "40mb"
   });
   kickOdosSync();
   res.status(201).json({ submissions: result });
+});
+
+/* ─── Contract links (ECS contract code → ODOS master contract) ────────── */
+
+router.get("/sop/contract-links", requirePayrollOperator, async (_req, res) => {
+  const problems: SopProblem[] = [];
+  const [contracts, links, used, odos] = await Promise.all([
+    db.select({ number: ecsContracts.number, name: ecsContracts.name, active: ecsContracts.active }).from(ecsContracts),
+    contractLinks(db),
+    db.selectDistinct({ code: ecsSopSubmissions.contractCode, name: ecsSopSubmissions.contractName }).from(ecsSopSubmissions),
+    loadOdosContracts(problems),
+  ]);
+  const rows = new Map<string, { contractCode: string; name: string }>();
+  for (const c of contracts)
+    if (c.active) rows.set(contractCodeOf(c.number), { contractCode: contractCodeOf(c.number), name: c.name });
+  for (const u of used)
+    if (!rows.has(u.code)) rows.set(u.code, { contractCode: u.code, name: u.name });
+  for (const code of links.keys())
+    if (!rows.has(code)) rows.set(code, { contractCode: code, name: code });
+  res.json({
+    odosContracts: odos?.map((o) => ({ id: o.id, label: o.label, ctrNumber: o.ctrNumber, client: o.client })) ?? null,
+    problems,
+    contracts: [...rows.values()]
+      .sort((a, b) => a.contractCode.localeCompare(b.contractCode))
+      .map((r) => {
+        const l = links.get(r.contractCode);
+        return {
+          ...r,
+          odosContractId: l?.odosContractId ?? null,
+          odosLabel: l?.odosLabel ?? null,
+          odosCtrNumber: l?.odosCtrNumber ?? null,
+          updatedAt: l?.updatedAt ?? null,
+        };
+      }),
+  });
+});
+
+const linkBody = z.object({
+  contractCode: z.string().trim().min(1).max(100),
+  odosContractId: z.number().int().positive(),
+});
+
+router.put("/sop/contract-links", requirePayrollOperator, async (req, res) => {
+  const body = linkBody.parse(req.body);
+  const code = contractCodeOf(body.contractCode);
+  const option = (await fetchOdosContracts()).find((o) => o.id === body.odosContractId);
+  if (!option) throw new PayrollError(400, "Choose a contract that exists in Contract Management.");
+  const actor = req.user!;
+  const changed = await db.transaction(async (tx) => {
+    await lockSop(tx);
+    const changed = await saveContractLink(tx, actor, code, {
+      odosContractId: option.id,
+      odosLabel: option.label,
+      odosCtrNumber: option.ctrNumber,
+    });
+    if (!changed) return false;
+    // Months already sent move to the newly linked contract in ODOS.
+    const months = await tx
+      .select({ period: ecsSopWorkerMonths.period, code: ecsSopWorkerMonths.code })
+      .from(ecsSopWorkerMonths)
+      .where(eq(ecsSopWorkerMonths.contractCode, code));
+    const byPeriod = new Map<string, string[]>();
+    for (const m of months) byPeriod.set(m.period, [...(byPeriod.get(m.period) ?? []), m.code]);
+    for (const [period, codes] of byPeriod) await refreshWorkerMonths(tx, period, codes);
+    return true;
+  });
+  if (changed) kickOdosSync(true);
+  res.json({ ok: true, changed });
 });
 
 /* ─── Lists ────────────────────────────────────────────────────────────── */

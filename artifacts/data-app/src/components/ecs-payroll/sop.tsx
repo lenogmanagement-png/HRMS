@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   FileSpreadsheet,
   Inbox as InboxIcon,
+  Link2,
   Send,
   Upload,
   Users,
@@ -40,6 +41,7 @@ import {
   readInfotechFile,
   sopKey,
   sopRequest,
+  type ContractLinks,
   type MonthRow,
   type Signatories,
   type SopAccess,
@@ -98,7 +100,7 @@ export function Problems({ problems }: { problems: SopProblem[] }) {
       {errors.length > 0 && (
         <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-900">
           <p className="font-semibold">
-            {errors.length} error{errors.length > 1 ? "s" : ""}: fix the file and upload it again
+            {errors.length} error{errors.length > 1 ? "s" : ""} to fix before the submissions can be created
           </p>
           <ul className="mt-1 list-disc space-y-0.5 pl-5">
             {errors.slice(0, 30).map((p, i) => (
@@ -152,7 +154,7 @@ const previousMonth = () => {
 export function SopHome({ canWrite }: { canWrite: boolean }) {
   const access = useSopAccess();
   const inbox = useSopInbox();
-  const [tab, setTab] = useState<"work" | "month" | "signatories">("work");
+  const [tab, setTab] = useState<"work" | "month" | "signatories" | "links">("work");
   const [period, setPeriod] = useState(previousMonth());
   const [uploading, setUploading] = useState(false);
   const operator = access.data?.operator ?? false;
@@ -205,7 +207,12 @@ export function SopHome({ canWrite }: { canWrite: boolean }) {
               <Users className="size-4" /> Reviewers and Approvers
             </TabButton>
           )}
-          {tab !== "signatories" && (
+          {operator && (
+            <TabButton active={tab === "links"} onClick={() => setTab("links")}>
+              <Link2 className="size-4" /> Contract links
+            </TabButton>
+          )}
+          {tab !== "signatories" && tab !== "links" && (
             <label className="ml-auto flex items-center gap-2 text-sm">
               Payroll month
               <Input
@@ -220,6 +227,7 @@ export function SopHome({ canWrite }: { canWrite: boolean }) {
         {tab === "work" && <SubmissionList period={period} operator={operator} />}
         {tab === "month" && operator && <MonthGrid period={period} />}
         {tab === "signatories" && operator && <SignatoryLists canWrite={canWrite} />}
+        {tab === "links" && operator && <ContractLinkList />}
       </Card>
       {uploading && <UploadDialog onClose={() => setUploading(false)} />}
     </div>
@@ -486,6 +494,75 @@ function SignatoryLists({ canWrite }: { canWrite: boolean }) {
   );
 }
 
+/* ─── Contract links ──────────────────────────────────────────────────── */
+
+/** Which ODOS contract each ECS contract code (C26-015) belongs to. Set in the
+    upload preview the first time; changed here. */
+function ContractLinkList() {
+  const client = useQueryClient();
+  const links = useQuery({
+    queryKey: [...sopKey, "contract-links"],
+    queryFn: () => sopRequest<ContractLinks>("/contract-links"),
+  });
+  const save = useMutation({
+    mutationFn: (v: { contractCode: string; odosContractId: number }) => sopRequest("/contract-links", "PUT", v),
+    onSuccess: () => void client.invalidateQueries({ queryKey: sopKey }),
+  });
+  const options = links.data?.odosContracts;
+  return (
+    <div className="space-y-3">
+      <p className="text-sm text-muted-foreground">
+        The Infotech file names each contract by its ECS code (for example C26-015). Contract Management numbers contracts by the client&apos;s reference,
+        so each code is linked to its ODOS contract once. Changing a link moves months already sent to the newly chosen contract.
+      </p>
+      <ErrorText error={links.error ?? save.error} />
+      <Problems problems={links.data?.problems ?? []} />
+      <div className="overflow-x-auto rounded-md border">
+        <table className="w-full text-sm">
+          <thead className={headingClass}>
+            <tr>
+              <th className={cellClass}>ECS contract</th>
+              <th className={cellClass}>Contract Management contract</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(links.data?.contracts ?? []).map((r) => (
+              <tr key={r.contractCode} className="border-t">
+                <td className={cellClass}>
+                  <span className="font-semibold">{r.contractCode}</span>
+                  {r.name !== r.contractCode && <span className="block text-xs text-muted-foreground">{r.name}</span>}
+                </td>
+                <td className={cellClass}>
+                  {options ? (
+                    <select
+                      aria-label={`Contract Management contract for ${r.contractCode}`}
+                      className={cn(selectClass, "min-w-[320px] max-w-full")}
+                      value={r.odosContractId ? String(r.odosContractId) : ""}
+                      disabled={save.isPending}
+                      onChange={(e) =>
+                        e.target.value && save.mutate({ contractCode: r.contractCode, odosContractId: Number(e.target.value) })
+                      }
+                    >
+                      <option value="">Not linked yet</option>
+                      {options.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    (r.odosLabel ?? "Not linked yet")
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 /* ─── Import Payroll File ─────────────────────────────────────────────── */
 
 export function UploadDialog({
@@ -501,6 +578,7 @@ export function UploadDialog({
   const [phase, setPhase] = useState<SopPhase>(replace?.phase ?? "basic");
   const [payload, setPayload] = useState<UploadPayload | null>(null);
   const [matches, setMatches] = useState<Record<string, number | "new">>({});
+  const [odosLinks, setOdosLinks] = useState<Record<string, number>>({});
   const [readError, setReadError] = useState<unknown>(null);
   const preview = useMutation({
     mutationFn: (p: UploadPayload) =>
@@ -510,19 +588,30 @@ export function UploadDialog({
       for (const c of data.contracts)
         for (const p of c.people) if (p.kind !== "known") initial[p.code] = p.manpowerId ?? "new";
       setMatches(initial);
+      const links: Record<string, number> = {};
+      for (const c of data.contracts) if (c.odosLink) links[c.contractCode] = c.odosLink.odosContractId;
+      setOdosLinks((prev) => ({ ...links, ...prev }));
     },
   });
+  /** Picking the Contract Management contract checks the file again with it. */
+  const chooseOdos = (contractCode: string, id: number) => {
+    const next = { ...odosLinks, [contractCode]: id };
+    setOdosLinks(next);
+    if (payload) preview.mutate({ ...payload, matches, odosLinks: next });
+  };
   const confirm = useMutation({
     mutationFn: () =>
       replace
         ? sopRequest(`/submissions/${replace.id}/replace`, "POST", {
             ...payload!,
             matches,
+            odosLinks,
             lockVersion: replace.lockVersion,
           })
         : sopRequest<{ submissions: { id: number; reference: string }[] }>("/uploads/confirm", "POST", {
             ...payload!,
             matches,
+            odosLinks,
           }),
     onSuccess: (data) => {
       void client.invalidateQueries({ queryKey: sopKey });
@@ -538,6 +627,7 @@ export function UploadDialog({
     try {
       const p = await readInfotechFile(file, phase);
       setPayload(p);
+      setOdosLinks({});
       preview.mutate(p);
     } catch (err) {
       setReadError(err);
@@ -558,7 +648,7 @@ export function UploadDialog({
         <DialogHeader>
           <DialogTitle>{replace ? "Replace payroll file" : "Import Payroll File"}</DialogTitle>
           <DialogDescription>
-            The Infotech Monthly PayRoll Summary Detailed Report (By Extra Classification). Each Extra Classification starts with its contract number;
+            The Infotech Monthly PayRoll Summary Detailed Report (By Extra Classification). Each Extra Classification starts with its ECS contract code (such as C26-015), linked once to its Contract Management contract;
             every contract in the file becomes its own submission. The file is checked, not recalculated.
           </DialogDescription>
         </DialogHeader>
@@ -613,6 +703,32 @@ export function UploadDialog({
                       {c.pax} pax · Total Nett RM {formatRm(c.nettSen)}
                     </span>
                   </div>
+                  <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-sm">
+                    <span className="font-medium">Contract Management contract</span>
+                    {data.odosContracts ? (
+                      <select
+                        aria-label={`Contract Management contract for ${c.contractCode}`}
+                        className={cn(selectClass, "min-w-[320px] max-w-full")}
+                        value={odosLinks[c.contractCode] ? String(odosLinks[c.contractCode]) : ""}
+                        disabled={preview.isPending}
+                        onChange={(e) => e.target.value && chooseOdos(c.contractCode, Number(e.target.value))}
+                      >
+                        <option value="">Choose the ODOS contract…</option>
+                        {data.odosContracts.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span>{c.odosLink?.odosLabel ?? "Contract Management could not be reached"}</span>
+                    )}
+                    {c.odosLink?.saved ? (
+                      <span className="text-xs text-muted-foreground">Saved for {c.contractCode}</span>
+                    ) : c.odosLink ? (
+                      <span className="text-xs text-amber-800">Saved for {c.contractCode} when you create the submissions</span>
+                    ) : null}
+                  </div>
                   <table className="w-full text-sm">
                     <thead className={headingClass}>
                       <tr>
@@ -656,7 +772,7 @@ export function UploadDialog({
                             )}
                           </td>
                           <td className={cn(cellClass, "text-xs")}>
-                            {p.previousContract && p.previousContract !== c.contractCode ? (
+                            {p.previousContract && p.previousCode !== c.contractCode ? (
                               <span className="inline-flex items-center gap-1 text-amber-800">
                                 <AlertTriangle className="size-3.5" /> Moves from {p.previousContract}
                               </span>
