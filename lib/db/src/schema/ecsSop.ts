@@ -189,3 +189,18 @@ export const ecsSopWorkerMonths = pgTable(
   },
   (t) => [unique("ecs_sop_worker_month_unique").on(t.manpowerId, t.period)],
 );
+
+/**
+ * Which ODOS master contract an ECS contract code (the start of the Infotech
+ * Extra Classification Name, such as C26-015) belongs to. ODOS numbers its
+ * contracts by the client's own reference, so the two never match by text;
+ * HR picks the ODOS contract once and every later upload reuses it.
+ */
+export const ecsSopContractLinks = pgTable("ecs_sop_contract_links", {
+  contractCode: text("contract_code").primaryKey(),
+  odosContractId: integer("odos_contract_id").notNull(),
+  odosLabel: text("odos_label").notNull(),
+  odosCtrNumber: text("odos_ctr_number"),
+  updatedBy: integer("updated_by").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

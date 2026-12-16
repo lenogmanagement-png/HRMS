@@ -59,7 +59,37 @@ export interface PersonMatch {
   manpowerName: string | null;
   candidates: { id: number; name: string }[];
   previousContract: string | null;
+  previousCode: string | null;
   nettSen: number;
+}
+
+export interface OdosContractChoice {
+  id: number;
+  label: string;
+  ctrNumber: string | null;
+  client: string | null;
+}
+
+export interface OdosLink {
+  odosContractId: number;
+  odosLabel: string;
+  odosCtrNumber: string | null;
+  saved: boolean;
+}
+
+export interface ContractLinkRow {
+  contractCode: string;
+  name: string;
+  odosContractId: number | null;
+  odosLabel: string | null;
+  odosCtrNumber: string | null;
+  updatedAt: string | null;
+}
+
+export interface ContractLinks {
+  odosContracts: OdosContractChoice[] | null;
+  problems: SopProblem[];
+  contracts: ContractLinkRow[];
 }
 
 export interface UploadPreview {
@@ -69,9 +99,12 @@ export interface UploadPreview {
   company: string | null;
   problems: SopProblem[];
   blocked: boolean;
+  odosContracts: OdosContractChoice[] | null;
   contracts: {
     contractCode: string;
     contractName: string;
+    ecsContractNumber: string;
+    odosLink: OdosLink | null;
     pax: number;
     nettSen: number;
     problems: SopProblem[];
@@ -171,6 +204,7 @@ export interface UploadPayload {
   phase: SopPhase;
   cells: (string | number | boolean | null)[][];
   matches?: Record<string, number | "new">;
+  odosLinks?: Record<string, number>;
   lockVersion?: number;
 }
 
