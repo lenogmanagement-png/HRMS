@@ -1,3 +1,5 @@
+import { z } from "zod/v4";
+
 export type CompanyType = "lenog" | "other";
 export type Department =
   | "Operation"
@@ -254,5 +256,69 @@ export function adminSetPayrollSigning(
   return request<PublicUser>(`/api/admin/users/${id}/payroll-signing`, {
     method: "PATCH",
     body: JSON.stringify({ isManagement, isPayrollHr }),
+  });
+}
+
+const ftePermissionsSchema = z.object({
+  mode: z.enum(["none", "view", "edit"]),
+  initiator: z.boolean(),
+  hod: z.boolean(),
+  ceo: z.boolean(),
+  departmentId: z.number().int().positive().nullable(),
+  revision: z.number().int().nonnegative(),
+});
+export type FtePermissions = z.infer<typeof ftePermissionsSchema>;
+export type FteMode = FtePermissions["mode"];
+export type FteWorkflow = {
+  initiator: boolean;
+  canCreate: boolean;
+  reviewerDepartment: string | null;
+  ceo: boolean;
+};
+export function fetchFteAccess() {
+  return request<{ mode: FteMode; workflow?: FteWorkflow }>(
+    "/api/auth/fte-ics-access",
+  );
+}
+export function openFteModule() {
+  return request<{ mode: "view" | "edit"; workflow: FteWorkflow }>(
+    "/api/fte-ics/session",
+  );
+}
+export async function adminFtePermissions(id: number) {
+  const response = await request<unknown>(`/api/admin/users/${id}/fte-ics`);
+  const result = z.object({
+    userId: z.literal(id),
+    permissions: ftePermissionsSchema,
+    departments: z.array(z.object({ id: z.number().int().positive(), name: z.string() })),
+  }).safeParse(response);
+  if (!result.success) throw new Error("Invalid FTE & ICS permissions response.");
+  return result.data;
+}
+
+export async function saveFtePermissions(id: number, permissions: FtePermissions) {
+  const response = await request<unknown>(`/api/admin/users/${id}/fte-ics`, {
+    method: "PUT",
+    body: JSON.stringify(permissions),
+  });
+  const result = z.object({
+    userId: z.literal(id),
+    permissions: ftePermissionsSchema,
+  }).safeParse(response);
+  const expected = { ...permissions, revision: permissions.revision + 1 };
+  if (!result.success || (Object.keys(expected) as (keyof FtePermissions)[]).some(
+    key => result.data.permissions[key] !== expected[key],
+  )) {
+    throw new Error("The server did not confirm the saved permissions. Reopen this profile.");
+  }
+  return result.data;
+}
+
+export function adminCreateUser(
+  profile: Pick<PublicUser, "firstName" | "lastName" | "email">,
+) {
+  return request<PublicUser>("/api/admin/users", {
+    method: "POST",
+    body: JSON.stringify(profile),
   });
 }

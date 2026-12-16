@@ -1,3 +1,4 @@
+import { FtePermissionSettings } from "@/components/fte-permissions";
 import { useState } from "react";
 import { UserSignatureSettings } from "@/components/user-signature-settings";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -45,6 +46,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/components/auth-provider";
 import {
   adminListUsers,
+  adminCreateUser,
   adminApproveUser,
   adminRejectUser,
   adminDeleteUser,
@@ -72,10 +74,10 @@ const ROLE_CONFIRM: Record<UserRole, (name: string) => string> = {
   hr_super_admin: (n) =>
     `Make ${n} an HR super admin? They'll get HRMS with edit access and can see grade salary bands, import employees and delete them permanently. Not this Users page.`,
   super_admin: (n) =>
-    `Make ${n} a super admin? They'll get full access to everything, including this Users page.`,
+    `Make ${n} a super admin? They'll get full HRMS, HR Administration and Users access. Confidential payroll access stays separate.`,
 };
 
-// Mirrors MODULE_KEYS in the API.
+// Legacy grants only. FTE permissions are stored separately.
 const MODULES: { key: ModuleKey; label: string }[] = [
   { key: "hrms", label: "HRMS" },
   { key: "hr-administration", label: "HR Administration" },
@@ -267,6 +269,80 @@ function UserProfileForm({ user }: { user: PublicUser }) {
   );
 }
 
+function NewUserDialog() {
+  const [open, setOpen] = useState(false);
+  const client = useQueryClient();
+  const create = useMutation({
+    mutationFn: adminCreateUser,
+    onSuccess: () => client.invalidateQueries({ queryKey: ["admin-users"] }),
+  });
+  return (
+    <>
+      <Button size="sm" onClick={() => setOpen(true)}>
+        <Plus className="h-4 w-4 mr-1" /> New user
+      </Button>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          if (create.isPending) return;
+          setOpen(next);
+          if (!next) create.reset();
+        }}
+      >
+        <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>
+              {create.data ? "Configure access" : "New Lenog user"}
+            </DialogTitle>
+            <DialogDescription>
+              {create.data
+                ? create.data.email
+                : "Create a pending profile, then set permissions. Sign-in still requires a verified Lenog account."}
+            </DialogDescription>
+          </DialogHeader>
+          {create.data ? (
+            <ManagementPanel user={create.data} />
+          ) : (
+            <form
+              className="space-y-3"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const data = new FormData(event.currentTarget);
+                create.mutate({
+                  firstName: String(data.get("firstName")),
+                  lastName: String(data.get("lastName")),
+                  email: String(data.get("email")),
+                });
+              }}
+            >
+              <Label>
+                First name
+                <Input name="firstName" required maxLength={100} />
+              </Label>
+              <Label>
+                Last name
+                <Input name="lastName" required maxLength={100} />
+              </Label>
+              <Label>
+                Lenog email
+                <Input type="email" name="email" required maxLength={254} />
+              </Label>
+              {create.error && (
+                <p role="alert" className="text-sm text-destructive">
+                  {create.error.message}
+                </p>
+              )}
+              <Button disabled={create.isPending}>
+                Create profile and configure access
+              </Button>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 // ─── Shared management panel content — profile, role, module access.
 // Used both inside UserCard's inline expand (Pending/Rejected/All tabs) and
 // inside the directory Dialog (Approved tab), so the same actions and logic
@@ -294,8 +370,7 @@ function ManagementPanel({ user }: { user: PublicUser }) {
     },
   });
 
-  // null = unmanaged (full access by default) — start the checkboxes fully
-  // checked in that case, since that's the access the user actually has.
+  // Only the two legacy modules inherit access when unmanaged.
   const [moduleAccess, setModuleAccess] = useState<ModuleKey[]>(
     user.moduleAccess ?? MODULES.map((m) => m.key),
   );
@@ -399,64 +474,56 @@ function ManagementPanel({ user }: { user: PublicUser }) {
         )}
       </div>
 
-      {user.role !== "super_admin" && (
-        <div className="pt-3 border-t space-y-2">
-          <p className="text-sm font-medium flex items-center gap-1.5">
-            <Shield className="h-3.5 w-3.5" /> Module Access
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {user.moduleAccess == null
-              ? "Not yet managed (e.g. imported from ODOS) — this user currently has full HRMS access."
-              : "Only the checked modules below are accessible to this user."}
-          </p>
-          {/* Two columns rather than one: access and edit rights are separate
-              questions, and a single tri-state control would make "no access"
-              and "read-only" look like neighbouring settings when one of them
-              removes the module entirely. */}
-          <div className="pt-1 space-y-1.5">
-            <div className="grid grid-cols-[1fr_auto] gap-x-6 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-              <span>Module</span>
-              <span className="w-20 text-center">View only</span>
-            </div>
-            {MODULES.map((m) => {
-              const granted = moduleAccess.includes(m.key);
-              return (
-                <div
-                  key={m.key}
-                  className="grid grid-cols-[1fr_auto] gap-x-6 items-center"
-                >
-                  <label className="flex items-center gap-2 text-sm cursor-pointer">
-                    <Checkbox
-                      checked={granted}
-                      onCheckedChange={(c) => toggleModule(m.key, c === true)}
-                    />
-                    {m.label}
-                  </label>
-                  <div className="w-20 flex justify-center">
-                    <Checkbox
-                      // Meaningless without the grant, so it is disabled
-                      // rather than hidden — the column stays aligned and it
-                      // is obvious what enabling the module would offer.
-                      disabled={!granted}
-                      checked={granted && viewOnly.includes(m.key)}
-                      onCheckedChange={(c) => toggleViewOnly(m.key, c === true)}
-                      aria-label={`${m.label} view only`}
-                    />
-                  </div>
-                </div>
-              );
-            })}
+      <div className="pt-3 border-t space-y-2">
+        <p className="text-sm font-medium flex items-center gap-1.5">
+          <Shield className="h-3.5 w-3.5" /> Module Access
+        </p>
+        <p className="text-xs text-muted-foreground">
+          View only prevents changes. FTE &amp; ICS requires an explicit grant even for administrators.
+          {user.role === "hr_super_admin" && " HR super admins always keep edit access to HRMS."}
+        </p>
+        {/* Two columns rather than one: access and edit rights are separate
+            questions, and a single tri-state control would make "no access"
+            and "read-only" look like neighbouring settings when one of them
+            removes the module entirely. */}
+        <div className="pt-1 space-y-1.5">
+          <div className="grid grid-cols-[1fr_auto] gap-x-6 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <span>Module</span>
+            <span className="w-20 text-center">View only</span>
           </div>
-          <p className="text-[11px] text-muted-foreground">
-            View only lets someone open every screen in the module and read
-            everything, including exports and reports, but not add, edit or
-            delete. It is enforced on the server, so it holds regardless of what
-            the interface shows.
-            {user.role === "hr_super_admin" &&
-              " HR super admins always keep edit access to HRMS."}
-          </p>
+          {MODULES.map((m) => {
+            const fixed = user.role === "super_admin";
+            const granted = fixed || moduleAccess.includes(m.key);
+            return (
+              <div
+                key={m.key}
+                className="grid grid-cols-[1fr_auto] gap-x-6 items-center"
+              >
+                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                  <Checkbox
+                    checked={granted}
+                    disabled={fixed}
+                    onCheckedChange={(c) => toggleModule(m.key, c === true)}
+                  />
+                  {m.label}
+                </label>
+                <div className="w-20 flex justify-center">
+                  <Checkbox
+                    // Meaningless without the grant, so it is disabled
+                    // rather than hidden — the column stays aligned and it
+                    // is obvious what enabling the module would offer.
+                    disabled={fixed || !granted}
+                    checked={!fixed && granted && viewOnly.includes(m.key)}
+                    onCheckedChange={(c) => toggleViewOnly(m.key, c === true)}
+                    aria-label={`${m.label} view only`}
+                  />
+                </div>
+              </div>
+            );
+          })}
+          <FtePermissionSettings key={user.id} id={user.id} isSelf={isSelf} />
         </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -1125,6 +1192,7 @@ export default function AdminUsers() {
             access or a role here, or reject someone to block them.
           </p>
         </div>
+        <NewUserDialog />
         <Button
           variant="outline"
           size="sm"

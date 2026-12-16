@@ -24,6 +24,7 @@ import hrmsDashboardRouter from "./hrmsDashboard";
 import { requireAuth } from "../middlewares/auth";
 import orgChartRouter from "./orgChart";
 import tutorialRouter from "./tutorial";
+import fteIcsRouter, { auditFteDenials } from "./fteIcs";
 
 const router: IRouter = Router();
 // Public — no session required. Sign-in and sign-out are only through Lenog
@@ -41,7 +42,9 @@ router.use(lenogIntegrationRouter);
 router.use(odosIntegrationRouter);
 // Everything below requires an approved, authenticated user. View-only is
 // enforced by each HRMS router's requireModule("hrms") gate.
+router.use(["/admin/users/:id/fte-ics", "/fte-ics", "/auth/fte-ics-access"], auditFteDenials);
 router.use(requireAuth);
+router.use(fteIcsRouter);
 router.use(orgChartRouter);
 router.use(freelancePayrollRouter);
 router.use(ecsPayrollRouter);

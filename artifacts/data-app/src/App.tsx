@@ -1,3 +1,4 @@
+import { useFteAccess } from "@/hooks/use-fte-access";
 import {
   Switch,
   Route,
@@ -12,7 +13,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/not-found";
 import { AppLayout } from "@/components/layout";
 import { AuthProvider, useAuth } from "@/components/auth-provider";
-import { ModuleScope } from "@/components/module-scope";
+import { ModuleScope, FteScope } from "@/components/module-scope";
 import { TutorialProvider } from "@/tutorial/tutorial-provider";
 import type { ModuleKey } from "@/lib/auth-api";
 import Login from "@/pages/login";
@@ -41,6 +42,7 @@ const HrmsOrganisationChart = lazy(
 const PayrollBatchWorkflow = lazy(
   () => import("@/pages/payroll-batch-workflow"),
 );
+const FteIcsAdministration = lazy(() => import("@/pages/fte-ics-administration"));
 const IndependantContractorPayroll = lazy(
   () => import("@/pages/independant-contractor-payroll"),
 );
@@ -124,10 +126,33 @@ function HomeRedirect() {
   ) {
     return <Redirect to="/hrms/dashboard" />;
   }
-  if (user.moduleAccess.includes("hr-administration")) {
+  return <AdministrationHome />;
+}
+
+function AdministrationHome() {
+  const { user } = useAuth();
+  if (!user) return <NotFound />;
+  if (user.role === "super_admin" || user.moduleAccess == null || user.moduleAccess.includes("hr-administration")) {
     return <Redirect to="/hr-administration/independant-contractor-payroll" />;
   }
-  return <NotFound />;
+  return <FteFallback />;
+}
+
+function FteFallback() {
+  const { loading, allowed } = useFteAccess();
+  if (loading) return <PageLoading />;
+  return allowed ? <Redirect to="/hr-administration/fte-ics" /> : <NotFound />;
+}
+
+function FteRoute() {
+  const { loading, allowed, mode, workflow } = useFteAccess(true);
+  if (loading) return <PageLoading />;
+  if (!allowed) return <NotFound />;
+  return (
+    <FteScope canWrite={mode === "edit"}>
+      <FteIcsAdministration workflow={workflow} />
+    </FteScope>
+  );
 }
 
 function PageLoading() {
@@ -193,7 +218,10 @@ function AuthenticatedRouter() {
             <SuperAdminRoute component={AdminUsers} />
           </Route>
           <Route path="/hr-administration">
-            <Redirect to="/hr-administration/independant-contractor-payroll" />
+            <AdministrationHome />
+          </Route>
+          <Route path="/hr-administration/fte-ics">
+            <FteRoute />
           </Route>
           <Route path="/hr-administration/independant-contractor-payroll">
             <ModuleRoute

@@ -1,3 +1,4 @@
+import { useFteAccess } from "@/hooks/use-fte-access";
 import RecruitmentAdminModeButton from "./recruitment-admin-mode-button";
 import { TutorialButton } from "@/tutorial/tutorial-launcher";
 import { ReactNode, useState } from "react";
@@ -189,6 +190,14 @@ const HRMS_ITEMS: NavItem[] = [
     href: "/hrms/reference",
     label: "Reference Lists",
     icon: Settings2,
+  },
+];
+
+const FTE_ITEMS: NavItem[] = [
+  {
+    href: "/hr-administration/fte-ics",
+    label: "FTE & ICS Administration",
+    icon: Users,
   },
 ];
 
@@ -582,6 +591,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
       user.role === "hr_super_admin" ||
       user.moduleAccess == null ||
       user.moduleAccess.includes("hrms"));
+  const { allowed: canSeeFte } = useFteAccess();
   const canSeeAdmin = user?.role === "super_admin";
   const canSeeHrAdministration =
     !!user &&
@@ -626,9 +636,12 @@ export function AppLayout({ children }: { children: ReactNode }) {
     {
       label: "HR Administration",
       icon: Briefcase,
-      items: HR_ADMINISTRATION_ITEMS,
+      items: [
+        ...(canSeeFte ? FTE_ITEMS : []),
+        ...(canSeeHrAdministration ? HR_ADMINISTRATION_ITEMS : []),
+      ],
       variant: "card",
-      visible: canSeeHrAdministration,
+      visible: canSeeHrAdministration || canSeeFte,
     },
     { label: "Admin", icon: ShieldCheck, items: ADMIN_ITEMS, visible: canSeeAdmin },
   ];
@@ -636,7 +649,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
 
   // One module open at a time; open the module containing the current page.
   const [openNavGroup, setOpenNavGroup] = useState<string | null>(() =>
-    location.startsWith("/hr-administration") || (!canSeeHrms && canSeeHrAdministration)
+    location.startsWith("/hr-administration") || !canSeeHrms
       ? "HR Administration"
       : "HRMS",
   );

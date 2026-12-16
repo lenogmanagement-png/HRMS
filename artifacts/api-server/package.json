@@ -8,7 +8,8 @@
     "build": "node ./build.mjs",
     "start": "node --enable-source-maps ./dist/index.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node ./test.mjs"
+    "test": "node ./test.mjs",
+    "build:documents": "esbuild src/documents/main.ts --bundle --platform=node --external:pg-native --outfile=dist-documents/processor.cjs"
   },
   "dependencies": {
     "@workspace/db": "workspace:*",

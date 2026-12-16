@@ -1,3 +1,4 @@
+import { NEW_USER_MODULE_ACCESS, NEW_USER_VIEW_ONLY, SSO_ONLY_PASSWORD_HASH } from "../lib/newUser";
 import { Router, type IRouter, type Request, type Response } from "express";
 import * as oidc from "openid-client";
 import { and, eq, ne, sql } from "drizzle-orm";
@@ -81,16 +82,6 @@ const SSO_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 // no data route ever sees it.
 const ID_TOKEN_COOKIE = "sso_id_token";
 const ID_TOKEN_COOKIE_PATH = "/api/auth";
-
-// `users.password_hash` is NOT NULL, so accounts created here get a
-// placeholder. Never matches the "scrypt:<salt>:<hash>" format; unused now
-// that there is no password login.
-const SSO_ONLY_PASSWORD_HASH = "sso-only";
-
-// Where an account nobody has managed yet starts: able to open HRMS, not to
-// change it.
-const NEW_USER_MODULE_ACCESS = ["hrms"];
-const NEW_USER_VIEW_ONLY = ["hrms"];
 
 interface SsoSettings {
   issuer: URL;

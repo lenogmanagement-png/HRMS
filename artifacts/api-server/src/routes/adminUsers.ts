@@ -1,3 +1,5 @@
+import { confidentialAccess } from "../middlewares/confidentialAccess";
+import { NEW_USER_MODULE_ACCESS, NEW_USER_VIEW_ONLY, SSO_ONLY_PASSWORD_HASH } from "../lib/newUser";
 import { Router, type IRouter } from "express";
 import { and, eq, desc, sql } from "drizzle-orm";
 import {
@@ -100,6 +102,48 @@ router.patch("/admin/users/:id/payroll-signing", async (req, res) => {
   }
   res.json(toPublicUser(user));
 });
+
+// Pre-provision a profile. Lenog still verifies the email and grants sign-in.
+router.post(
+  "/admin/users",
+  confidentialAccess,
+  async (req, res): Promise<void> => {
+    const result = z
+      .strictObject({
+        firstName: z.string().trim().min(1).max(100),
+        lastName: z.string().trim().min(1).max(100),
+        email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
+      })
+      .safeParse(req.body);
+    if (!result.success) {
+      res.status(400).json({ error: "Enter a name and valid Lenog email." });
+      return;
+    }
+    const [user] = await db
+      .insert(usersTable)
+      .values({
+        ...result.data,
+        companyType: "lenog",
+        phone: "",
+        passwordHash: SSO_ONLY_PASSWORD_HASH,
+        status: "pending",
+        createdBy: req.user!.id,
+        moduleAccess: NEW_USER_MODULE_ACCESS,
+        moduleViewOnly: NEW_USER_VIEW_ONLY,
+      })
+      .onConflictDoNothing({ target: usersTable.email })
+      .returning();
+    if (!user) {
+      res
+        .status(409)
+        .json({
+          error: "This email already has a profile. Edit the existing user.",
+        });
+      return;
+    }
+    res.status(201).json(toPublicUser(user));
+  },
+);
 
 router.get("/admin/users", async (req, res): Promise<void> => {
   const statusFilter =
@@ -204,7 +248,7 @@ router.patch(
     if (existing.role === "super_admin") {
       res
         .status(400)
-        .json({ error: "Super admins already have access to every module" });
+        .json({ error: "Super admins already have HRMS and HR Administration access" });
       return;
     }
     const existingViewOnly = existing.moduleViewOnly ?? [];

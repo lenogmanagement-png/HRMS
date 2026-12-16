@@ -12,7 +12,7 @@ import type { ModuleKey } from "@/lib/auth-api";
  * looks live and then 403s is worse than one that is plainly disabled.
  */
 type ModulePermission = {
-  moduleKey: ModuleKey | null;
+  moduleKey: ModuleKey | "fte-ics" | null;
   /** False when the module is granted read-only. Defaults true outside a module. */
   canWrite: boolean;
 };
@@ -87,4 +87,18 @@ export function useModulePermission(): ModulePermission {
  */
 export function useCanWrite(): boolean {
   return useContext(ModulePermissionContext).canWrite;
+}
+
+// Confidential payroll grants never inherit the general administrator exemptions.
+export function FteScope({ canWrite, children }: { canWrite: boolean; children: ReactNode }) {
+  return (
+    <ModulePermissionContext.Provider value={{ moduleKey: "fte-ics", canWrite }}>
+      {!canWrite && (
+        <div className="border-b bg-muted px-5 py-2 text-xs">
+          View only. You can read assigned records. Workflow actions are disabled.
+        </div>
+      )}
+      {children}
+    </ModulePermissionContext.Provider>
+  );
 }

@@ -30,3 +30,4 @@ export * from "./orgChart";
 export * from "./ecsPayroll";
 export * from "./ecsSop";
 export * from "./tutorialProgress";
+export * from "./fteIcs";
