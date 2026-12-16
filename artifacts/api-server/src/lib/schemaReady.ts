@@ -44,3 +44,18 @@ export function tablesReady(...tables: string[]): Promise<boolean> {
 export function resetSchemaReadyCache(): void {
   readyUntil.clear();
 }
+
+/** Do all of these table.column pairs exist? Cached as described above. */
+export function columnsReady(...columns: [table: string, column: string][]): Promise<boolean> {
+  return cachedReady(`columns:${columns.map((c) => c.join(".")).join(",")}`, async () => {
+    const checks = sql.join(
+      columns.map(
+        ([t, c]) =>
+          sql`EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ${t} AND column_name = ${c})`,
+      ),
+      sql` AND `,
+    );
+    const result = await db.execute(sql`SELECT ${checks} AS ready`);
+    return (result.rows[0] as { ready?: boolean } | undefined)?.ready === true;
+  });
+}

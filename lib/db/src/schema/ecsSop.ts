@@ -14,6 +14,7 @@ import {
 import type {
   CmStatus,
   Figures,
+  LinkedContract,
   InfotechReport,
   SignatoryRole,
   SopLine,
@@ -183,6 +184,8 @@ export const ecsSopWorkerMonths = pgTable(
     basicSubmissionId: integer("basic_submission_id").notNull(),
     otSubmissionId: integer("ot_submission_id").notNull(),
     figures: jsonb("figures").$type<Figures>().notNull(),
+    /** The worker's own Contract Management contract pick (from the latest part's line). */
+    odosContractId: integer("odos_contract_id"),
     /** Of what was last queued, so an unchanged month is not sent again. */
     hash: text("hash").notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -201,6 +204,11 @@ export const ecsSopContractLinks = pgTable("ecs_sop_contract_links", {
   odosContractId: integer("odos_contract_id").notNull(),
   odosLabel: text("odos_label").notNull(),
   odosCtrNumber: text("odos_ctr_number"),
+  /**
+   * More ODOS contracts for the same code, after the main one above. With any,
+   * each worker is given one of them at import (one worker, one contract).
+   */
+  others: jsonb("others").$type<LinkedContract[]>().notNull().default([]),
   updatedBy: integer("updated_by").notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
