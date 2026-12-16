@@ -78,7 +78,7 @@ type PersonChange = { profile: Manpower; previous?: StoredManpower };
 const chunkSize = 500;
 const previewLifetime = 30 * 60 * 1000;
 
-async function savePeople(
+export async function savePeople(
   tx: Transaction,
   actor: PublicUser,
   updates: PersonChange[],

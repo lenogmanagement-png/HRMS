@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Bell, ClipboardList } from "lucide-react";
+import { Bell, ClipboardList, FileCheck2 } from "lucide-react";
 import { Link, useRoute } from "wouter";
 import { ecsPath } from "@workspace/db/ecs-payroll";
 import { useCanWrite } from "@/components/module-scope";
@@ -12,6 +12,8 @@ import {
 import { EcsDashboard } from "@/components/ecs-payroll/dashboard";
 import { EcsWorkspace } from "@/components/ecs-payroll/workspace";
 import { EcsMaster } from "@/components/ecs-payroll/master";
+import { SopHome, sopTitle, useSopInbox } from "@/components/ecs-payroll/sop";
+import { SopSubmission } from "@/components/ecs-payroll/sop-submission";
 import { ecsKey, ecsRequest } from "@/lib/ecs-payroll-api";
 
 export default function EcsPayrollPage() {
@@ -24,6 +26,11 @@ export default function EcsPayrollPage() {
   const canWrite = useCanWrite();
   const permission = access.error ? undefined : access.data;
   const inbox = usePayrollInbox(!!permission);
+  const sopInbox = useSopInbox(!!permission);
+  const sopCount =
+    (sopInbox.data?.toReview ?? 0) +
+    (sopInbox.data?.toApprove ?? 0) +
+    (sopInbox.data?.returned ?? 0);
   const notificationCount =
     (inbox.data?.unread ?? 0) + (inbox.data?.reminders.length ?? 0);
   return (
@@ -51,6 +58,15 @@ export default function EcsPayrollPage() {
               {notificationCount > 0 && ` (${notificationCount})`}
             </Link>
           )}
+          {permission && (
+            <Link
+              href={`${ecsPath}/approvals`}
+              className="inline-flex items-center gap-1 text-primary hover:underline"
+            >
+              <FileCheck2 className="size-4" /> {sopTitle}
+              {sopCount > 0 && ` (${sopCount})`}
+            </Link>
+          )}
           {permission?.operator && (
             <Link
               href={`${ecsPath}/manpower`}
@@ -76,6 +92,12 @@ export default function EcsPayrollPage() {
         )}
         {permission && route?.view === "notifications" && (
           <Inbox canWrite={canWrite} />
+        )}
+        {permission && route?.view === "approvals" && (
+          <SopHome canWrite={canWrite} />
+        )}
+        {permission && route?.view === "submission" && route.id && (
+          <SopSubmission id={route.id} canWrite={canWrite} />
         )}
         {permission &&
           route?.view === "audit" &&

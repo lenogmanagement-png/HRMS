@@ -56,6 +56,7 @@ import {
   submitForReview,
 } from "../lib/ecsPayrollApproval";
 import { recordWorkflowNotification } from "./ecsPayrollActivity";
+import { requireSopEvidence } from "../lib/ecsSop";
 import {
   canReadCycle,
   cycleIdSchema,
@@ -289,6 +290,17 @@ async function applyCommand(
           throw new PayrollError(
             400,
             "Confirm completion of this checklist item.",
+          );
+        if (
+          command.type &&
+          (key === "summaryReview" || key === "summaryApproval")
+        )
+          await requireSopEvidence(
+            tx,
+            cycle.contractNumber,
+            cycle.period,
+            command.type === "Basic Salary" ? "basic" : "ot",
+            key,
           );
       } else if (run) requireRunDraft(cycle, actor, run);
       else requireDraft(cycle, actor);
