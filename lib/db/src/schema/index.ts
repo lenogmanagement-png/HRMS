@@ -28,4 +28,5 @@ export * from "./hrmsRecruitmentWorkflow";
 export * from "./hrmsRrfWorkflow";
 export * from "./orgChart";
 export * from "./ecsPayroll";
+export * from "./ecsSop";
 export * from "./tutorialProgress";

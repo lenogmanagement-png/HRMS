@@ -24,9 +24,11 @@ export const odosSyncOutboxTable = pgTable(
         | "external_manpower.upserted"
         | "external_manpower.deleted"
         | "icp_srf_cost.upserted"
+        | "ecs_payroll_month.upserted"
       >()
       .notNull(),
-    /** The person's id; for icp_srf_cost events, the ODOS SRF id. */
+    /** The person's id; for icp_srf_cost events, the ODOS SRF id; for
+     ecs_payroll_month events, the ecs_sop_worker_months id. */
     hrmsId: integer("hrms_id").notNull(),
     payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
     attempts: integer("attempts").notNull().default(0),

@@ -9,6 +9,8 @@ import {
 } from "../lib/odosSync";
 import { logger } from "../lib/logger";
 import { icpSrfSnapshot } from "../lib/icpSrfSync";
+import { workerMonthSnapshot } from "../lib/ecsSop";
+import { tablesReady } from "../lib/schemaReady";
 import { importOdosManpower, OdosImportError } from "../lib/odosImport";
 import { odosImportSchema } from "@workspace/db/external-manpower";
 import { z } from "zod/v4";
@@ -17,6 +19,8 @@ import { z } from "zod/v4";
 
      GET  /integrations/odos/v1/icp-srf-costs — ODOS only, same bearer:
                                        ICP payroll cost per SRF.
+     GET  /integrations/odos/v1/ecs-payroll-months — ODOS only, same
+                                       bearer: ECS payroll per worker month.
      GET  /integrations/odos/v1/external-manpower — ODOS only, with
                                        Authorization: Bearer ODOS_SYNC_SECRET.
                                        The whole table, for ODOS's first load
@@ -58,6 +62,28 @@ router.get(
       return;
     }
     res.json(await icpSrfSnapshot());
+    kickOdosSync();
+  },
+);
+
+/**
+ * ECS payroll per worker month (lib/ecsSop.ts), for ODOS's pull. Same bearer;
+ * ODOS derives this URL from the manpower one.
+ */
+router.get(
+  "/integrations/odos/v1/ecs-payroll-months",
+  async (req, res): Promise<void> => {
+    res.set("Cache-Control", "no-store");
+    if (!isOdosBearer(req.get("authorization"))) {
+      logger.warn("ODOS ECS payroll snapshot request refused");
+      res.status(401).json({ error: "invalid_token" });
+      return;
+    }
+    if (!(await tablesReady("ecs_sop_worker_months", "ecs_sop_submissions"))) {
+      res.json({ seq: 0, records: [] });
+      return;
+    }
+    res.json(await workerMonthSnapshot());
     kickOdosSync();
   },
 );

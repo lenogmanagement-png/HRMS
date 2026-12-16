@@ -648,6 +648,15 @@ try {
   assert.equal(preparedBasics.done, 3);
   assert.equal(preparedBasics.total, 10);
   await markRun(basic, "summaryReview", true, { user: 2, status: 403 });
+  // The summary ticks follow ECS Payroll Review & Approval (SOP).
+  await markRun(basic, "summaryReview", true, { status: 409 });
+  const sopFor = (phase, status) =>
+    pool.query(
+      `INSERT INTO ecs_sop_submissions(reference,period,phase,contract_code,contract_name,status,initiator_id)
+       VALUES ($1,'2025-01',$2,'CTR-1','CTR-1 test',$3,1)`,
+      [`T-${phase}`, phase, status],
+    );
+  await sopFor("basic", "pending_approval");
   await markRun(basic, "summaryReview");
   const reviewedVersion = current.version;
   await markRun(basic, "summaryReview");
@@ -656,6 +665,10 @@ try {
   assert.equal(
     current.state.processingRuns[basic].checks.summaryApproval,
     undefined,
+  );
+  await markRun(basic, "summaryApproval", true, { status: 409 });
+  await pool.query(
+    "UPDATE ecs_sop_submissions SET status='approved' WHERE reference='T-basic'",
   );
   await markRun(basic, "summaryApproval");
   assert.equal(current.state.processingRuns[basic].workflow, "Approved");
@@ -685,6 +698,7 @@ try {
     earnings: 50000,
     deductions: 5000,
   });
+  await sopFor("ot", "approved");
   await markRun(ot, "summaryApproval");
   await markRun(ot, "summaryReview");
   await markRun(ot, "attendanceReport");
