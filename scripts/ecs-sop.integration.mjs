@@ -36,8 +36,10 @@ const odos = createServer((req, res) => {
       res.end(
         JSON.stringify({
           contracts: [
-            { id: 1, label: "C25-007", ctrNumber: "C25-007", client: null, description: null, dailyManpowerSrfs: 0 },
-            { id: 2, label: "C26-100", ctrNumber: " c26-100 ", client: null, description: null, dailyManpowerSrfs: 0 },
+            // ODOS numbers contracts by the client's reference; the Infotech code never appears.
+            { id: 11, label: "PCG2/2026/PCMSB/MAINT/TP-NI/1012 · Workshop", ctrNumber: "PCG2/2026/PCMSB/MAINT/TP-NI/1012", client: "PCMSB", description: null, dailyManpowerSrfs: 0 },
+            { id: 12, label: "PSB/2023/PCMSB/MAINT/TP-NI/1165 · QA", ctrNumber: "PSB/2023/PCMSB/MAINT/TP-NI/1165", client: "PCMSB", description: null, dailyManpowerSrfs: 0 },
+            { id: 13, label: "CTR-00024344_TP-NI 1004 · Fertiliser", ctrNumber: "CTR-00024344_TP-NI 1004", client: "PCFSB", description: null, dailyManpowerSrfs: 0 },
           ],
         }),
       );
@@ -116,8 +118,17 @@ let server;
 try {
   execFileSync("pnpm", ["--filter", "@workspace/db", "push-force"], { env, stdio: "pipe" });
   // The shipped migration must apply cleanly over a pushed schema.
-  await pool.query(await readFile("lib/db/migrations/20261216_ecs_sop.sql", "utf8"));
-  await pool.query(await readFile("lib/db/migrations/20261216_ecs_sop.sql", "utf8"));
+  for (const file of ["20261216_ecs_sop.sql", "20261216_ecs_sop_contract_links.sql"]) {
+    await pool.query(await readFile(`lib/db/migrations/${file}`, "utf8"));
+    await pool.query(await readFile(`lib/db/migrations/${file}`, "utf8"));
+  }
+  // As in production: the ECS contract already exists under its full name, with one worker on it.
+  const fullC25 = "C25-007 PDB HSE TECHNICIAN OPERATION SUPPORT";
+  await pool.query("INSERT INTO ecs_payroll_contracts(number,name,project_code,defaults) VALUES ($1,$1,'','{}')", [fullC25]);
+  await pool.query(
+    "INSERT INTO ecs_payroll_manpower(staff_id,profile,effective_from) VALUES ('QA002',$1,'2026-10-01')",
+    [JSON.stringify({ staffId: "QA002", fullName: "BRAVO TESTER", contractNumber: fullC25, identity: "", position: "", department: "", employmentStatus: "Active", joined: null, left: null, projectCode: "" })],
+  );
 
   const probe = createNetServer();
   await new Promise((r) => probe.listen(0, "127.0.0.1", r));
@@ -195,33 +206,50 @@ try {
 
   /* Upload checks. */
   await post("/uploads/preview", { ...basicFile, phase: "basic" }, 403, rv);
-  const preview = await post("/uploads/preview", { ...basicFile, phase: "basic" });
+  const unlinked = await post("/uploads/preview", { ...basicFile, phase: "basic" });
+  assert.equal(unlinked.blocked, true);
+  assert.deepEqual(
+    unlinked.problems.filter((p) => p.level === "error").map((p) => p.message),
+    ["Choose the Contract Management contract for C25-007.", "Choose the Contract Management contract for C26-100."],
+  );
+  assert.equal(unlinked.odosContracts.length, 3);
+  await post("/uploads/confirm", { ...basicFile, phase: "basic" }, 409);
+  const odosLinks = { "C25-007": 11, "C26-100": 12 };
+  const preview = await post("/uploads/preview", { ...basicFile, phase: "basic", odosLinks });
   assert.equal(preview.period, "2026-11");
   assert.equal(preview.blocked, false, JSON.stringify(preview.problems));
   assert.deepEqual(preview.contracts.map((c) => [c.contractCode, c.pax]), [["C25-007", 2], ["C26-100", 1]]);
+  assert.deepEqual(preview.contracts.map((c) => c.ecsContractNumber), [fullC25, "C26-100"]);
+  assert.deepEqual(preview.contracts.map((c) => [c.odosLink.odosContractId, c.odosLink.saved]), [[11, false], [12, false]]);
   assert.ok(preview.contracts[0].people.every((p) => p.kind === "new"));
+  const bravo = preview.contracts[0].people.find((p) => p.code === "QA002");
+  assert.equal(bravo.previousCode, "C25-007", "a worker already on the contract under its full name does not move");
+  const badLink = await post("/uploads/preview", { ...basicFile, phase: "basic", odosLinks: { ...odosLinks, "C26-100": 99 } });
+  assert.ok(badLink.problems.some((p) => p.level === "error" && /C26-100 no longer exists/.test(p.message)));
   const wrongPhase = await post("/uploads/preview", { ...basicFile, phase: "ot" });
   assert.equal(wrongPhase.blocked, true);
   assert.ok(wrongPhase.problems.some((p) => /basic salary/i.test(p.message)));
   const broken = await post("/uploads/preview", { ...infotech("November- 2026", [["C25-007", "X", [A]]], { breakNett: true }), phase: "basic" });
   assert.ok(broken.problems.some((p) => p.level === "error" && /NettWgs/.test(p.message)));
   const unknownContract = await post("/uploads/preview", { ...infotech("November- 2026", [["C99-999", "NOWHERE", [A]]]), phase: "basic" });
-  assert.ok(unknownContract.problems.some((p) => p.level === "error" && /not in Contract Management/.test(p.message)));
-  await post("/uploads/confirm", { ...basicFile, phase: "ot" }, 409);
+  assert.ok(unknownContract.problems.some((p) => p.level === "error" && /Choose the Contract Management contract for C99-999/.test(p.message)));
+  await post("/uploads/confirm", { ...basicFile, phase: "ot", odosLinks }, 409);
   await post("/uploads/preview", { ...basicFile, fileBase64: Buffer.from("not excel").toString("base64"), phase: "basic" }, 400);
-  console.log("PASS: The Infotech file is read, phase checked, self checked and its contracts checked against ODOS.");
+  console.log("PASS: The Infotech file is read, phase checked, self checked, matched to the existing ECS contract and linked to an ODOS contract.");
 
   /* Confirm: one draft per contract; people and contracts registered. */
-  const created = (await post("/uploads/confirm", { ...basicFile, phase: "basic" }, 201)).submissions;
+  const created = (await post("/uploads/confirm", { ...basicFile, phase: "basic", odosLinks }, 201)).submissions;
   assert.equal(created.length, 2);
   assert.match(created[0].reference, /^ECS-2026-\d{4}$/);
   const [basic007, basic100] = created.map((c) => c.id);
   const people = await pool.query("SELECT code, manpower_id FROM ecs_sop_people ORDER BY code");
   assert.deepEqual(people.rows.map((r) => r.code), ["QA001", "QA002", "QA003"]);
   const master = await pool.query("SELECT staff_id, profile->>'contractNumber' AS c FROM ecs_payroll_manpower ORDER BY staff_id");
-  assert.deepEqual(master.rows.map((r) => [r.staff_id, r.c]), [["QA001", "C25-007"], ["QA002", "C25-007"], ["QA003", "C26-100"]]);
-  const contractName = await pool.query("SELECT name FROM ecs_payroll_contracts WHERE number='C25-007'");
-  assert.equal(contractName.rows[0].name, "C25-007 PDB HSE TECHNICIAN OPERATION SUPPORT");
+  assert.deepEqual(master.rows.map((r) => [r.staff_id, r.c]), [["QA001", fullC25], ["QA002", fullC25], ["QA003", "C26-100"]]);
+  const contractRows = await pool.query("SELECT number, name FROM ecs_payroll_contracts ORDER BY number");
+  assert.deepEqual(contractRows.rows.map((r) => [r.number, r.name]), [[fullC25, fullC25], ["C26-100", "C26-100 QA SUPPORT"]], "no stray C25-007 contract");
+  const saved = await pool.query("SELECT contract_code, odos_contract_id FROM ecs_sop_contract_links ORDER BY contract_code");
+  assert.deepEqual(saved.rows.map((r) => [r.contract_code, r.odos_contract_id]), [["C25-007", 11], ["C26-100", 12]]);
   const queuedPeople = await pool.query("SELECT count(*)::int AS n FROM odos_sync_outbox WHERE event='external_manpower.upserted'");
   assert.equal(queuedPeople.rows[0].n, 3);
   const again = await post("/uploads/preview", { ...basicFile, phase: "basic" });
@@ -367,6 +395,8 @@ try {
   const last = sent.filter((e) => e.record.code === "QA001").at(-1);
   assert.equal(last.record.status, "approved");
   assert.equal(last.record.contractCode, "C25-007");
+  assert.equal(last.record.odosContractId, 11);
+  assert.equal(last.record.odosCtrNumber, "PCG2/2026/PCMSB/MAINT/TP-NI/1012");
   assert.equal(last.record.figures.totSal, "4400.00");
   assert.equal(last.record.figures.otAmt, "350.50");
   assert.equal(last.record.year, 2026);
@@ -378,7 +408,25 @@ try {
   const snapBody = await snap.json();
   assert.equal(snapBody.records.length, 2);
   assert.equal((await fetch(origin + "/api/integrations/odos/v1/ecs-payroll-months")).status, 401);
-  console.log("PASS: ODOS receives each worker month with its tag, by push and by pull.");
+  assert.ok(snapBody.records.every((r) => r.odosContractId === 11));
+  console.log("PASS: ODOS receives each worker month with its tag and linked contract, by push and by pull.");
+
+  /* Contract links: listed, changed by HR, and months already sent move with them. */
+  const linkList = await call("/contract-links");
+  assert.deepEqual(
+    linkList.contracts.filter((r) => r.odosContractId).map((r) => [r.contractCode, r.name, r.odosContractId]),
+    [["C25-007", fullC25, 11], ["C26-100", "C26-100 QA SUPPORT", 12]],
+  );
+  await call("/contract-links", { method: "PUT", body: { contractCode: "C25-007", odosContractId: 13 }, user: rv, status: 403 });
+  await call("/contract-links", { method: "PUT", body: { contractCode: "C25-007", odosContractId: 99 }, status: 400 });
+  assert.equal((await call("/contract-links", { method: "PUT", body: { contractCode: "C25-007", odosContractId: 13 } })).changed, true);
+  for (let i = 0; i < 200 && !received.some((e) => e.event === "ecs_payroll_month.upserted" && e.record.odosContractId === 13); i++)
+    await new Promise((r) => setTimeout(r, 250));
+  const moved = received.filter((e) => e.event === "ecs_payroll_month.upserted" && e.record.odosContractId === 13);
+  assert.deepEqual(moved.map((e) => e.record.code).sort(), ["QA001", "QA002"]);
+  const audit = await pool.query("SELECT count(*)::int AS n FROM ecs_payroll_audit WHERE action='link ECS contract to Contract Management'");
+  assert.equal(audit.rows[0].n, 3);
+  console.log("PASS: HR changes a contract link; months already sent move to the new ODOS contract; every change is audited.");
 
   /* The tracker's summary ticks follow the SOP. */
   const inbox = await call("/inbox", { user: ap });
