@@ -172,6 +172,30 @@ export interface SopLine {
   code: string;
   name: string;
   figures: Figures;
+  /**
+   * The Contract Management (ODOS) master contract this worker's month goes
+   * to, chosen at import when the contract code is linked to more than one.
+   * One worker, one contract: never split.
+   */
+  odosContractId?: number | null;
+}
+
+/** An ODOS master contract an ECS contract code is linked to. */
+export interface LinkedContract {
+  odosContractId: number;
+  odosLabel: string;
+  odosCtrNumber: string | null;
+}
+
+/**
+ * Where a worker's month lands: their own pick when it is still one of the
+ * code's linked contracts, otherwise the code's main (first) contract.
+ */
+export function pickContract(
+  linked: LinkedContract[],
+  pick: number | null | undefined,
+): LinkedContract | null {
+  return linked.find((c) => c.odosContractId === pick) ?? linked[0] ?? null;
 }
 
 export interface SopGroup {

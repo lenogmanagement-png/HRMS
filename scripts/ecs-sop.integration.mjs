@@ -118,7 +118,7 @@ let server;
 try {
   execFileSync("pnpm", ["--filter", "@workspace/db", "push-force"], { env, stdio: "pipe" });
   // The shipped migration must apply cleanly over a pushed schema.
-  for (const file of ["20261216_ecs_sop.sql", "20261216_ecs_sop_contract_links.sql"]) {
+  for (const file of ["20261216_ecs_sop.sql", "20261216_ecs_sop_contract_links.sql", "20261216_ecs_sop_multi_contract.sql"]) {
     await pool.query(await readFile(`lib/db/migrations/${file}`, "utf8"));
     await pool.query(await readFile(`lib/db/migrations/${file}`, "utf8"));
   }
@@ -220,7 +220,8 @@ try {
   assert.equal(preview.blocked, false, JSON.stringify(preview.problems));
   assert.deepEqual(preview.contracts.map((c) => [c.contractCode, c.pax]), [["C25-007", 2], ["C26-100", 1]]);
   assert.deepEqual(preview.contracts.map((c) => c.ecsContractNumber), [fullC25, "C26-100"]);
-  assert.deepEqual(preview.contracts.map((c) => [c.odosLink.odosContractId, c.odosLink.saved]), [[11, false], [12, false]]);
+  assert.deepEqual(preview.contracts.map((c) => [c.odosLink.contracts.map((l) => l.odosContractId), c.odosLink.saved]), [[[11], false], [[12], false]]);
+  assert.ok(preview.contracts[0].people.every((p) => p.odosContractId === null && p.contractFrom === "only"), "one contract: nothing to pick");
   assert.ok(preview.contracts[0].people.every((p) => p.kind === "new"));
   const bravo = preview.contracts[0].people.find((p) => p.code === "QA002");
   assert.equal(bravo.previousCode, "C25-007", "a worker already on the contract under its full name does not move");
@@ -414,8 +415,8 @@ try {
   /* Contract links: listed, changed by HR, and months already sent move with them. */
   const linkList = await call("/contract-links");
   assert.deepEqual(
-    linkList.contracts.filter((r) => r.odosContractId).map((r) => [r.contractCode, r.name, r.odosContractId]),
-    [["C25-007", fullC25, 11], ["C26-100", "C26-100 QA SUPPORT", 12]],
+    linkList.contracts.filter((r) => r.linked.length).map((r) => [r.contractCode, r.name, r.linked.map((l) => l.odosContractId)]),
+    [["C25-007", fullC25, [11]], ["C26-100", "C26-100 QA SUPPORT", [12]]],
   );
   await call("/contract-links", { method: "PUT", body: { contractCode: "C25-007", odosContractId: 13 }, user: rv, status: 403 });
   await call("/contract-links", { method: "PUT", body: { contractCode: "C25-007", odosContractId: 99 }, status: 400 });
@@ -432,6 +433,76 @@ try {
   const inbox = await call("/inbox", { user: ap });
   assert.equal(inbox.toApprove, 1);
   console.log("PASS: Inbox counts.");
+
+  /* One ECS contract code, several CM contracts: one worker, one contract. */
+  const sentFor = (code, period, id) =>
+    received.some((e) => e.event === "ecs_payroll_month.upserted" && e.record.code === code && e.record.period === period && e.record.odosContractId === id);
+  const waitFor = async (check) => {
+    for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 250));
+    assert.ok(check(), "ODOS received the expected record");
+  };
+  await call("/contract-links", { method: "PUT", body: { contractCode: "C25-007", odosContractIds: [11, 99] }, status: 400 });
+  assert.equal((await call("/contract-links", { method: "PUT", body: { contractCode: "C25-007", odosContractIds: [11, 13] } })).changed, true);
+  // November months had no pick of their own (one contract then): they follow the new main contract.
+  await waitFor(() => sentFor("QA001", "2026-11", 11) && received.filter((e) => e.record?.code === "QA002" && e.record.period === "2026-11").at(-1)?.record.odosContractId === 11);
+  const twoLinks = (await call("/contract-links")).contracts.find((r) => r.contractCode === "C25-007");
+  assert.deepEqual(twoLinks.linked.map((l) => l.odosContractId), [11, 13]);
+
+  const decBasic = infotech("December- 2026", [["C25-007", "PDB HSE TECHNICIAN OPERATION SUPPORT", [A, B]]]);
+  const decOt = infotech("December- 2026", [
+    ["C25-007", "PDB HSE TECHNICIAN OPERATION SUPPORT", [["QA001", "ALPHA TESTER", 0, 100, 0, 11, 0, 0, 0], ["QA002", "BRAVO TESTER", 0, 0, 0, 0, 0, 0, 0]]],
+  ]);
+  const unpicked = await post("/uploads/preview", { ...decBasic, phase: "basic" });
+  assert.equal(unpicked.blocked, true);
+  assert.deepEqual(
+    unpicked.problems.filter((p) => p.level === "error").map((p) => p.message),
+    ["Choose the Contract Management contract for QA001 ALPHA TESTER.", "Choose the Contract Management contract for QA002 BRAVO TESTER."],
+  );
+  const notLinked = await post("/uploads/preview", { ...decBasic, phase: "basic", workerContracts: { QA001: 12, QA002: 13 } });
+  assert.ok(notLinked.problems.some((p) => p.level === "error" && /chosen for QA001 ALPHA TESTER is not linked to C25-007/.test(p.message)));
+  const picks = { QA001: 11, QA002: 13 };
+  const picked = await post("/uploads/preview", { ...decBasic, phase: "basic", workerContracts: picks });
+  assert.equal(picked.blocked, false, JSON.stringify(picked.problems));
+  assert.equal(picked.contracts.length, 1, "still one combined submission for C25-007");
+  assert.deepEqual(picked.contracts[0].people.map((p) => [p.code, p.odosContractId, p.contractFrom]), [["QA001", 11, "chosen"], ["QA002", 13, "chosen"]]);
+  const decBasicId = (await post("/uploads/confirm", { ...decBasic, phase: "basic", workerContracts: picks }, 201)).submissions[0].id;
+  d = await detail(decBasicId, op);
+  assert.deepEqual(d.current.lines.map((l) => [l.code, l.odosContractId]), [["QA001", 11], ["QA002", 13]]);
+  // OT of the same month: prefilled from Basic; a different pick is a warning, not an error.
+  const otPrefilled = await post("/uploads/preview", { ...decOt, phase: "ot" });
+  assert.equal(otPrefilled.blocked, false, JSON.stringify(otPrefilled.problems));
+  assert.deepEqual(otPrefilled.contracts[0].people.map((p) => [p.odosContractId, p.contractFrom]), [[11, "otherPhase"], [13, "otherPhase"]]);
+  const otDiffers = await post("/uploads/preview", { ...decOt, phase: "ot", workerContracts: { QA002: 11 } });
+  assert.ok(otDiffers.problems.some((p) => p.level === "warning" && /QA002 BRAVO TESTER goes to PCG2\/2026\/PCMSB\/MAINT\/TP-NI\/1012 here but to CTR-00024344_TP-NI 1004/.test(p.message)));
+  assert.equal(otDiffers.blocked, false);
+  const decOtId = (await post("/uploads/confirm", { ...decOt, phase: "ot" }, 201)).submissions[0].id;
+  for (const sub of [decBasicId, decOtId])
+    for (const [action, user, extra] of [
+      ["assign", op, { reviewerId: rv, approverId: ap }],
+      ["confirm_prepared", op],
+      ["submit", op],
+      ["forward", rv],
+    ])
+      await act(sub, action, user, extra);
+  const decMonths = await pool.query("SELECT code, odos_contract_id FROM ecs_sop_worker_months WHERE period='2026-12' ORDER BY code");
+  assert.deepEqual(decMonths.rows.map((r) => [r.code, r.odos_contract_id]), [["QA001", 11], ["QA002", 13]]);
+  await waitFor(() => sentFor("QA001", "2026-12", 11) && sentFor("QA002", "2026-12", 13));
+  const decSnap = await (await fetch(origin + "/api/integrations/odos/v1/ecs-payroll-months", { headers: { Authorization: `Bearer ${secret}` } })).json();
+  assert.deepEqual(
+    decSnap.records.filter((r) => r.period === "2026-12").map((r) => [r.code, r.odosContractId]).sort(),
+    [["QA001", 11], ["QA002", 13]],
+  );
+  // January: each worker's contract is prefilled from last month.
+  const janBasic = infotech("January- 2027", [["C25-007", "PDB HSE TECHNICIAN OPERATION SUPPORT", [A, B]]]);
+  const jan = await post("/uploads/preview", { ...janBasic, phase: "basic" });
+  assert.equal(jan.blocked, false, JSON.stringify(jan.problems));
+  assert.deepEqual(jan.contracts[0].people.map((p) => [p.odosContractId, p.contractFrom]), [[11, "lastMonth"], [13, "lastMonth"]]);
+  // Removing a contract moves its workers' months to the main one.
+  assert.equal((await call("/contract-links", { method: "PUT", body: { contractCode: "C25-007", odosContractIds: [11] } })).changed, true);
+  await waitFor(() => received.filter((e) => e.record?.code === "QA002" && e.record.period === "2026-12").at(-1)?.record.odosContractId === 11);
+  const janOne = await post("/uploads/preview", { ...janBasic, phase: "basic" });
+  assert.equal(janOne.blocked, false, "back to one contract: nothing to pick");
+  console.log("PASS: One ECS contract can feed several CM contracts; each worker is picked once, prefilled from the other phase and last month, and moves when links change.");
 } finally {
   if (server && server.exitCode === null) {
     server.kill();
