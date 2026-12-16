@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/components/auth-provider";
 import { useTutorial } from "@/tutorial/tutorial-provider";
-import { fetchFteAccess, openFteModule } from "@/lib/auth-api";
+import { AuthApiError, fetchFteAccess, openFteModule } from "@/lib/auth-api";
+
+export const FTE_PATH = "/fte-ics";
 
 export function useFteAccess(open = false) {
   const { user } = useAuth();
@@ -19,6 +21,13 @@ export function useFteAccess(open = false) {
   return {
     allowed: mode === "edit" || mode === "view",
     loading: query.isLoading,
+    unavailable:
+      enabled &&
+      query.isError &&
+      !(
+        query.error instanceof AuthApiError &&
+        [401, 403].includes(query.error.status)
+      ),
     mode,
     workflow: mode ? query.data?.workflow : undefined,
   };

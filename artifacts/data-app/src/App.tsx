@@ -1,4 +1,4 @@
-import { useFteAccess } from "@/hooks/use-fte-access";
+import { FTE_PATH, useFteAccess } from "@/hooks/use-fte-access";
 import {
   Switch,
   Route,
@@ -138,15 +138,25 @@ function AdministrationHome() {
   return <FteFallback />;
 }
 
+function FteUnavailable() {
+  return (
+    <p role="alert" className="p-8 text-muted-foreground">
+      FTE &amp; ICS access could not be verified. Please try again later.
+    </p>
+  );
+}
+
 function FteFallback() {
-  const { loading, allowed } = useFteAccess();
+  const { loading, allowed, unavailable } = useFteAccess();
   if (loading) return <PageLoading />;
-  return allowed ? <Redirect to="/hr-administration/fte-ics" /> : <NotFound />;
+  if (unavailable) return <FteUnavailable />;
+  return allowed ? <Redirect to={FTE_PATH} /> : <NotFound />;
 }
 
 function FteRoute() {
-  const { loading, allowed, mode, workflow } = useFteAccess(true);
+  const { loading, allowed, mode, workflow, unavailable } = useFteAccess(true);
   if (loading) return <PageLoading />;
+  if (unavailable) return <FteUnavailable />;
   if (!allowed) return <NotFound />;
   return (
     <FteScope canWrite={mode === "edit"}>
@@ -221,6 +231,9 @@ function AuthenticatedRouter() {
             <AdministrationHome />
           </Route>
           <Route path="/hr-administration/fte-ics">
+            <Redirect to={FTE_PATH} replace />
+          </Route>
+          <Route path={FTE_PATH}>
             <FteRoute />
           </Route>
           <Route path="/hr-administration/independant-contractor-payroll">

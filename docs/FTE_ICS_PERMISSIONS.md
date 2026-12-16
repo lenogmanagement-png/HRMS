@@ -2,7 +2,13 @@
 
 Apply `lib/db/migrations/20261216_fte_ics_permissions.sql` before deploying the API. It creates two tables and leaves existing profiles untouched. An absent grant denies access. The legacy module arrays and administrator exemptions have no effect on FTE & ICS.
 
+Before releasing, run `node scripts/check-fte-ics-permissions.mjs` with the API database connection and role for each environment. This read-only check verifies the permission schema and required write privileges without reading payroll data. Publishing a web or API build does not install the SQL migration. If the permission form cannot load, it keeps both FTE checkboxes disabled until a successful response. Retry after correcting the database or API deployment.
+
 In **Admin → Users**, open a profile or choose **New user**. Creating the pending profile uses the existing Lenog SSO defaults. The verified Lenog email identifies the profile at sign-in. Set the FTE & ICS module checkbox, optional View only and any workflow roles, then select **Save FTE & ICS permissions**. Saving with access unchecked clears all workflow assignments. A different super admin must manage an administrator's own grant. HOD assignments use active HRMS department IDs, independent of profile details. A stale revision is rejected.
+
+## Sidebar and landing page
+
+Users with an explicit View only or Edit grant see **FTE & ICS Administration** as a top-level group between HR Administration and Admin. Opening the group or choosing **Payroll Review & Approval** takes them to `/fte-ics`. The old `/hr-administration/fte-ics` link redirects to the same protected route. An FTE-only account can open the module without either legacy module. The landing page describes the roles and department returned by the authenticated session endpoint. The separate document processor still checks each document request.
 
 ## API boundary
 

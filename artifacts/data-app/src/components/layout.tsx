@@ -1,4 +1,4 @@
-import { useFteAccess } from "@/hooks/use-fte-access";
+import { FTE_PATH, useFteAccess } from "@/hooks/use-fte-access";
 import RecruitmentAdminModeButton from "./recruitment-admin-mode-button";
 import { TutorialButton } from "@/tutorial/tutorial-launcher";
 import { ReactNode, useState } from "react";
@@ -193,11 +193,12 @@ const HRMS_ITEMS: NavItem[] = [
   },
 ];
 
+const FTE_LABEL = "FTE & ICS Administration";
 const FTE_ITEMS: NavItem[] = [
   {
-    href: "/hr-administration/fte-ics",
-    label: "FTE & ICS Administration",
-    icon: Users,
+    href: FTE_PATH,
+    label: "Payroll Review & Approval",
+    icon: ClipboardCheck,
   },
 ];
 
@@ -568,7 +569,7 @@ const ADMIN_ITEMS: NavItem[] = [
 /* ─── Layout ─────────────────────────────────────────────────────────────────── */
 
 export function AppLayout({ children }: { children: ReactNode }) {
-  const [location] = useLocation();
+  const [location, navigate] = useLocation();
   const { theme, toggleTheme } = useTheme();
   const { user, logout } = useAuth();
   // Where the Home button goes: Lenog's system selection. Absent until
@@ -625,6 +626,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
     items: NavItem[];
     variant?: "card" | "plain";
     visible: boolean;
+    landing?: string;
   }[] = [
     {
       label: "HRMS",
@@ -636,23 +638,33 @@ export function AppLayout({ children }: { children: ReactNode }) {
     {
       label: "HR Administration",
       icon: Briefcase,
-      items: [
-        ...(canSeeFte ? FTE_ITEMS : []),
-        ...(canSeeHrAdministration ? HR_ADMINISTRATION_ITEMS : []),
-      ],
+      items: HR_ADMINISTRATION_ITEMS,
       variant: "card",
-      visible: canSeeHrAdministration || canSeeFte,
+      visible: canSeeHrAdministration,
+    },
+    {
+      label: FTE_LABEL,
+      icon: FileSignature,
+      items: FTE_ITEMS,
+      landing: FTE_PATH,
+      variant: "card",
+      visible: canSeeFte,
     },
     { label: "Admin", icon: ShieldCheck, items: ADMIN_ITEMS, visible: canSeeAdmin },
   ];
   const visibleNavGroups = navGroups.filter((g) => g.visible);
 
   // One module open at a time; open the module containing the current page.
-  const [openNavGroup, setOpenNavGroup] = useState<string | null>(() =>
-    location.startsWith("/hr-administration") || !canSeeHrms
+  const [openNavGroup, setOpenNavGroup] = useState<string | null>(() => {
+    if (
+      location === FTE_PATH ||
+      location === "/hr-administration/fte-ics" ||
+      (!canSeeHrms && !canSeeHrAdministration)
+    ) return FTE_LABEL;
+    return location.startsWith("/hr-administration") || !canSeeHrms
       ? "HR Administration"
-      : "HRMS",
-  );
+      : "HRMS";
+  });
 
   return (
     <SidebarProvider
@@ -700,9 +712,12 @@ export function AppLayout({ children }: { children: ReactNode }) {
                 isActive={isActive}
                 variant={group.variant}
                 open={openNavGroup === group.label}
-                onOpenChange={(next) =>
-                  setOpenNavGroup(next ? group.label : null)
-                }
+                onOpenChange={(next) => {
+                  setOpenNavGroup(next ? group.label : null);
+                  if (next && group.landing && location !== group.landing) {
+                    navigate(group.landing);
+                  }
+                }}
               />
             ))}
           </SidebarContent>

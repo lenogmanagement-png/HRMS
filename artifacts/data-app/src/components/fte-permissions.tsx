@@ -60,69 +60,80 @@ export function FtePermissionSettings({
       toast({ title: "FTE & ICS permissions saved" });
     },
   });
-  if (isError)
-    return (
-      <div role="alert" className="text-sm text-destructive">
-        Unable to load FTE &amp; ICS permissions.
-        {error instanceof AuthApiError && ` (HTTP ${error.status})`}
-        <Button
-          type="button"
-          variant="link"
-          size="sm"
-          onClick={() => void refetch()}
-        >
-          Retry
-        </Button>
+  // An unavailable response is different from a confirmed empty grant.
+  const settings = data && !isError ? (draft ?? data.permissions) : undefined;
+  const enabled = settings?.mode === "edit" || settings?.mode === "view";
+  const locked = !settings || isSelf || save.isPending;
+  const update = (changes: Partial<FtePermissions>) => {
+    if (settings && !locked) setDraft({ ...settings, ...changes });
+  };
+  const moduleRow = (
+    <div className="grid grid-cols-[1fr_auto] gap-x-6 items-center">
+      <label className="flex items-center gap-2 text-sm cursor-pointer">
+        <Checkbox
+          disabled={locked}
+          className="data-[state=indeterminate]:bg-muted data-[state=indeterminate]:[&_svg]:hidden"
+          checked={settings ? enabled : "indeterminate"}
+          onCheckedChange={(checked) =>
+            update(
+              checked === true
+                ? { mode: "edit" }
+                : {
+                    mode: "none",
+                    initiator: false,
+                    hod: false,
+                    ceo: false,
+                    departmentId: null,
+                  },
+            )
+          }
+        />
+        FTE &amp; ICS Administration
+      </label>
+      <div className="w-20 flex justify-center">
+        <Checkbox
+          aria-label="FTE & ICS Administration view only"
+          disabled={locked || !enabled}
+          className="data-[state=indeterminate]:bg-muted data-[state=indeterminate]:[&_svg]:hidden"
+          checked={settings ? settings.mode === "view" : "indeterminate"}
+          onCheckedChange={(v) =>
+            update({ mode: v === true ? "view" : "edit" })
+          }
+        />
       </div>
-    );
-  if (!data)
+    </div>
+  );
+  if (!settings || !data) {
     return (
-      <p className="text-xs text-muted-foreground">
-        Loading FTE &amp; ICS permissions…
-      </p>
+      <>
+        {moduleRow}
+        {isError ? (
+          <div role="alert" className="text-sm text-destructive">
+            Unable to load FTE &amp; ICS permissions.
+            {error instanceof AuthApiError && ` (HTTP ${error.status})`}
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              onClick={() => void refetch()}
+            >
+              Retry
+            </Button>
+          </div>
+        ) : (
+          <p role="status" className="text-xs text-muted-foreground">
+            Loading FTE &amp; ICS permissions…
+          </p>
+        )}
+      </>
     );
-  const settings = draft ?? data.permissions;
-  const enabled = settings.mode !== "none";
-  const locked = isSelf || save.isPending;
-  const update = (changes: Partial<FtePermissions>) =>
-    setDraft({ ...settings, ...changes });
+  }
   const valid =
     !settings.hod ||
     data.departments.some((d) => d.id === settings.departmentId);
   return (
     <>
-      <div className="grid grid-cols-[1fr_auto] gap-x-6 items-center">
-        <label className="flex items-center gap-2 text-sm cursor-pointer">
-          <Checkbox
-            disabled={locked}
-            checked={enabled}
-            onCheckedChange={(checked) =>
-              update(
-                checked === true
-                  ? { mode: "edit" }
-                  : {
-                      mode: "none",
-                      initiator: false,
-                      hod: false,
-                      ceo: false,
-                      departmentId: null,
-                    },
-              )
-            }
-          />
-          FTE &amp; ICS Administration
-        </label>
-        <div className="w-20 flex justify-center">
-          <Checkbox
-            aria-label="FTE & ICS Administration view only"
-            disabled={locked || !enabled}
-            checked={settings.mode === "view"}
-            onCheckedChange={(v) =>
-              update({ mode: v === true ? "view" : "edit" })
-            }
-          />
-        </div>
-      </div>
+      {moduleRow}
       <section className="space-y-3 border-t mt-3 pt-3">
         <h4 className="text-sm font-medium">
           FTE &amp; ICS Workflow Permissions
