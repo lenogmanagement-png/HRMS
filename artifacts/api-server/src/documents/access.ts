@@ -21,7 +21,10 @@ export type Operation = z.infer<typeof operation>;
 const enrollment = z.strictObject({
   actorId: positive,
   scope: z.discriminatedUnion("role", [
-    z.strictObject({ role: z.literal("initiator") }),
+    z.strictObject({
+      role: z.literal("initiator"),
+      manageStamps: z.literal(true).optional(),
+    }),
     z
       .strictObject({
         role: z.literal("hod"),

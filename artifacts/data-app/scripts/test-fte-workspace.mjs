@@ -61,6 +61,12 @@ try {
     const month = process.env.FTE_TEST_MONTH || "2098-04";
     await f.locator("#month").fill(month);
     await wait();
+    if (process.env.FTE_TEST_COMPANY) {
+      await f
+        .locator("#company")
+        .selectOption({ label: process.env.FTE_TEST_COMPANY });
+      await wait();
+    }
     await click("details.create summary");
     await f.locator("#department").selectOption("1");
     await f.locator("#ceo").selectOption("10");
@@ -79,9 +85,9 @@ try {
         values.includes("Finance") &&
         values.includes("RM 1,234.56"),
     );
+    assert.equal(await f.locator("#pax").inputValue(), "15");
     await pdf("source");
     await act("confirm");
-    await act("prepare");
     await pdf("preview");
     await act("submit");
     await wait();
@@ -100,6 +106,11 @@ try {
     console.log("reviewed");
     await role("10", "CEO Approval");
     await mail("Pending CEO approval");
+    assert.equal(
+      await f.locator("#company").inputValue(),
+      process.env.FTE_TEST_COMPANY || "Lenog Sdn Bhd",
+    );
+    await pdf("package");
     await click("[data-open]");
     await pdf("preview");
     await act("sign");

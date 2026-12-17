@@ -63,6 +63,7 @@ INSERT INTO fte_ics_hod_departments VALUES (3,3),(3,4);
 SQL
   touch schema-ready
 fi
+psql -Xq -v ON_ERROR_STOP=1 -c "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS position text DEFAULT 'Test Payroll Officer'"
 psql -Xq -v ON_ERROR_STOP=1 -f "$base/document-service/workflow.sql"
 # Additional synthetic signers allow routing choices without changing any existing grant.
 psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
@@ -129,7 +130,8 @@ vault policy write processor "$base/document-service/vault-policy.hcl"
 vault token create -policy=processor -no-default-policy -ttl=24h -field=token >"$keys/token"
 unset VAULT_TOKEN
 cd "$keys"
-env -i PATH="$PATH" APP_DATABASE_URL="postgresql://fte_workflow@localhost/postgres?host=$state" \
+bash "$base/document-service/install-ocr.sh"
+env -i FTE_OCR_SCRIPT="$base/document-service/ocr.py" FTE_OCR_DIR="$HOME/.local/share/fte-ocr" PATH="$PATH" APP_DATABASE_URL="postgresql://fte_workflow@localhost/postgres?host=$state" \
  FTE_TEST_CLUSTER=disposable FTE_PORT=29445 FTE_WORKSPACE_ORIGIN=https://127.0.0.1:29445 FTE_VAULT_ORIGIN="$VAULT_ADDR" FTE_VAULT_CA="$VAULT_CACERT" FTE_VAULT_TOKEN_FILE="$keys/token" \
  FTE_CLIENT_CA=ca.pem FTE_TLS_CERT=server.pem FTE_TLS_KEY=server.key FTE_ENROLLMENTS=enrollments.json \
  node "$base/dist-documents/workflow.cjs" &

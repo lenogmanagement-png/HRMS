@@ -232,3 +232,29 @@ aside label {
   border-radius: 6px;
   margin-top: 6px;
 }
+.pdf-import {
+  display: grid;
+  gap: 10px;
+  padding: 18px;
+  margin: 16px 0;
+  border: 2px dashed #568882;
+  border-radius: 8px;
+  background: #f0faf7;
+  color: #114d47;
+}
+.pdf-import input {
+  width: 100%;
+}
+.totals {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+@media (max-width: 900px) {
+  .totals {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 540px) {
+  .totals {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

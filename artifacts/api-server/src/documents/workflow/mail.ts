@@ -8,17 +8,30 @@ const events = new Set([
   "Pending CEO approval",
   "Batch rejected / closed",
   "Batch approved",
+  "Corrected submission pending HOD review",
+  "All HOD reviews complete",
 ]);
 
-export function notification(event: string) {
+export function notification(event: string, meta: Record<string, string>) {
   if (event === "Pending CEO approval")
     event = "A monthly batch was submitted for CEO approval";
   if (event === "Pending HOD review")
     event = "A payroll summary was submitted for HOD review";
   return {
     subject: "FTE & ICS payroll update",
-    text:
-      event + ". Sign in to FTE & ICS Administration to review the details.",
+    text: [
+      event,
+      meta.company,
+      meta.month,
+      meta.department,
+      meta.reference,
+      "Sign in to FTE & ICS Administration",
+      process.env.FTE_TEST_CLUSTER === "disposable"
+        ? "/fte-ics/preview"
+        : process.env.FTE_MODULE_ORIGIN + "/hr-administration/fte-ics",
+    ]
+      .filter(Boolean)
+      .join("\n"),
   };
 }
 
@@ -36,12 +49,12 @@ export function startMail(test: boolean) {
     });
     const timer = setInterval(async () => {
       try {
-        await deliver(async (to, event) => {
+        await deliver(async (to, event, meta) => {
           if (!to.endsWith("@example.invalid")) throw Error("Not synthetic");
           const message = await sink.sendMail({
             from: "test@example.invalid",
             to,
-            ...notification(event),
+            ...notification(event, meta),
           });
           if (!message.message.toString().includes("Sign in"))
             throw Error("Invalid notification");
@@ -53,6 +66,9 @@ export function startMail(test: boolean) {
     timer.unref();
     return;
   }
+  const origin = process.env.FTE_MODULE_ORIGIN;
+  if (!origin?.startsWith("https://") || new URL(origin).origin !== origin)
+    throw Error("Set FTE_MODULE_ORIGIN to the HTTPS HRMS origin");
   if (!host || !user || !pass || !from)
     throw Error("Missing dedicated FTE notification settings");
   const mail = nodemailer.createTransport({
@@ -65,11 +81,11 @@ export function startMail(test: boolean) {
   });
   async function poll() {
     try {
-      await deliver(async (to, event) => {
+      await deliver(async (to, event, meta) => {
         await mail.sendMail({
           from,
           to,
-          ...notification(event),
+          ...notification(event, meta),
           disableFileAccess: true,
           disableUrlAccess: true,
         });
@@ -83,15 +99,18 @@ export function startMail(test: boolean) {
 }
 
 export async function deliver(
-  send: (to: string, event: string) => Promise<void>,
+  send: (
+    to: string,
+    event: string,
+    meta: Record<string, string>,
+  ) => Promise<void>,
 ) {
   const db = await pool.connect();
   try {
     await db.query("BEGIN");
     const {
       rows: [job],
-    } =
-      await db.query(`SELECT q.notice,t.email,t.event FROM fte_private.mail_queue q
+    } = await db.query(`SELECT q.notice,t.* FROM fte_private.mail_queue q
       LEFT JOIN fte_private.notification_targets t ON t.id=q.notice
       WHERE q.due<=now() ORDER BY q.notice LIMIT 1 FOR UPDATE OF q SKIP LOCKED`);
     if (job) {
@@ -102,7 +121,7 @@ export async function deliver(
         /^[^\s@,;<>"]+@[^\s@,;<>"]+$/.test(job.email)
       ) {
         try {
-          await send(job.email, job.event);
+          await send(job.email, job.event, job);
           sent = true;
         } catch {
           retry = true;

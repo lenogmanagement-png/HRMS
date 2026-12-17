@@ -37,9 +37,10 @@ const reasons: Record<string, string> = {
 const cards = [
   "Total Payroll Submissions",
   "Pending HOD Review",
-  "Returned Submissions",
+  "Approved Departmental Summaries",
+  "Rejected Submissions",
   "Pending CEO Approval",
-  "Approved Payroll",
+  "Fully Approved Payroll Batches",
 ];
 
 export default function FtePreview({
@@ -139,7 +140,7 @@ export default function FtePreview({
       </h1>
       {phase !== "ready" && (
         <div className="space-y-5 px-5 py-3">
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
             {cards.map((title) => (
               <div
                 key={title}

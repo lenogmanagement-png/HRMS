@@ -28,6 +28,7 @@ contexts = {}
 for actor,role in {**roles,"1":"initiator","7":"initiator","8":"hod"}.items():
     fp = subprocess.check_output(["openssl","x509","-in",actor+".pem","-noout","-fingerprint","-sha256"],text=True).strip().split("=")[1]
     scope={"role":role}
+    if actor=="2": scope["manageStamps"]=True
     if role=="hod": scope["useAdminAssignments"]=True
     registry[fp]={"actorId":int(actor),"scope":scope}
     ctx=ssl.create_default_context(cafile="ca.pem")
@@ -45,7 +46,7 @@ const p=new(require('jspdf').jsPDF)();
 p.setCreationDate(new Date('2026-01-01T00:00:00Z'));
 p.setFileId("1234567890ABCDEF1234567890ABCDEF");
 p.text(["SYNTHETIC INFOTECH TEST REPORT","Department: "+process.argv[2],
-"Payroll Month: "+process.argv[1],"Total Nett Wages (RM): 1,234.56"],15,22);
+"Payroll Month: "+process.argv[1],"Total Employees: 15","Total Nett Wages (RM): 1,234.56"],15,22);
 process.stdout.write(Buffer.from(p.output('arraybuffer')));
 """,month,dept],cwd=base)
 
@@ -123,6 +124,12 @@ class Lab(http.server.BaseHTTPRequestHandler):
                 sql(f"""UPDATE sessions SET expires_at=now()+interval '1 hour',last_active_at=now() WHERE user_id={actor};
                 INSERT INTO fte_ics_launch(digest,actor,session_digest) VALUES ('{h(code)}',{actor},'{h('session'+actor)}')""")
                 data={"code":code}
+            if data.get("action")=="stamp" and not data.get("remove"):
+                import base64
+                label="A" if data.get("company")=="Lenog Sdn Bhd" else "B"
+                data["image"]=base64.b64encode((base/"document-service"/("stamp-"+label+".png")).read_bytes()).decode()
+            elif data.get("action")=="stamp":
+                data.pop("image",None)
             if route in ("upload","sample"):
                 if actor!="2":return self.send_error(403)
                 payload=fixture(data["month"],data.pop("sampleDepartment"))

@@ -16,6 +16,8 @@ async function start() {
   } = await pool.query(`SELECT rolname AS role FROM pg_roles
     WHERE rolname = current_user AND NOT rolsuper AND NOT rolcreaterole
       AND NOT has_table_privilege('fte_private.renditions','UPDATE')
+      AND NOT has_table_privilege('fte_private.packages','UPDATE,DELETE')
+      AND NOT has_table_privilege('fte_private.stamp_versions','UPDATE,DELETE')
       AND NOT has_table_privilege('fte_private.objects','UPDATE')
       AND NOT has_table_privilege('public.fte_ics_permissions','UPDATE')
       AND NOT has_table_privilege('fte_private.audit','DELETE')`);

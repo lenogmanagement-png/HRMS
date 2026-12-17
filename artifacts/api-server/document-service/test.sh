@@ -74,9 +74,11 @@ UPDATE hrms_departments SET name=CASE WHEN id=1 THEN 'Finance' ELSE 'Sales' END;
 CREATE TABLE sessions(user_id integer,token text,expires_at timestamptz,last_active_at timestamptz);
 INSERT INTO sessions SELECT id,'session'||id,now()+interval '1 hour',now() FROM users;
 SQL
+psql -Xq -v ON_ERROR_STOP=1 -c "ALTER TABLE public.users ADD COLUMN IF NOT EXISTS position text DEFAULT 'Test Payroll Officer'"
 psql -Xq -v ON_ERROR_STOP=1 -f "$base/document-service/workflow.sql"
-(cd "$base"; node -e 'let p=new(require("jspdf").jsPDF)();p.text(["Department: Finance","Payroll Month: November 2026","Total Nett Wages (RM): 1,234.56"],10,10);p.save(process.argv[1])' "$tmp/sample.pdf")
-env -i PATH="$PATH" APP_DATABASE_URL="postgresql://fte_workflow@localhost/postgres?host=$tmp" \
+(cd "$base"; node -e 'let p=new(require("jspdf").jsPDF)();p.text(["Department: Finance","Payroll Month: November 2026","Total Employees: 15","Total Nett Wages (RM): 1,234.56"],10,10);p.save(process.argv[1])' "$tmp/sample.pdf")
+bash "$base/document-service/install-ocr.sh"
+env -i FTE_OCR_SCRIPT="$base/document-service/ocr.py" FTE_OCR_DIR="$HOME/.local/share/fte-ocr" PATH="$PATH" APP_DATABASE_URL="postgresql://fte_workflow@localhost/postgres?host=$tmp" \
  FTE_TEST_CLUSTER=disposable FTE_PORT=$workflowPort FTE_WORKSPACE_ORIGIN=https://127.0.0.1:$workflowPort FTE_VAULT_ORIGIN="$VAULT_ADDR" FTE_VAULT_CA="$VAULT_CACERT" FTE_VAULT_TOKEN_FILE="$tmp/token" \
  FTE_CLIENT_CA=ca.pem FTE_TLS_CERT=server.pem FTE_TLS_KEY=server.key FTE_ENROLLMENTS=enrollments.json \
  node "$base/dist-documents/workflow.cjs" &

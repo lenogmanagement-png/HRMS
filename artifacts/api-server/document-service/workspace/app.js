@@ -24,14 +24,32 @@ const date = (value) => (value ? new Date(value).toLocaleString() : "Pending");
 const statuses = {
   draft: "DRAFT",
   submitted: "PENDING HOD REVIEW",
-  returned: "RETURNED",
-  reviewed: "HOD REVIEWED",
+  returned: "REJECTED BY HOD · RETURNED",
+  reviewed: "HOD APPROVED · PENDING CONSOLIDATION",
   pending: "PENDING CEO APPROVAL",
-  approved: "APPROVED",
-  rejected: "REJECTED / CLOSED",
+  approved: "FULLY APPROVED",
+  rejected: "REJECTED BY CEO / CLOSED",
 };
 let tab = "work",
   departmentFilter = "";
+const companies = ["Lenog Sdn Bhd", "Lenog Plant Services"];
+let company =
+  companies.find(
+    (c) => c === new URLSearchParams(location.search).get("company"),
+  ) || companies[0];
+function companySelect(id) {
+  return `<label>Company <select required id="${id}">${companies.map((c) => `<option ${c === company ? "selected" : ""}>${c}</option>`).join("")}</select></label>`;
+}
+function stampMaster() {
+  if (!state.manager) return "";
+  return `<details><summary>Company Stamp Master · ${company} · ${state.stamped ? "Configured" : "Missing"}</summary>
+ <p>Changes apply to future signatures on new submissions. Select a company above to manage its stamp.</p>
+ <div class="row">${lab ? "Test stamp " + (company === companies[0] ? "A" : "B") : '<label>Stamp PNG<input id="seal" type="file" accept="image/png"></label>'}
+ <label>Left (mm)<input id="sx" type="number" min="1" max="18" value="5"></label>
+ <label>Top offset (mm)<input id="sy" type="number" min="0" max="2" value="1"></label>
+ <label>Height (mm)<input id="size" type="number" min="1" max="12" value="12"></label>
+ ${btn("stamp", lab ? "Apply test stamp" : "Upload stamp")}${btn("remove", "Remove stamp", "danger", !state.stamped)}</div></details>`;
+}
 let month = new Date()
   .toLocaleDateString("sv-SE", { timeZone: "Asia/Kuala_Lumpur" })
   .slice(0, 7);
@@ -71,7 +89,11 @@ async function api(route, data, pdf) {
   return route === "file" ? res.blob() : res.json();
 }
 function act(action, params = {}, pdf) {
-  return api(pdf ? "upload" : "action", { action, month, ...params }, pdf);
+  return api(
+    pdf ? "upload" : "action",
+    { action, month, company, ...params },
+    pdf,
+  );
 }
 async function run(fn) {
   if (busy) return;
@@ -115,8 +137,8 @@ function creation(c) {
         !c.items.some((r) => r.departmentId === d.id)),
   );
   if (!available.length) return "";
-  return `<details class="create"><summary>Create New Payroll</summary>
- <div class="row"><label>Payroll category <select><option>FTE &amp; ICS</option></select></label>
+  return `<details class="create"><summary>Create New Payroll</summary><p>Choose the routing details, then create a draft to import or replace the Infotech payroll PDF.</p>
+ <div class="row">${companySelect("createCompany")}<label>Payroll category <select><option>FTE &amp; ICS</option></select></label>
  <label>Payroll month <input type="month" id="createMonth" value="${month}"></label>
  <label>Department <select id="department">${options(available)}</select></label>
  <label>Assigned HOD <select id="hod"></select></label>
@@ -128,7 +150,7 @@ function creation(c) {
  <p>Confirm the complete list before creating the first draft. This locks the monthly roster.</p>
  ${state.departments.map((d) => `<label><input type="checkbox" value="${d.id}" checked>${escapeText(d.name)}</label>`).join("")}</fieldset>`
  }
- <div class="row">${btn("create", "Create draft", "primary")}</div></details>`;
+ <div class="row">${btn("create", "Create draft &amp; import PDF", "primary")}</div></details>`;
 }
 function updateHod() {
   if (!$("#department")) return;
@@ -149,14 +171,14 @@ function detail(r, c, index) {
   const canSign = edit && c.chief && c.status === "pending" && !r.signedAt;
   return `<article data-index="${index}">
  <h3>${escapeText(r.department)} · Version ${r.version} · ${statuses[status(r, c)]}</h3>
- <p class="muted">Submission ${r.id} · ${month} · Total Nett Wages ${money(r.cents)}</p>
- <p>Prepared by ${escapeText(r.initiator)} · ${date(r.preparedAt)} ${r.submittedAt ? " · Submitted " + date(r.submittedAt) : ""}</p>
+ <p class="muted">${company} · Submission ${r.id} · ${r.pax ?? "—"} pax · ${month} · Total Nett Wages ${money(r.cents)}</p>
+ <p>Prepared by ${escapeText(r.initiator)} · ${escapeText(r.position || state.position || "")} · ${date(r.preparedAt)} ${r.submittedAt ? " · Submitted " + date(r.submittedAt) : ""}</p>
  <p>HOD ${escapeText(r.reviewer)} · ${date(r.reviewedAt)}</p>
  <p>CEO ${escapeText(r.approver)} · ${date(r.signedAt)}</p>
  ${r.comment ? `<p><b>Return comments</b> · ${escapeText(r.comment)}</p>` : ""}
  ${edit && state.role === "hod" && r.status === "submitted" ? "<p>Preview the summary before forwarding.</p>" : ""}
  <div class="row">
- ${r.uploaded && !c.chief ? btn("source", "Original source PDF") : ""}
+ ${r.uploaded && c.owner ? btn("source", "Original source PDF") : ""}
  ${r.uploaded ? btn("preview", approved ? "View Final PDF" : c.chief ? "Open Department PDF" : "Preview") : ""}
  ${approved ? btn("download", "Download") + btn("audit", "View Audit Trail") : ""}
  ${canSign ? btn("sign", "Sign department PDF", "primary") : ""}
@@ -170,11 +192,11 @@ function detail(r, c, index) {
  <div class="row">${btn("sample", "Download test PDF")}${btn("fixture", "Import generated test PDF", "primary")}</div>`
            : ""
        }
- <label>${r.uploaded ? "Replace File" : "Import Infotech Payroll PDF"}<input type="file" accept="application/pdf"></label>
+ <label class="pdf-import">${r.uploaded ? "Replace File" : "Import Infotech Payroll PDF"}<input type="file" accept="application/pdf"></label>
  <p class="muted">Upload one department’s Infotech PDF. ${r.uploaded ? "Suggested total " + money(r.suggestion) + ". Open the original PDF and verify the month, department and total before confirming." : ""}</p>
  ${
    r.uploaded
-     ? `<div class="extraction"><strong>Infotech extraction</strong>
+     ? `<div class="extraction"><strong>Infotech extraction</strong> · ${escapeText(r.filename || "Infotech.pdf")} · ${r.extractedPax ?? "Unknown"} pax
  <p>Department · ${escapeText(r.extractedDepartment || "Not detected")} &nbsp; Payroll month · ${escapeText(r.extractedMonth || "Not detected")} &nbsp; Total · ${money(r.suggestion)}</p>
  ${(r.warnings || []).map((w) => `<p role="alert">${escapeText(w)}</p>`).join("")}
  <p>Verify against the original. Replace an incorrect report. The selected department and month determine routing.</p>
@@ -184,11 +206,11 @@ function detail(r, c, index) {
  <label>Verification note for corrections or missing values <input id="note" maxlength="2000" autocomplete="off"></label></div>`
      : ""
  }
- <div class="row"><label>Total Nett Wages (RM) <input id="amount" inputmode="decimal" value="${r.cents === null ? "" : (r.cents / 100).toFixed(2)}"></label>
+ <div class="row"><label>Total manpower (pax)<input type="number" min="1" id="pax" value="${r.pax ?? ""}"></label><label>Total Nett Wages (RM) <input id="amount" inputmode="decimal" value="${r.cents === null ? "" : (r.cents / 100).toFixed(2)}"></label>
  <label>Assigned HOD <select id="reviewer">${options(reviewers(r.departmentId), r.reviewerId)}</select></label></div>
  <div class="row">${btn("save", "Save Draft")}${btn("confirm", "Confirm Details", "", !r.uploaded)}
- ${btn("prepare", "Confirm Prepared By", "", !r.confirmed || r.preparedAt)}
- ${btn("submit", r.resubmission ? "Resubmit to HOD" : "Submit to HOD", "primary", !r.preparedAt)}</div>`
+ ${!state.stamped ? "Company stamp required" : ""}
+ ${btn("submit", r.resubmission ? "Sign &amp; Resubmit" : "Sign &amp; Submit", "primary", !r.confirmed || !state.stamped)}</div>`
      : ""
  }
  </article>`;
@@ -216,10 +238,11 @@ function cycle(c, i) {
        `<span>${label}<b>${rows.filter((r) => status(r, c) === k).length}</b></span>`,
    )
    .join("")}</div>
- ${c.batch && (c.chief || c.owner) ? `<h3>Monthly total · ${money(rows.reduce((n, r) => n + r.cents, 0))}</h3>` : ""}
+ ${c.batch && (c.chief || c.owner) ? `<h3>${company} · ${rows.length} departments · ${rows.every((r) => r.pax) ? rows.reduce((n, r) => n + r.pax, 0) : "Unknown"} pax · Monthly total · ${money(rows.reduce((n, r) => n + r.cents, 0))}</h3>${btn("package", "Preview consolidated PDF")}` : ""}
+ ${c.owner && c.status === "open" ? "Missing submissions · " + escapeText(roster.filter((name) => !rows.some((r) => r.department === name)).join(", ") || "None") : ""}
  <details open><summary>${c.batch ? "View Batch" : "Submission status"}</summary>
- <div class="scroll"><table><thead><tr><th>Department</th><th>Nett wages</th><th>HOD reviewer</th><th>Status</th><th></th></tr></thead><tbody>
- ${visible.map((r) => `<tr><td>${escapeText(r.department)}</td><td>${money(r.cents)}</td><td>${escapeText(r.reviewer)}</td><td>${statuses[status(r, c)]}</td><td><button data-open="${r.id}">Open</button></td></tr>`).join("")}</tbody></table></div>
+ <div class="scroll"><table><thead><tr><th>Department</th><th>Pax</th><th>Nett wages</th><th>HOD reviewer</th><th>Status</th><th></th></tr></thead><tbody>
+ ${visible.map((r) => `<tr><td>${escapeText(r.department)}</td><td>${r.pax ?? "—"}</td><td>${money(r.cents)}</td><td>${escapeText(r.reviewer)}</td><td>${statuses[status(r, c)]}</td><td><button data-open="${r.id}">Open</button></td></tr>`).join("")}</tbody></table></div>
  ${visible.some((r) => r.id === selected) ? c.items.map((r, j) => (r.id === selected ? detail(r, c, j) : "")).join("") : ""}
  </details>
  ${
@@ -245,7 +268,7 @@ function inbox() {
     <td><button class="primary" data-review="${r.id}">Open PDF</button></td>
   </tr>`,
   );
-  return `<section><h3>Pending across all months · ${rows.length}</h3>
+  return `<section><h3>${company} · Pending across all months · ${rows.length}</h3>
     ${
       rows.length
         ? `<div class="scroll"><table><thead><tr>
@@ -280,21 +303,26 @@ async function openReview(id) {
   });
 }
 
+function cardMatch(key, r, c) {
+  if (key === "departmentApproved") return !!r.reviewedAt;
+  if (key === "declined") return ["returned", "rejected"].includes(r.status);
+  return status(r, c) === key;
+}
 function matches(r, c) {
   return (
     (!departmentFilter || String(r.departmentId) === departmentFilter) &&
-    (!filter || status(r, c) === filter)
+    (!filter || cardMatch(filter, r, c))
   );
 }
 function tracker(pairs) {
   const rows = pairs.filter(({ r, c }) => matches(r, c));
   return `<section><div class="scroll"><table><thead><tr>
     <th>Payroll month</th><th>Department</th><th>Total nett wages (RM)</th>
-    <th>Assigned HOD</th><th>Status</th><th>Last updated</th><th></th>
+    <th>Assigned HOD</th><th>Current assignee</th><th>Status</th><th>Last updated</th><th></th>
     </tr></thead><tbody>${rows
       .map(
         ({ r, c }) => `<tr><td>${month}</td><td>${escapeText(r.department)}</td>
-    <td>${money(r.cents)}</td><td>${escapeText(r.reviewer)}</td><td>${statuses[status(r, c)]}</td>
+    <td>${money(r.cents)}</td><td>${escapeText(r.reviewer)}</td><td>${escapeText(c.status === "pending" ? r.approver : r.status === "submitted" ? r.reviewer : ["returned", "draft"].includes(r.status) ? r.initiator : "—")}</td><td>${statuses[status(r, c)]}</td>
     <td>${r.updatedAt ? date(r.updatedAt) : "—"}</td><td><button data-track="${r.id}">Open</button></td></tr>`,
       )
       .join("")}
@@ -319,12 +347,13 @@ function draw() {
   const cards = [
     ["", "Total Payroll Submissions"],
     ["submitted", "Pending HOD Review"],
-    ["returned", "Returned Submissions"],
+    ["departmentApproved", "Approved Departmental Summaries"],
+    ["declined", "Rejected Submissions"],
     ["pending", "Pending CEO Approval"],
-    ["approved", "Approved Payroll"],
+    ["approved", "Fully Approved Payroll Batches"],
   ];
   dashboard.innerHTML = `<nav><h2>${titles[tab]}</h2><span>${escapeText(state.actor)} · ${state.mode === "view" ? "View only" : "Edit"}</span></nav>
-  <div class="stats totals">${cards.map(([key, title]) => `<button data-count="${key}">${title}<b>${pairs.filter(({ r, c }) => !key || status(r, c) === key).length}</b></button>`).join("")}</div>
+  <div class="stats totals">${cards.map(([key, title]) => `<button data-count="${key}">${title}<b>${key === "approved" ? state.cycles.filter((c) => c.status === "approved").length : pairs.filter(({ r, c }) => !key || cardMatch(key, r, c)).length}</b></button>`).join("")}</div>
   <nav class="tabs">${Object.entries(titles)
     .map(
       ([k, name]) =>
@@ -332,10 +361,14 @@ function draw() {
     )
     .join("")}</nav>
   ${tab === "work" ? inbox() : ""}
- <div class="row"><label>Payroll month <input type="month" id="month" value="${month}"></label>
+ <div class="row">${companySelect("company")}<label>Payroll month <input type="month" id="month" value="${month}"></label>
  <label>Department <select id="filterDepartment"><option value="">All departments</option>${[...departments].map(([id, name]) => `<option value="${id}" ${id === departmentFilter ? "selected" : ""}>${escapeText(name)}</option>`).join("")}</select></label>
  <label>Status <select id="status"><option value="">All statuses</option>${Object.entries(
-   statuses,
+   {
+     ...statuses,
+     departmentApproved: "HOD approved (all stages)",
+     declined: "All rejections",
+   },
  )
    .map(
      ([k, v]) =>
@@ -355,7 +388,7 @@ function draw() {
      : ""
  }
  ${state.notices.length ? `<details><summary>Notifications · ${escapeText(state.notices[0].event)}</summary>${state.notices.map((n) => `<p>${date(n.created_at)} · ${escapeText(n.event)} ${n.summary_id || ""}</p>`).join("")}</details>` : ""}
- ${tab === "work" ? creation(state.cycles[0]) : ""}
+ ${tab === "work" ? creation(state.cycles[0]) + stampMaster() : ""}
  ${tab === "tracker" ? tracker(pairs) : state.cycles.map(cycle).join("") || "<section>No matching records for this month.</section>"}
  ${state.costing.length ? `<section><h3>HROC monthly costing · Approved</h3>${state.costing.map((h) => `<p>${escapeText(state.cycles.find((c) => c.batch === h.batch).items.find((r) => r.departmentId === h.department).department)} · ${money(h.cents)}</p>`).join("")}</section>` : ""}`;
   updateHod();
@@ -421,6 +454,30 @@ function verification(text, comment = false) {
   });
 }
 async function perform(target, action, pdf) {
+  if (action === "stamp" || action === "remove") {
+    if (!(await verification(target.textContent + " for " + company + "?")))
+      return;
+    let image;
+    if (!lab && action === "stamp") {
+      const file = $("#seal").files[0];
+      if (!file || file.size > 262144)
+        throw Error("Select a PNG up to 256 KB.");
+      image = await new Promise((ok, fail) => {
+        const reader = new FileReader();
+        reader.onload = () => ok(reader.result.split(",")[1]);
+        reader.onerror = fail;
+        reader.readAsDataURL(file);
+      });
+    }
+    await act("stamp", {
+      image,
+      remove: action === "remove",
+      x: +$("#sx").value,
+      y: +$("#sy").value,
+      size: +$("#size").value,
+    });
+    return refresh();
+  }
   if (action === "refresh") return refresh();
   const c = state.cycles[target.closest("section")?.dataset.cycle];
   const r = c?.items[target.closest("article")?.dataset.index];
@@ -449,14 +506,24 @@ async function perform(target, action, pdf) {
     }
     await lab.request(
       "upload",
-      { action: "upload", month, ...args, sampleDepartment: r.department },
+      {
+        action: "upload",
+        month,
+        company,
+        filename: "Infotech-test.pdf",
+        ...args,
+        sampleDepartment: r.department,
+      },
       key,
     );
     return refresh();
   }
-  if (["source", "preview", "download", "audit"].includes(action))
+  if (pdf) args.filename = pdf.name.replace(/[^ -~]/g, "_").slice(0, 255);
+  if (["package", "source", "preview", "download", "audit"].includes(action))
     return documentAction(action, args);
   if (action === "create") {
+    if ($("#createCompany").value !== company)
+      throw Error("Select the company again.");
     args.department = Number($("#department").value);
     args.reviewer = Number($("#hod").value);
     if (!args.reviewer)
@@ -483,6 +550,9 @@ async function perform(target, action, pdf) {
       args.verified = true;
       args.reason = $("#note")?.value.trim() || undefined;
     }
+    args.pax = Number($("#pax").value) || undefined;
+    if (action === "confirm" && !args.pax)
+      throw Error("Enter verified manpower.");
     args.amount = $("#amount").value.trim() || undefined;
     args.reviewer = Number($("#reviewer").value);
     if (
@@ -492,7 +562,9 @@ async function perform(target, action, pdf) {
           month +
           ", " +
           r.department +
-          " and RM " +
+          ", " +
+          args.pax +
+          " pax and RM " +
           args.amount +
           " against Infotech.",
       ))
@@ -516,7 +588,11 @@ async function perform(target, action, pdf) {
       "Confirm " +
         target.textContent +
         " for " +
-        (r?.department || month) +
+        company +
+        " · " +
+        month +
+        " · " +
+        (r?.department || "monthly batch") +
         " as " +
         state.actor +
         "?",
@@ -553,7 +629,7 @@ dashboard.onclick = (e) => {
 };
 dashboard.oninput = (e) => {
   if (
-    ["amount", "reviewer", "sourceDepartment", "sourceMonth"].includes(
+    ["pax", "amount", "reviewer", "sourceDepartment", "sourceMonth"].includes(
       e.target.id,
     )
   )
@@ -565,6 +641,16 @@ dashboard.oninput = (e) => {
 dashboard.onchange = (e) => {
   const t = e.target;
   if (t.id === "department" || t.id === "ceo") updateHod();
+  if (t.id === "company" || t.id === "createCompany") {
+    company = t.value;
+    filter = departmentFilter = "";
+    selected = null;
+    dashboard.replaceChildren();
+    return run(async () => {
+      await refresh();
+      if (t.id === "createCompany" && $(".create")) $(".create").open = true;
+    });
+  }
   if ((t.id === "month" || t.id === "createMonth") && t.value) {
     departmentFilter = "";
     month = t.value;
@@ -584,7 +670,7 @@ dashboard.onchange = (e) => {
     filter = t.value;
     draw();
   }
-  if (t.type === "file" && t.files[0])
+  if (t.id !== "seal" && t.type === "file" && t.files[0])
     run(() => perform(t, "upload", t.files[0]));
 };
 $("#close").onclick = () => dialog.close();

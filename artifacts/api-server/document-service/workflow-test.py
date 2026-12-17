@@ -21,6 +21,7 @@ roles = {1:"initiator", 2:"initiator", 3:"hod", 4:"ceo", 5:"ceo", 6:"hod"}
 registry = {}
 for actor, role in roles.items():
     scope = {"role":role}
+    if actor==2: scope["manageStamps"]=True
     if role == "hod":
         scope.update({"useAdminAssignments":True} if actor == 3 else {"departmentId":2})
     registry[fingerprint(actor)] = {"actorId":actor, "scope":scope}
@@ -60,12 +61,13 @@ def login(i,status=200):
         keys[i]=result["key"]
         call(i,"start",dict(code=code),403)
 for i in roles:login(i,403 if i in (1,5) else 200)
+company="Lenog Sdn Bhd"
 month="2026-11"
 def act(i,a,status=200,pdf=None,**args):
     if a=="confirm" and args.get("verified"):
         args.setdefault("sourceMonth",month)
         args.setdefault("sourceDepartment",next(r["department"] for r in cycles(i)[0]["items"] if r["id"]==args["id"]))
-    return call(i,"upload" if pdf else "action",dict(month=month,action=a,**args),status,pdf)
+    return call(i,"upload" if pdf else "action",dict(company=company,month=month,action=a,**args),status,pdf)
 def cycles(i):return act(i,"dashboard")["cycles"]
 def row(i,dep):
     c=cycles(i)[0]
@@ -78,6 +80,12 @@ def file(i,dep,kind="summary",op="preview"):
     data=call(i,"file",t)
     call(i,"file",t,403)
     return data
+import base64
+def seed():
+    image=base64.b64encode(Path(__file__).with_name("stamp-A.png" if company=="Lenog Sdn Bhd" else "stamp-B.png").read_bytes()).decode()
+    act(3,"stamp",403,image=image)
+    act(2,"stamp",image=image)
+seed()
 sample=Path("sample.pdf").read_bytes()
 def prepare(dep, reviewer=None, roster=None):
     args=dict(department=dep,reviewer=reviewer or (3 if dep==1 else 6),approver=4,roster=roster or [1,2])
@@ -105,7 +113,7 @@ print("PASS draft, duplicate, validation, encrypted source, capture, confirmatio
 act(6,"preview",403,kind="summary",**ref(2,1))
 act(6,"forward",403,**ref(2,1))
 sql("UPDATE fte_ics_permissions SET access_mode='view' WHERE user_id=3")
-assert file(3,1,"source")==sample
+act(3,"preview",403,kind="source",**ref(3,1))
 act(3,"forward",403,**ref(3,1))
 sql("UPDATE fte_ics_permissions SET access_mode='edit' WHERE user_id=3")
 act(3,"return",403,reason=" ",**ref(3,1))
@@ -127,6 +135,8 @@ assert len(cycles(4)[0]["items"])==2 and cycles(4)[0]["status"]=="pending"
 assert len(cycles(6)[0]["items"])==1
 print("PASS HOD scope, view-only, return, immutable history, correction, exact roster, single batch")
 old=cycles(4)[0]["id"]
+act(3,"package",403,kind="summary",cycle=old)
+assert call(4,"file",act(4,"package",kind="summary",cycle=old)).startswith(b"%PDF")
 act(4,"preview",403,kind="source",**ref(4,1))
 act(2,"approve",403,cycle=old)
 act(4,"approve",403,cycle=old)
@@ -140,7 +150,7 @@ login(3)
 for dep in [1,2]:
     prepare(dep,3)
 assert {r["departmentId"] for r in cycles(3)[0]["items"]} == {1,2}
-assert file(3,2,"source")==sample
+act(3,"preview",403,kind="source",**ref(3,2))
 act(6,"preview",403,kind="summary",**ref(2,2))
 sql("DELETE FROM fte_ics_hod_departments WHERE user_id=3 AND department_id=2; UPDATE fte_ics_permissions SET revision=revision+1 WHERE user_id=3")
 act(3,"dashboard",403)
@@ -179,6 +189,32 @@ for dep,hod in [(1,3),(2,3)]:
     assert act(hod,"audit",kind="summary",**ref(hod,dep))["events"]
 print("PASS closed and linked cycles, per-PDF signatories, approval, archive and costing exactly once")
 act(6,"download",403,kind="summary",**ref(2,1))
+first_batch=batch
+company="Lenog Plant Services"
+assert not cycles(2) and not cycles(4)
+seed()
+prepare(1,3,[1])
+assert row(2,1)["pax"]==15
+act(2,"stamp",remove=True)
+assert not act(2,"dashboard")["stamped"]
+file(3,1)
+act(3,"forward",**ref(3,1))
+second=cycles(4)[0]["id"]
+act(4,"package",403,kind="summary",cycle=first_batch)
+assert len(act(4,"dashboard")["notices"])==1
+file(4,1)
+act(4,"sign",**ref(4,1))
+act(4,"approve",cycle=second)
+assert len(act(2,"dashboard")["costing"])==1
+bundle=call(4,"file",act(4,"package",kind="summary",cycle=second))
+text=subprocess.check_output(["pdftotext","-","-"],input=bundle).decode()
+assert "Lenog Plant Services" in text and "15 pax" in text and "LENOG SDN BHD" not in text and "Fully approved" in text
+assert b"/Subtype /Image" in bundle
+assert sql("SELECT count(*) FROM fte_private.packages WHERE substring(ciphertext,1,4)='%PDF'::bytea")=="0"
+assert sql("SELECT count(*) FROM fte_private.audit WHERE event='stamp.remove'")=="1"
+company="Lenog Sdn Bhd"
+assert len(act(2,"dashboard")["costing"])==2
+print("PASS same-month company isolation, pinned stamps after removal, encrypted package, CEO routing and manpower")
 month="2026-12"
 sql("INSERT INTO hrms_departments(id,name) VALUES (3,'Engineering'),(4,'Operations'); INSERT INTO fte_ics_hod_departments VALUES (3,3),(6,4); UPDATE fte_ics_permissions SET revision=revision+1 WHERE user_id IN (3,6)")
 login(3)
@@ -201,6 +237,20 @@ month="2027-01"
 assert not cycles(3) and [r["department"] for r in act(3,"dashboard")["inbox"]]==["Engineering"]
 act(2,"create",department=3,approver=4,roster=[3])
 assert row(2,3)["reviewerId"]==3
+# Image-only dummy report, with no searchable text layer.
+import sys
+sys.path.insert(0,str(Path.home()/".local/share/fte-ocr"))
+from PIL import Image,ImageDraw,ImageFont
+from io import BytesIO
+scan=Image.new("RGB",(1500,2100),"white")
+ImageDraw.Draw(scan).multiline_text((100,100),"Department: Engineering\nPayroll Month: 2027-01\nTotal Employees: 15\nTotal Nett Wages (RM): 1,234.56",font=ImageFont.load_default(size=46),fill="black",spacing=20)
+buf=BytesIO()
+scan.save(buf,format="PDF")
+act(2,"upload",pdf=buf.getvalue(),**ref(2,3))
+scanned=row(2,3)
+assert scanned["pax"]==15 and scanned["cents"]==123456 and scanned["extractedMonth"]==month and scanned["extractedDepartment"]=="Engineering",scanned
+assert file(2,3,"source")==buf.getvalue()
+print("PASS scan OCR, manpower, department, month, total and original bytes")
 month="2026-12"
 act(2,"correct",**ref(2,2))
 assert file(2,2,"source")==sample
@@ -213,13 +263,14 @@ for dep in [2,3]:
 assert not act(3,"dashboard")["inbox"]
 assert len(cycles(4))==1 and len(cycles(4)[0]["items"])==3
 print("PASS three departments, cross-month inbox, isolated return, automatic routing and consolidated batch")
+company="Lenog Sdn Bhd"
 month="2026-11"
 import time
 for _ in range(100):
     if sql("SELECT count(*) FROM fte_private.mail_queue WHERE due IS NOT NULL")=="0":break
     time.sleep(0.2)
 sent=set(sql("SELECT DISTINCT event FROM fte_private.notices JOIN fte_private.mail_queue ON notice=id WHERE sent_at IS NOT NULL").splitlines())
-assert {"Pending HOD review","Returned for correction","Pending CEO approval","Batch approved","Batch rejected / closed"} <= sent, sent
+assert {"All HOD reviews complete","HOD reviewed","Corrected submission pending HOD review","Pending HOD review","Returned for correction","Pending CEO approval","Batch approved","Batch rejected / closed"} <= sent, sent
 assert sql("SELECT count(*) FROM fte_private.verifications")!="0"
 print("PASS verification records and notification messages for all workflow stages in local mail sink")
 ticket=act(3,"preview",kind="summary",**ref(3,1))

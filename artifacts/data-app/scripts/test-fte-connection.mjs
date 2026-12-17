@@ -32,9 +32,9 @@ try {
   await retry.click();
   const frame = page.frameLocator("iframe");
   await frame.getByText("Create New Payroll").waitFor();
-  assert.equal(await frame.locator(".totals button").count(), 5);
+  assert.equal(await frame.locator(".totals button").count(), 6);
   console.log(
-    "PASS failure reason, locked controls, retry through live service and five cards",
+    "PASS failure reason, locked controls, retry through live service and six cards",
   );
   await page.route("**/fte-lab/healthz", (route) =>
     route.fulfill({

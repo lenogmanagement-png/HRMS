@@ -1,3 +1,4 @@
+import { stamp } from "./assets";
 import { randomUUID } from "node:crypto";
 import { pool } from "@workspace/db";
 import {
@@ -17,16 +18,18 @@ function connect() {
 export type Cycle = {
   id: string;
   month: string;
+  company: string;
   previous: string | null;
   roster: number[];
   approver: number;
   owner_id: number;
   batch: string | null;
   status: "open" | "pending" | "approved" | "rejected";
+  decided_at?: Date;
   reason: string | null;
 };
 export type Row = { s: Summary; d: Details; rev: number; current: boolean };
-export type Actor = Grant & { name: string };
+export type Actor = Grant & { name: string; position: string | null };
 export type Ctx = { db: Connection; who: Identity; g: Actor; keys: KeyService };
 
 export async function actor(db: Connection, who: Identity) {
@@ -149,7 +152,7 @@ export async function storeSource(ctx: Ctx, r: Row, pdf: Buffer) {
 export async function render(ctx: Ctx, c: Cycle, r: Row, stage: string) {
   r.s.pdfId = randomUUID();
   await persist(ctx.db, c, r);
-  const pdf = payrollPdf(r.s, r.d);
+  const pdf = payrollPdf(r.s, r.d, await stamp(ctx, c.company, r.d.stampId));
   try {
     const e = await seal(ctx.keys, pdf, binding(r.s, "summary"));
     await ctx.db.query(

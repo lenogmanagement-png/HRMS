@@ -4,6 +4,12 @@ import type { Summary } from "../../lib/fteIcsPolicy";
 
 export class Invalid extends Error {}
 export type Details = {
+  company?: string;
+  pax?: number | null;
+  extractedPax?: number | null;
+  stampId?: string;
+  filename?: string;
+  position?: string;
   department: string;
   initiator: string;
   reviewer: string;
@@ -20,37 +26,58 @@ export type Details = {
 };
 
 // Poppler reads from stdin. Neither the source nor extracted text goes to disk.
-// Only unambiguous labelled totals are suggestions. Scans require manual entry.
+// Only unambiguous labelled totals are suggestions. OCR suggestions require manual verification.
 export async function capture(pdf: Buffer) {
   if (
     !pdf.subarray(0, 5).equals(Buffer.from("%PDF-")) ||
     !pdf.subarray(-2048).includes("%%EOF")
   )
     throw new Invalid("Select a complete PDF.");
-  const text = await new Promise<string>((resolve, reject) => {
-    const child = spawn("pdftotext", ["-layout", "-", "-"], {
-      stdio: ["pipe", "pipe", "ignore"],
-      timeout: 8000,
-      killSignal: "SIGKILL",
-      env: { PATH: process.env.PATH, LANG: "C.UTF-8" },
+  const read = (ocr = false) =>
+    new Promise<string>((resolve, reject) => {
+      const child = spawn(
+        ocr ? "python3" : "pdftotext",
+        ocr
+          ? [process.env.FTE_OCR_SCRIPT!, process.env.FTE_OCR_DIR!]
+          : ["-layout", "-", "-"],
+        {
+          stdio: ["pipe", "pipe", "ignore"],
+          timeout: ocr ? 15000 : 8000,
+          killSignal: "SIGKILL",
+          env: { PATH: process.env.PATH, LANG: "C.UTF-8" },
+        },
+      );
+      let output = "";
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk) => {
+        output += chunk;
+        if (output.length > 2_000_000) child.kill("SIGKILL");
+      });
+      child.on("error", () => reject(new Error("PDF reader unavailable")));
+      child.stdin.on("error", () => {});
+      child.on("close", (code) =>
+        code === 0
+          ? resolve(output)
+          : reject(
+              new Invalid("The PDF is unreadable, encrypted or too large."),
+            ),
+      );
+      child.stdin.end(pdf);
     });
-    let output = "";
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
-      output += chunk;
-      if (output.length > 2_000_000) child.kill("SIGKILL");
-    });
-    child.on("error", () => reject(new Error("PDF reader unavailable")));
-    child.stdin.on("error", () => {});
-    child.on("close", (code) =>
-      code === 0
-        ? resolve(output)
-        : reject(new Invalid("The PDF is unreadable, encrypted or too large.")),
-    );
-    child.stdin.end(pdf);
-  });
-  if (!text.trim())
-    throw new Invalid("No readable text. Export a searchable Infotech PDF.");
+  let text = await read();
+  const scanned =
+    text
+      .split("\f")
+      .slice(0, -1)
+      .some((page) => !page.trim()) || !text.trim();
+  if (scanned && process.env.FTE_OCR_SCRIPT && process.env.FTE_OCR_DIR)
+    text = await read(true).catch(() => "");
+  const counts = [
+    ...text.matchAll(
+      /^[ \t]*total[ \t]+(?:employees?|manpower|pax)(?:[ \t]*\(pax\))?[ :\t=-]+([1-9]\d{0,6})[ \t]*$/gim,
+    ),
+  ];
+  const pax = counts.length === 1 ? Number(counts[0][1]) : null;
   // Only retain labelled header values. Never store arbitrary lines or the extracted report.
   const departments = [
     ...text.matchAll(
@@ -85,20 +112,34 @@ export async function capture(pdf: Buffer) {
       /total[ \t]+net[t]?[ \t]+wages[ \t:()RM]*([\d,]+\.\d{2})(?!\d)/gi,
     ),
   ];
-  if (hits.length !== 1) return { department, month, cents: null };
+  if (hits.length !== 1)
+    return { pax, scanned, department, month, cents: null };
   const amount = hits[0][1];
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}$/.test(amount))
-    return { department, month, cents: null };
+    return { pax, scanned, department, month, cents: null };
   const cents = Number(amount.replace(/[,.]/g, ""));
   return {
+    pax,
+    scanned,
     department,
     month,
     cents: Number.isSafeInteger(cents) && cents <= 999999999999 ? cents : null,
   };
 }
 
-export function payrollPdf(s: Summary, d: Details) {
-  const pdf = new jsPDF({ unit: "mm", format: "a4" });
+type Stamp = { bytes: Buffer; x: number; y: number; size: number };
+export function payrollPdf(s: Summary, d: Details, stamp?: Stamp) {
+  const pdf = new jsPDF();
+  departmentPage(pdf, s, d, stamp);
+  return Buffer.from(pdf.output("arraybuffer"));
+}
+export function departmentPage(
+  pdf: jsPDF,
+  s: Summary,
+  d: Details,
+  stamp?: Stamp,
+) {
+  pdf.setFont("helvetica", "normal");
   const money = new Intl.NumberFormat("en-MY", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
@@ -107,7 +148,11 @@ export function payrollPdf(s: Summary, d: Details) {
   pdf
     .setTextColor(255)
     .setFontSize(10)
-    .text("LENOG SDN BHD    /    CONFIDENTIAL", 16, 15);
+    .text(
+      (d.company || "Lenog Sdn Bhd").toUpperCase() + "    /    CONFIDENTIAL",
+      16,
+      15,
+    );
   pdf.setFontSize(19).text("FTE & ICS Payroll Summary", 16, 32);
   pdf
     .setTextColor(40, 56, 70)
@@ -119,6 +164,10 @@ export function payrollPdf(s: Summary, d: Details) {
     .setFontSize(14)
     .text(s.month, 80, 79)
     .text(d.department, 80, 100, { maxWidth: 112 });
+  pdf
+    .setFontSize(11)
+    .text("Manpower (pax)", 16, 121)
+    .text(String(d.pax ?? "Unconfirmed"), 80, 121);
   pdf.setFillColor(232, 244, 241).roundedRect(16, 132, 178, 30, 2, 2, "F");
   pdf.setFontSize(12).text("Total Nett Wages (RM)", 22, 150);
   pdf
@@ -143,7 +192,7 @@ export function payrollPdf(s: Summary, d: Details) {
   if (s.archivedAt)
     pdf.setFontSize(9).text("Archived " + s.archivedAt.toISOString(), 16, 193);
   const panels = [
-    ["PREPARED BY", "Payroll Initiator", s.prepared, d.initiator],
+    ["PREPARED BY", d.position || "Payroll Initiator", s.prepared, d.initiator],
     ["REVIEWED BY", "Department HOD", s.reviewed, d.reviewer],
     ["APPROVED BY", "CEO", s.signed, d.approver],
   ] as const;
@@ -159,6 +208,18 @@ export function payrollPdf(s: Summary, d: Details) {
       .setFontSize(9)
       .text(role, x + 4, 233);
     if (mark) {
+      if (stamp) {
+        const info = pdf.getImageProperties(stamp.bytes);
+        const w = Math.min(40, (stamp.size * info.width) / info.height);
+        pdf.addImage(
+          stamp.bytes,
+          "PNG",
+          x + stamp.x,
+          248 + stamp.y,
+          w,
+          (w * info.height) / info.width,
+        );
+      }
       pdf.setFontSize(9).text(name, x + 4, 243, { maxWidth: 51 });
       pdf
         .setFontSize(8)
@@ -170,5 +231,4 @@ export function payrollPdf(s: Summary, d: Details) {
       );
     }
   });
-  return Buffer.from(pdf.output("arraybuffer"));
 }

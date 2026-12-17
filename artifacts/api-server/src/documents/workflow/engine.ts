@@ -1,3 +1,4 @@
+import { manager, changeStamp, compile } from "./assets";
 import { randomUUID } from "node:crypto";
 import { z } from "zod/v4";
 import {
@@ -27,6 +28,8 @@ import {
 const positive = z.number().int().positive();
 export const command = z.strictObject({
   action: z.enum([
+    "stamp",
+    "package",
     "dashboard",
     "create",
     "upload",
@@ -45,6 +48,14 @@ export const command = z.strictObject({
     "download",
     "audit",
   ]),
+  company: z.enum(["Lenog Sdn Bhd", "Lenog Plant Services"]),
+  pax: positive.max(9999999).optional(),
+  filename: z.string().max(255).optional(),
+  x: z.number().int().min(1).max(18).optional(),
+  y: z.number().int().min(0).max(2).optional(),
+  size: positive.max(12).optional(),
+  image: z.string().max(350000).optional(),
+  remove: z.boolean().optional(),
   month: z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/),
   id: z.uuid().optional(),
   version: positive.optional(),
@@ -83,16 +94,16 @@ function amount(value: string) {
 function isVisible(ctx: Ctx, r: Row, b?: Batch) {
   return permitted(ctx.g, "view", r.s, r.current ? b : undefined);
 }
-async function pendingReviews({ db, g }: Ctx) {
+async function pendingReviews({ db, g }: Ctx, company: string) {
   if (!g.hod) return [];
   const { rows } = await db.query<Pick<Row, "d"> & { state: unknown }>(
     `SELECT s.state, f.details AS d FROM fte_private.forms f
      JOIN fte_private.summaries s USING (id, version)
      JOIN fte_private.cycles c ON c.id=f.cycle_id
-     WHERE f.current_version AND c.status='open' AND f.department=ANY($1::int[])
+     WHERE f.current_version AND c.company=$3 AND c.status='open' AND f.department=ANY($1::int[])
        AND s.state->>'status'='submitted' AND s.state->>'reviewerId'=$2
      ORDER BY c.month, f.details->>'submittedAt', f.department`,
-    [g.departmentIds, String(g.userId)],
+    [g.departmentIds, String(g.userId), company],
   );
   return rows.flatMap(({ state, d }) => {
     const s = summary.parse(state);
@@ -111,11 +122,11 @@ async function pendingReviews({ db, g }: Ctx) {
   });
 }
 
-async function dashboard(ctx: Ctx, month: string) {
+async function dashboard(ctx: Ctx, month: string, company: string) {
   const { db, g } = ctx;
   const { rows: cycles } = await db.query<Cycle>(
-    "SELECT * FROM fte_private.cycles WHERE month=$1 ORDER BY created_at DESC",
-    [month],
+    "SELECT * FROM fte_private.cycles WHERE month=$1 AND company=$2 ORDER BY created_at DESC",
+    [month, company],
   );
   const choices = g.initiator && g.mode === "edit" ? await directory(db) : null;
   const result = [];
@@ -142,6 +153,9 @@ async function dashboard(ctx: Ctx, month: string) {
       ...d,
       // Only the preparer sees source metadata.
       ...(!owner && {
+        stampId: undefined,
+        filename: undefined,
+        extractedPax: undefined,
         extractedDepartment: undefined,
         extractedMonth: undefined,
         warnings: undefined,
@@ -157,7 +171,7 @@ async function dashboard(ctx: Ctx, month: string) {
       owner,
       chief: !!chief,
       reason: c.reason,
-      decidedAt: (c as Cycle & { decided_at: Date }).decided_at,
+      decidedAt: c.decided_at,
       roster:
         owner || chief
           ? c.roster
@@ -168,22 +182,31 @@ async function dashboard(ctx: Ctx, month: string) {
   }
   const visibleCycles = result;
   const { rows: notices } = await db.query(
-    `SELECT n.event,n.created_at,c.month,n.summary_id,n.cycle_id,q.sent_at,q.due
+    `SELECT t.company,t.reference,t.department,n.event,n.created_at,c.month,n.summary_id,n.cycle_id,q.sent_at,q.due
      FROM fte_private.notices n JOIN fte_private.cycles c ON c.id=n.cycle_id
-     LEFT JOIN fte_private.mail_queue q ON q.notice=n.id
-     WHERE n.recipient=$1 AND c.month=$2 ORDER BY n.id DESC LIMIT 100`,
-    [g.userId, month],
+     JOIN fte_private.notification_targets t ON t.id=n.id LEFT JOIN fte_private.mail_queue q ON q.notice=n.id
+     WHERE n.recipient=$1 AND c.month=$2 AND c.company=$3 ORDER BY n.id DESC LIMIT 100`,
+    [g.userId, month, company],
   );
   const { rows: costing } = g.initiator
     ? await db.query(
-        `SELECT h.department, h.cents::text, h.batch FROM fte_private.hroc_monthly_costing h JOIN fte_private.cycles c ON h.batch=c.batch WHERE c.owner_id=$1 AND c.month=$2`,
-        [g.userId, month],
+        `SELECT h.department, h.cents::text, h.batch FROM fte_private.hroc_monthly_costing h JOIN fte_private.cycles c ON h.batch=c.batch WHERE c.owner_id=$1 AND c.month=$2 AND c.company=$3`,
+        [g.userId, month, company],
       )
     : { rows: [] };
   return {
     month,
     cycles: result,
-    inbox: await pendingReviews(ctx),
+    company,
+    position: g.position,
+    manager: manager(ctx),
+    stamped: !!(
+      await db.query(
+        "SELECT current_id FROM fte_private.stamp_master WHERE company=$1",
+        [company],
+      )
+    ).rows[0].current_id,
+    inbox: await pendingReviews(ctx, company),
     role: ctx.who.scope.role,
     mode: g.mode,
     actor: g.name,
@@ -211,7 +234,7 @@ async function dashboard(ctx: Ctx, month: string) {
           ? {
               ...notice,
               email: sent_at
-                ? { ...notification(notice.event), at: sent_at }
+                ? { ...notification(notice.event, notice), at: sent_at }
                 : null,
               queued: !!due,
             }
@@ -257,8 +280,15 @@ async function create(ctx: Ctx, input: Command, c?: Cycle) {
       "Confirm the expected departments.",
     );
     const result = await db.query<Cycle>(
-      `INSERT INTO fte_private.cycles(id,month,roster,approver,owner_id,status) VALUES($1,$2,$3,$4,$5,'open') RETURNING *`,
-      [randomUUID(), input.month, roster, approver.userId, g.userId],
+      `INSERT INTO fte_private.cycles(id,month,roster,approver,owner_id,status,company) VALUES($1,$2,$3,$4,$5,'open',$6) RETURNING *`,
+      [
+        randomUUID(),
+        input.month,
+        roster,
+        approver.userId,
+        g.userId,
+        input.company,
+      ],
     );
     c = result.rows[0];
   }
@@ -290,6 +320,8 @@ async function create(ctx: Ctx, input: Command, c?: Cycle) {
       status: "draft",
     },
     d: {
+      company: input.company,
+      position: g.position || undefined,
       initiator: g.name,
       reviewer: reviewer.name,
       department: dep.name,
@@ -312,15 +344,18 @@ export async function execute(
 ) {
   const { db, g } = ctx;
   const { action, month } = input;
-  if (action === "dashboard") return dashboard(ctx, month);
-  const reading = ["preview", "download", "audit"].includes(action);
+  if (action === "dashboard") return dashboard(ctx, month, input.company);
+  if (action === "stamp") return changeStamp(ctx, input);
+  const reading = ["preview", "download", "audit", "package"].includes(action);
   if (!reading) allow(g.mode === "edit");
-  await db.query("SELECT pg_advisory_xact_lock(918231,hashtext($1))", [month]);
+  await db.query("SELECT pg_advisory_xact_lock(918231,hashtext($1))", [
+    input.company + month,
+  ]);
   const {
     rows: [c],
   } = await db.query<Cycle>(
-    `SELECT * FROM fte_private.cycles WHERE month=$1 AND ($2::uuid IS NULL OR id=$2) ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
-    [month, action === "create" ? null : (input.cycle ?? null)],
+    `SELECT * FROM fte_private.cycles WHERE month=$1 AND company=$3 AND ($2::uuid IS NULL OR id=$2) ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+    [month, action === "create" ? null : (input.cycle ?? null), input.company],
   );
   if (action === "create") return create(ctx, input, c);
   allow(c && c.id === input.cycle);
@@ -328,19 +363,30 @@ export async function execute(
   const current = all.filter((r) => r.current);
   const b = batchFor(c, all);
 
+  if (action === "package") {
+    allow(
+      input.kind === "summary" &&
+        b &&
+        (permitted(g, "view", undefined, b) ||
+          (g.initiator && c.owner_id === g.userId)) &&
+        current.every((r) => permitted(g, "preview", r.s, b)),
+    );
+    if (!redeeming) await audit(ctx, "ticket.package", current[0], "summary");
+    return { file: current[0], packageCycle: c };
+  }
   if (action === "restart" || action === "approve" || action === "reject") {
     allow(b && permitted(g, action, undefined, b, input.reason));
     if (action === "restart") {
       const id = randomUUID();
       await db.query(
-        "INSERT INTO fte_private.cycles(id,previous,month,roster,approver,owner_id,status) VALUES ($1,$2,$3,$4,$5,$6,'open')",
-        [id, c.id, month, c.roster, c.approver, g.userId],
+        "INSERT INTO fte_private.cycles(id,previous,month,roster,approver,owner_id,status,company) VALUES ($1,$2,$3,$4,$5,$6,'open',$7)",
+        [id, c.id, month, c.roster, c.approver, g.userId, c.company],
       );
       await audit(ctx, "restart", current[0]);
       return { id };
     }
     const approving = action === "approve";
-    const at = new Date();
+    const at = (c.decided_at = new Date());
     b.status = c.status = approving ? "approved" : "rejected";
     await db.query("UPDATE fte_private.batches SET status=$2 WHERE id=$1", [
       b.id,
@@ -360,12 +406,13 @@ export async function execute(
       await render(ctx, c, item, b.status);
       await audit(ctx, action, item);
     }
+    await compile(ctx, c, current);
     if (approving)
       for (const { s, d } of current) {
         allow(costingKey(b, s) && d.cents !== null);
         await db.query(
-          "INSERT INTO fte_private.costing(month,department,cents,batch,summary_id,version) VALUES($1,$2,$3,$4,$5,$6)",
-          [month, s.departmentId, d.cents, b.id, s.id, s.version],
+          "INSERT INTO fte_private.costing(month,department,cents,batch,summary_id,version,company) VALUES($1,$2,$3,$4,$5,$6,$7)",
+          [month, s.departmentId, d.cents, b.id, s.id, s.version, c.company],
         );
       }
     await notify(
@@ -396,7 +443,12 @@ export async function execute(
         ),
     );
     if (input.kind === "source")
-      allow(!g.ceo && action === "preview" && d.uploaded);
+      allow(
+        g.initiator &&
+          s.initiatorId === g.userId &&
+          action === "preview" &&
+          d.uploaded,
+      );
     if (!redeeming)
       await audit(
         ctx,
@@ -447,6 +499,10 @@ export async function execute(
       await persist(db, c, r);
       await notify(db, c, [s.initiatorId], "Returned for correction", r);
     } else {
+      check(
+        d.stampId && d.pax,
+        "This older submission lacks a company stamp or manpower. Return it for verification.",
+      );
       await requirePreview("summary");
       s.status = "reviewed";
       s.reviewed = mark(ctx, s);
@@ -472,6 +528,8 @@ export async function execute(
           [c.id, c.batch],
         );
         for (const item of current) await persist(db, c, item);
+        await compile(ctx, c, current);
+        await notify(db, c, [c.owner_id], "All HOD reviews complete");
         await notify(db, c, [c.approver], "Pending CEO approval");
         await audit(ctx, "batch.created", r);
       }
@@ -506,6 +564,12 @@ export async function execute(
       warnings.push("No unique nett wages total. Enter the verified amount.");
     if (d.uploaded) await nextVersion(ctx, c, r, false);
     d.uploaded = true;
+    d.filename = input.filename || "Infotech.pdf";
+    d.pax = d.extractedPax = extracted.pax;
+    if (!extracted.pax)
+      warnings.push("Missing or ambiguous manpower. Enter verified pax.");
+    if (extracted.scanned)
+      warnings.push("Scanned report. Verify all fields against the original.");
     d.extractedDepartment = extracted.department;
     d.extractedMonth = extracted.month;
     d.warnings = warnings;
@@ -531,13 +595,14 @@ export async function execute(
       if (s.returnedFrom) s.returnedFrom.reassignedTo = reviewer.userId;
       await audit(ctx, "reassign", r);
     }
+    if (input.pax) d.pax = input.pax;
     if (input.amount !== undefined) d.cents = amount(input.amount);
     s.prepared = null;
     s.validated = false;
     if (action === "confirm") {
       check(
-        d.uploaded && input.amount !== undefined && d.cents !== null,
-        "Verify the source and total before confirming.",
+        d.uploaded && d.pax && input.amount !== undefined && d.cents !== null,
+        "Verify the source, manpower and total before confirming.",
       );
       await requirePreview("source");
       check(
@@ -549,7 +614,11 @@ export async function execute(
           input.sourceMonth === month,
         "The verified department and month must match this draft. Replace the file if it belongs to another submission.",
       );
-      if (d.warnings?.length || d.cents !== d.suggestion) {
+      if (
+        d.warnings?.length ||
+        d.pax !== d.extractedPax ||
+        d.cents !== d.suggestion
+      ) {
         check(
           input.reason?.trim(),
           "Explain how the missing or inconsistent values were verified.",
@@ -563,28 +632,60 @@ export async function execute(
       allow(permitted(g, "confirm", s));
     }
     await render(ctx, c, r, action);
-  } else if (action === "prepare") {
-    check(s.validated && d.uploaded && !s.prepared, "Confirm details first.");
-    s.prepared = mark(ctx, s);
-    d.initiator = g.name;
-    await render(ctx, c, r, "prepared");
-  } else if (action === "submit") {
-    allow(permitted(g, s.returnedFrom ? "resubmit" : "submit", s));
-    const { people } = await directory(db);
-    check(
-      people.some(
-        (p) =>
-          p.userId === s.reviewerId &&
-          p.hod &&
-          p.departmentIds.includes(s.departmentId),
-      ) && people.some((p) => p.userId === c.approver && p.ceo),
-      "HOD or CEO eligibility changed.",
-    );
-    check(d.uploaded && d.cents !== null, "Source and wages required.");
-    s.status = "submitted";
-    d.submittedAt = new Date().toISOString();
-    await render(ctx, c, r, "submitted");
-    await notify(db, c, [s.reviewerId], "Pending HOD review", r);
+  } else if (action === "prepare" || action === "submit") {
+    if (!s.prepared && s.validated) {
+      check(
+        d.pax && g.position,
+        "Verify manpower and configure the initiator position before signing.",
+      );
+      d.company = c.company;
+      d.position = g.position;
+      d.stampId = (
+        await db.query(
+          "SELECT current_id FROM fte_private.stamp_master WHERE company=$1 FOR SHARE",
+          [c.company],
+        )
+      ).rows[0].current_id;
+      check(
+        d.stampId,
+        "An authorised stamp manager must upload the company stamp before signing.",
+      );
+      check(s.validated && d.uploaded && !s.prepared, "Confirm details first.");
+      s.prepared = mark(ctx, s);
+      d.initiator = g.name;
+      if (action === "prepare") await render(ctx, c, r, "prepared");
+      else await audit(ctx, "prepare", r);
+    } else if (action === "prepare")
+      throw new Invalid("Confirm details first.");
+    if (action === "submit") {
+      allow(permitted(g, s.returnedFrom ? "resubmit" : "submit", s));
+      const { people } = await directory(db);
+      check(
+        people.some(
+          (p) =>
+            p.userId === s.reviewerId &&
+            p.hod &&
+            p.departmentIds.includes(s.departmentId),
+        ) && people.some((p) => p.userId === c.approver && p.ceo),
+        "HOD or CEO eligibility changed.",
+      );
+      check(
+        d.stampId && d.pax && d.uploaded && d.cents !== null,
+        "Source and wages required.",
+      );
+      s.status = "submitted";
+      d.submittedAt = new Date().toISOString();
+      await render(ctx, c, r, "submitted");
+      await notify(
+        db,
+        c,
+        [s.reviewerId],
+        s.returnedFrom
+          ? "Corrected submission pending HOD review"
+          : "Pending HOD review",
+        r,
+      );
+    }
   } else throw new Denied();
   await audit(
     ctx,
@@ -609,6 +710,7 @@ async function nextVersion(ctx: Ctx, c: Cycle, r: Row, correction: boolean) {
   s.prepared = null;
   s.validated = false;
   d.uploaded = false;
+  delete d.stampId;
   delete d.submittedAt;
   delete d.comment;
   await persist(ctx.db, c, r);

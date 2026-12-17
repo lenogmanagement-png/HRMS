@@ -8,7 +8,8 @@ import sys
 
 def verify(sql, contexts, fixture):
     keys = {}
-    month = "2000-01"
+    month = "2000-02"
+    company="Lenog Sdn Bhd"
     stage = 80
     def check(condition):
         if not condition:
@@ -35,16 +36,21 @@ def verify(sql, contexts, fixture):
         result=call(actor,"start",{"code":code},status)
         if result: keys[actor]=result["key"]
     def act(actor,action,status=200,pdf=None,**data):
-        return call(actor,"upload" if pdf else "action",dict(month=month,action=action,**data),status,pdf)
+        return call(actor,"upload" if pdf else "action",dict(company=company,month=month,action=action,**data),status,pdf)
     def record():
         cycle=act("7","dashboard")["cycles"][0]
         item=next(r for r in cycle["items"] if r["current"])
         return item,dict(cycle=cycle["id"],id=item["id"],version=item["version"],revision=item["revision"])
     def ticket(actor):
-        return act(actor,"preview",kind="source",**ref)
+        return act(actor,"preview",kind="summary" if actor=="8" else "source",**ref)
     try:
         # Only reserved test accounts 7 and 8 are changed here.
         sql("UPDATE fte_ics_permissions SET hod=true,department_id=1,access_mode='edit',revision=revision+1 WHERE user_id=8")
+        import base64
+        login("2")
+        for company,label in [("Lenog Plant Services","B"),("Lenog Sdn Bhd","A")]:
+            if sql(f"SELECT count(*) FROM fte_private.stamp_versions WHERE company='{company}'")=="0":
+                act("2","stamp",image=base64.b64encode(Path(__file__).with_name("stamp-"+label+".png").read_bytes()).decode())
         login("7")
         login("8")
         before=int(sql("SELECT coalesce(max(id),0) FROM fte_private.audit"))
@@ -77,7 +83,7 @@ def verify(sql, contexts, fixture):
         act("6","forward",403,**ref)
         foreign_ticket=ticket("8")
         call("6","file",foreign_ticket,403)
-        check(call("8","file",foreign_ticket)==original)
+        check(call("8","file",foreign_ticket).startswith(b"%PDF"))
         call("8","file",foreign_ticket,403)
         stage=83
         expired=ticket("8")

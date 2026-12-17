@@ -24,7 +24,7 @@ FROM public.fte_ics_permissions p JOIN public.users u ON p.user_id=u.id
 WHERE u.status='approved' AND u.id > 0 AND p.access_mode IN ('view','edit');
 CREATE OR REPLACE VIEW directory AS
  SELECT e."userId",e.mode,e.initiator,e.hod,e.ceo,e."departmentId",e.revision,
-        trim(u.first_name||' '||u.last_name) AS name,e."departmentIds"
+        trim(u.first_name||' '||u.last_name) AS name,e."departmentIds",u.position
  FROM eligibility e JOIN public.users u ON u.id=e."userId";
 CREATE OR REPLACE VIEW departments AS SELECT id,name FROM public.hrms_departments WHERE active=1;
 
@@ -35,7 +35,16 @@ CREATE TABLE IF NOT EXISTS cycles(
  status text NOT NULL CHECK(status IN ('open','pending','approved','rejected')),
  reason text, decided_at timestamptz, created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS one_live_cycle ON cycles(month) WHERE status<>'rejected';
+CREATE TABLE IF NOT EXISTS stamp_master(company text PRIMARY KEY CHECK(company IN ('Lenog Sdn Bhd','Lenog Plant Services')), current_id uuid);
+INSERT INTO stamp_master(company) VALUES ('Lenog Sdn Bhd'),('Lenog Plant Services') ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS stamp_versions(id uuid PRIMARY KEY, company text NOT NULL REFERENCES stamp_master, actor integer NOT NULL, created_at timestamptz DEFAULT now(), x int,y int,size int,ciphertext bytea,nonce bytea,tag bytea,wrapped text);
+CREATE TABLE IF NOT EXISTS packages(batch uuid REFERENCES batches,stage text,ciphertext bytea NOT NULL,nonce bytea NOT NULL,tag bytea NOT NULL,wrapped text NOT NULL,PRIMARY KEY(batch,stage));
+GRANT SELECT,INSERT ON stamp_versions,packages TO fte_workflow;
+GRANT SELECT,UPDATE(current_id) ON stamp_master TO fte_workflow;
+ALTER TABLE cycles ADD COLUMN IF NOT EXISTS company text NOT NULL DEFAULT 'Lenog Sdn Bhd' REFERENCES stamp_master;
+ALTER TABLE cycles ALTER COLUMN company DROP DEFAULT;
+DROP INDEX IF EXISTS one_live_cycle;
+CREATE UNIQUE INDEX IF NOT EXISTS one_company_cycle ON cycles(company,month) WHERE status<>'rejected';
 ALTER TABLE summaries ADD COLUMN IF NOT EXISTS cycle_id uuid REFERENCES cycles;
 CREATE TABLE IF NOT EXISTS forms(
  id uuid NOT NULL, version integer NOT NULL, cycle_id uuid NOT NULL REFERENCES cycles,
@@ -62,6 +71,11 @@ CREATE TABLE IF NOT EXISTS costing(
  posted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  PRIMARY KEY(month,department), FOREIGN KEY(summary_id,version) REFERENCES forms(id,version)
 );
+ALTER TABLE costing ADD COLUMN IF NOT EXISTS company text NOT NULL DEFAULT 'Lenog Sdn Bhd' REFERENCES stamp_master;
+ALTER TABLE costing ALTER COLUMN company DROP DEFAULT;
+DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_constraint WHERE conname='company_costing_pk' AND conrelid='costing'::regclass) THEN
+ ALTER TABLE costing DROP CONSTRAINT costing_pkey, ADD CONSTRAINT company_costing_pk PRIMARY KEY(company,month,department);
+END IF; END $$;
 CREATE OR REPLACE VIEW hroc_monthly_costing AS
  SELECT c.* FROM costing c JOIN batches b ON b.id=c.batch
  JOIN summaries s ON s.id=c.summary_id AND s.version=c.version AND s.batch_id=b.id
@@ -101,7 +115,8 @@ END $$;
 CREATE OR REPLACE TRIGGER queue_notice AFTER INSERT ON notices
  FOR EACH ROW EXECUTE FUNCTION enqueue_notice();
 CREATE OR REPLACE VIEW notification_targets AS
- SELECT n.id,u.email,n.event FROM notices n JOIN public.users u ON u.id=n.recipient
+ SELECT n.id,u.email,n.event,c.company,c.month,coalesce(n.summary_id,c.batch) AS reference,
+ (SELECT details->>'department' FROM forms WHERE id=n.summary_id AND current_version) AS department FROM notices n JOIN public.users u ON u.id=n.recipient
  JOIN eligibility e ON e."userId"=n.recipient JOIN cycles c ON c.id=n.cycle_id
  WHERE (e.initiator AND c.owner_id=n.recipient)
  OR (e.ceo AND c.approver=n.recipient AND c.batch IS NOT NULL)

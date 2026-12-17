@@ -1,3 +1,4 @@
+import { readPackage } from "./assets";
 import express from "express";
 import { createServer, type ServerOptions } from "node:https";
 import { type TLSSocket } from "node:tls";
@@ -73,7 +74,7 @@ export function workspaceServer(
   app.get("/workspace/healthz", async (_req, res) => {
     try {
       await pool.query(
-        "SELECT 1 FROM fte_private.renditions, fte_private.objects, fte_private.active_sessions LIMIT 0",
+        "SELECT 1 FROM fte_private.renditions, fte_private.objects, fte_private.packages, fte_private.stamp_versions, fte_private.stamp_master, fte_private.active_sessions LIMIT 0",
       );
     } catch {
       return void res.status(503).json({ status: "storage_unavailable" });
@@ -93,7 +94,7 @@ export function workspaceServer(
       res.sendFile(join(__dirname, "workspace", file)),
     );
   app.use(
-    express.json({ limit: "32kb", inflate: false }),
+    express.json({ limit: "512kb", inflate: false }),
     express.raw({ limit: "16mb", inflate: false, type: "application/pdf" }),
   );
   app.post(
@@ -203,7 +204,10 @@ export function workspaceServer(
         }
         if ("file" in result && result.file && input.kind) {
           if (file) {
-            const bytes = await readFileBytes(ctx, result.file, input.kind);
+            const bytes =
+              "packageCycle" in result && result.packageCycle
+                ? await readPackage(ctx, result.packageCycle)
+                : await readFileBytes(ctx, result.file, input.kind);
             res.once("close", () => bytes.fill(0));
             await recheck();
             await audit(ctx, input.action, result.file, input.kind);

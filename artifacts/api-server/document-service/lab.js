@@ -18,7 +18,13 @@ banner.innerHTML = `<strong>Test workspace · Synthetic reports only</strong> ·
   .join("")}</select></label>`;
 document.querySelector("header").replaceWith(banner);
 banner.querySelector("select").onchange = (e) =>
-  (location.search = "?actor=" + e.target.value + "&month=" + month);
+  (location.search =
+    "?actor=" +
+    e.target.value +
+    "&month=" +
+    month +
+    "&company=" +
+    encodeURIComponent(company));
 window.testWorkspace = {
   async request(route, data, key) {
     try {
