@@ -7,7 +7,7 @@ const testActors = {
 };
 const actorId = new URLSearchParams(location.search).get("actor") || "2";
 const banner = document.createElement("aside");
-banner.innerHTML = `<strong>Test workspace · Synthetic reports only</strong> · Shared test accounts. Email stays local. Data resets on service restart.
+banner.innerHTML = `<strong>Test workspace · Synthetic reports only</strong> · Shared test accounts. Email stays local. Test records persist across restarts.
 <label>Test account <select>${Object.entries(testActors)
   .map(
     ([id, label]) =>

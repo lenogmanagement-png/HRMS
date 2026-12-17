@@ -28,5 +28,8 @@ args = ["node", "--enable-source-maps", "artifacts/api-server/dist/index.mjs"]
 PORT = "8080"
 NODE_ENV = "production"
 
+# Separate synthetic workspace. No production launch token is passed.
+FTE_DEVELOPMENT_ORIGIN = "https://9159e7ce-9864-4c22-8af9-ec754dc728aa-00-1ihmx2pkq8x5x.sisko.replit.dev"
+
 [services.production.health.startup]
 path = "/api/healthz"

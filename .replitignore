@@ -27,3 +27,6 @@
 .claude-config
 .agents
 screenshots
+
+# Private synthetic payroll database, development only
+.local/fte-synthetic/

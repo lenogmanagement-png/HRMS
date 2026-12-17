@@ -257,15 +257,54 @@ router.use("/fte-ics", async (req, res, next) => {
 });
 // The HRMS process issues a one-use handoff. Only the independent
 // workspace can redeem it, using the same person's enrolled certificate.
-function workspaceOrigin() {
+function developmentLink() {
+  const origin = process.env.FTE_DEVELOPMENT_ORIGIN;
+  return origin && /^https:\/\/[a-z0-9.-]+\.replit\.dev$/.test(origin)
+    ? origin + "/fte-ics/preview"
+    : undefined;
+}
+
+async function workspaceConfiguration() {
+  const reasons: string[] = [];
   const origin = process.env.FTE_WORKSPACE_ORIGIN;
-  if (process.env.FTE_SECURITY_VERIFIED !== "true" || !origin || !URL.canParse(origin)) return null;
-  const url = new URL(origin);
-  return url.protocol === "https:" && url.origin === origin ? origin : null;
+  if (process.env.NODE_ENV !== "production")
+    reasons.push("Development is isolated from live payroll.");
+  if (process.env.FTE_SECURITY_VERIFIED !== "true")
+    reasons.push("Independent security approval is missing.");
+  if (
+    !origin ||
+    !URL.canParse(origin) ||
+    new URL(origin).origin !== origin ||
+    !origin.startsWith("https://") ||
+    new URL(origin).hostname.endsWith(".replit.dev")
+  )
+    reasons.push("A dedicated production HTTPS origin is missing or invalid.");
+  const {
+    rows: [access],
+  } = await db.execute(sql`
+    SELECT to_regclass('public.fte_ics_launch') IS NOT NULL AS launch,
+      to_regnamespace('fte_private') IS NOT NULL AS storage,
+      to_regclass('public.fte_disposable_test') IS NOT NULL AS synthetic,
+      CASE WHEN to_regnamespace('fte_private') IS NOT NULL
+        THEN has_schema_privilege('fte_private','USAGE') ELSE false END AS exposed,
+      CASE WHEN to_regclass('public.fte_ics_launch') IS NOT NULL THEN
+        has_column_privilege('public.fte_ics_launch','actor','INSERT') AND
+        has_column_privilege('public.fte_ics_launch','digest','INSERT') AND
+        has_column_privilege('public.fte_ics_launch','session_digest','INSERT')
+        ELSE false END AS can_launch`);
+  if (!access.storage || !access.launch)
+    reasons.push(
+      "Private document storage or the launch table has not been provisioned.",
+    );
+  else if (!access.can_launch || access.exposed || access.synthetic)
+    reasons.push(
+      "The database failed the production isolation or handoff permission check.",
+    );
+  return { origin: reasons.length ? undefined : origin, reasons };
 }
 
 router.get("/fte-ics/launch", async (req, res) => {
-  const origin = workspaceOrigin();
+  const { origin } = await workspaceConfiguration();
   const session = req.cookies?.[SESSION_COOKIE_NAME];
   const grant: Grant = res.locals.grant;
   if (!session || !(grant.initiator || grant.hod || grant.ceo))
@@ -297,10 +336,16 @@ router.get("/fte-ics/session", async (req, res) => {
           .where(inArray(departments.id, grant.departmentIds))
           .orderBy(departments.name)
       : [];
+  const configuration = await workspaceConfiguration();
   res.json({
     mode: grant.mode,
     workflow: {
-      workspaceReady: !!workspaceOrigin(),
+      workspaceReady: !!configuration.origin,
+      workspaceIssues: configuration.reasons,
+      developmentUrl:
+        !configuration.origin && (grant.initiator || grant.hod || grant.ceo)
+          ? developmentLink()
+          : undefined,
       initiator: grant.initiator,
       canCreate: permitted(grant, "create"),
       reviewerDepartment: assigned.map((d) => d.name).join(", ") || null,

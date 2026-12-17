@@ -1,4 +1,4 @@
-"""Local synthetic users only. Runs inside the disposable test.sh cluster."""
+"""Local synthetic users only. Runs against the dedicated development database."""
 import hashlib
 import http.client
 import http.server
@@ -13,25 +13,19 @@ import time
 import threading
 
 base = Path(__file__).resolve().parent.parent
-assert Path("pg/PG_VERSION").exists() and os.environ["PGHOST"] == os.getcwd()
-assert Path("ca.pem").exists() and Path("vault-ca.pem").exists()
+cluster = base.parent.parent/".local"/"fte-synthetic"
+if os.environ["PGHOST"]!=str(cluster) or not Path("ca.pem").exists():
+    sys.exit(80)
 
 def sql(statement):
     return subprocess.check_output(["psql","-XAtq","-v","ON_ERROR_STOP=1"],input=statement,text=True).strip()
 
-assert sql("SHOW data_directory") == str(Path.cwd()/"pg")
-sql("""
-UPDATE users SET first_name='Test', last_name=CASE id WHEN 2 THEN 'Initiator' WHEN 3 THEN 'Reviewer' WHEN 4 THEN 'CEO' ELSE 'Alternate' END;
-INSERT INTO hrms_departments(id,name) VALUES (3,'Operations'),(4,'Engineering');
-INSERT INTO fte_ics_permissions(user_id,access_mode,initiator,hod,ceo,department_id)
-VALUES(2,'edit',true,false,false,NULL),(3,'edit',false,true,false,1),
-(4,'edit',false,false,true,NULL),(6,'edit',false,true,false,2);
-INSERT INTO fte_ics_hod_departments VALUES (3,3),(3,4);
-""")
+if sql("SHOW data_directory") != str(cluster/"pg"):
+    sys.exit(80)
 roles = {"2":"initiator","3":"hod","4":"ceo","6":"hod"}
 registry = {}
 contexts = {}
-for actor,role in roles.items():
+for actor,role in {**roles,"1":"initiator","7":"initiator","8":"hod"}.items():
     fp = subprocess.check_output(["openssl","x509","-in",actor+".pem","-noout","-fingerprint","-sha256"],text=True).strip().split("=")[1]
     scope={"role":role}
     if role=="hod": scope["useAdminAssignments"]=True
@@ -54,6 +48,9 @@ p.text(["SYNTHETIC INFOTECH TEST REPORT","Department: "+process.argv[2],
 "Payroll Month: "+process.argv[1],"Total Nett Wages (RM): 1,234.56"],15,22);
 process.stdout.write(Buffer.from(p.output('arraybuffer')));
 """,month,dept],cwd=base)
+
+from verify_lab import verify
+verify(sql,contexts,fixture)
 
 health_lock = threading.Lock()
 checked_at = 0
@@ -110,6 +107,8 @@ class Lab(http.server.BaseHTTPRequestHandler):
             data=data.replace(b'"/',b'"/fte-lab/').replace(b'<script defer',b'<script defer src="/fte-lab/lab.js"></script><script defer')
         self.reply(200,data,{"html":"text/html; charset=UTF-8","js":"text/javascript; charset=UTF-8","css":"text/css"}[name.split(".")[-1]])
     def do_POST(self):
+        if readiness() != "ready":
+            return self.reply(503,b'{"error":"Security checks failed."}')
         try:
             actor=self.headers["X-Test-Actor"]
             route=self.path.removeprefix("/fte-lab/")
@@ -141,10 +140,10 @@ class Lab(http.server.BaseHTTPRequestHandler):
         except Exception:
             self.reply(400,b'{"error":"Unable to process this synthetic request."}')
 def watch_cluster():
-    # Reprovision only the disposable cluster on database exit or expiring test TLS.
+    # Restart only the development services on database exit or expiring test TLS.
     while True:
         time.sleep(30)
-        for command in (["pg_ctl","-D","pg","status"],
+        for command in (["pg_ctl","-D",str(cluster/"pg"),"status"],
                         ["openssl","x509","-in","ca.pem","-checkend","90","-noout"]):
             if subprocess.run(command,stdout=subprocess.DEVNULL).returncode:
                 print("FTE test database or certificate needs renewal",file=sys.stderr,flush=True)

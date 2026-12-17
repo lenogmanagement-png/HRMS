@@ -12,7 +12,7 @@ export default function FteIcsAdministration({
 }) {
   const assigned =
     workflow?.initiator || workflow?.reviewerDepartment || workflow?.ceo;
-  const launch = !!assigned && workflow?.workspaceReady;
+  const launch = !TestWorkspace && !!assigned && workflow?.workspaceReady;
   useEffect(() => {
     // The certificate-bound workspace must be top-level on its own origin.
     if (launch && window.self === window.top)
@@ -37,11 +37,40 @@ export default function FteIcsAdministration({
           Open secure payroll dashboard ↗
         </a>
       ) : (
-        <p role="alert">
-          {assigned
-            ? "Payroll is locked pending secure workspace verification. Contact the payroll security team."
-            : "A payroll workflow role is required. Contact your administrator."}
-        </p>
+        <section className="space-y-4">
+          {assigned ? (
+            <>
+              <h2 className="font-medium">Production payroll is locked</h2>
+              <ul role="alert" className="list-disc pl-5 text-sm">
+                {(workflow?.workspaceIssues?.length
+                  ? workflow.workspaceIssues
+                  : ["The production workspace has not been verified."]
+                ).map((issue) => (
+                  <li key={issue}>{issue}</li>
+                ))}
+              </ul>
+              {workflow?.developmentUrl && (
+                <a
+                  href={workflow.developmentUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-block rounded bg-primary px-4 py-2 text-primary-foreground"
+                >
+                  Open Replit test dashboard ↗
+                </a>
+              )}
+              <p className="text-sm text-muted-foreground">
+                For dummy documents, use the development workspace at
+                /fte-ics/preview. Test accounts and documents are separate from
+                production.
+              </p>
+            </>
+          ) : (
+            <p role="alert">
+              A payroll workflow role is required. Contact your administrator.
+            </p>
+          )}
+        </section>
       )}
     </main>
   );

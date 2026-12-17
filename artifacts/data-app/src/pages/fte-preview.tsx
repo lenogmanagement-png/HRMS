@@ -3,7 +3,18 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 
 const reasons: Record<string, string> = {
-  starting: "The payroll test service is still starting.",
+  check_75: "The development database location could not be verified.",
+  check_76:
+    "The isolated key service or workflow processor failed to start. Check the service log.",
+  check_80: "The test upload, extraction or authorised retrieval check failed.",
+  check_81: "The private storage or encrypted file check failed.",
+  check_82: "The department, administrator or document ticket check failed.",
+  check_83: "Expired access was not denied.",
+  check_84: "Revoked access was not denied.",
+  check_85: "The missing key or key recovery check failed.",
+  check_86: "The expected security audit events were not recorded.",
+  starting:
+    "The payroll test service is starting and checking private storage and access controls.",
   startup_failed:
     "The service could not start. Check the Replit web workflow log.",
   missing_dependency:

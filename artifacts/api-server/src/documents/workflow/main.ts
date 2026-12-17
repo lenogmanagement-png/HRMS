@@ -33,6 +33,18 @@ async function start() {
     !process.env.FTE_BIND;
   if (!disposable && process.env.FTE_SECURITY_VERIFIED !== "true")
     throw Error("Security verification required");
+  if (!disposable) {
+    const {
+      rows: [db],
+    } = await pool.query(
+      "SELECT to_regclass('public.fte_disposable_test') IS NOT NULL AS synthetic",
+    );
+    if (
+      db.synthetic ||
+      new URL(required("FTE_WORKSPACE_ORIGIN")).hostname.endsWith(".replit.dev")
+    )
+      throw Error("Production cannot operate on a test workspace");
+  }
   if (disposable) {
     const {
       rows: [check],

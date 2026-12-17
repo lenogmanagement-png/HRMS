@@ -271,6 +271,8 @@ export type FtePermissions = z.infer<typeof ftePermissionsSchema>;
 export type FteMode = FtePermissions["mode"];
 export type FteWorkflow = {
   workspaceReady: boolean;
+  workspaceIssues?: string[];
+  developmentUrl?: string;
   initiator: boolean;
   canCreate: boolean;
   reviewerDepartment: string | null;

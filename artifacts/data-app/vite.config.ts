@@ -69,8 +69,17 @@ export default defineConfig({
     strictPort: true,
     host: "0.0.0.0",
     allowedHosts: true,
+    watch: { ignored: ["**/.local/fte-synthetic/**"] },
     fs: {
       strict: true,
+      deny: [
+        ".env",
+        ".env.*",
+        "*.{crt,pem,key}",
+        "**/.git/**",
+        "**/.local/fte-synthetic/**",
+        "**/lenog-fte-test-vault/**",
+      ],
     },
   },
   preview: {

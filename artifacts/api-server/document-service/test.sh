@@ -3,29 +3,13 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-if [[ ${1:-} == lab ]]; then
-  for tool in pnpm initdb pg_ctl psql openssl pdftotext python3 node; do
-    command -v "$tool" >/dev/null || { echo "Missing FTE test dependency: $tool" >&2; exit 72; }
-  done
-  if ! command -v vault >/dev/null; then
-    # Replit home directories can be replaced between workspace machines.
-    export PATH="$HOME/.cache/fte-tools:$PATH"
-    if ! command -v vault >/dev/null; then
-      bash document-service/install-test-vault.sh || exit 73
-    fi
-  fi
-else
-  pnpm run build:documents
-fi
+if [[ ${1:-} == lab ]]; then exec bash document-service/development.sh; fi
+pnpm run build:documents
 pnpm run build:workflow
 base=$PWD
 vaultPort=28435
 workflowPort=29444
 processorPort=29443
-if [[ ${1:-} == lab ]]; then
-  vaultPort=28436
-  workflowPort=29445
-fi
 tmp=$(mktemp -d)
 cd "$tmp"
 cleanup() {
@@ -69,7 +53,6 @@ for name in server 1 2 3 4 5 6 unknown; do
   if [[ $name == server ]]; then printf 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' >ext; fi
   openssl x509 -req -in "$name.csr" -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile ext -out "$name.pem" 2>/dev/null
 done
-if [[ ${1:-} != lab ]]; then
 env -i PATH="$PATH" APP_DATABASE_URL="postgresql://fte_processor@localhost/postgres?host=$tmp" \
  FTE_PORT=$processorPort FTE_VAULT_ORIGIN="$VAULT_ADDR" FTE_VAULT_CA="$VAULT_CACERT" FTE_VAULT_TOKEN_FILE="$tmp/token" \
  FTE_CLIENT_CA=ca.pem FTE_TLS_CERT=server.pem FTE_TLS_KEY=server.key FTE_ENROLLMENTS=enrollments.json \
@@ -80,7 +63,6 @@ kill -0 "$processor"
 if [[ ${1:-} != workflow ]]; then python3 "$base/document-service/integration.py"; exit; fi
 kill "$processor"
 wait "$processor" || true
-fi
 psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
 CREATE ROLE fte_workflow LOGIN;
 CREATE TABLE fte_disposable_test(id integer);
@@ -101,13 +83,4 @@ env -i PATH="$PATH" APP_DATABASE_URL="postgresql://fte_workflow@localhost/postgr
 processor=$!
 sleep 1
 kill -0 "$processor"
-if [[ ${1:-} == lab ]]; then
-  python3 "$base/document-service/lab.py" &
-  adapter=$!
-  # A dead processor must not leave a static HTML server pretending to be healthy.
-  wait -n "$adapter" "$processor" "$vaultpid" || true
-  echo "FTE test component stopped" >&2
-  exit 74
-else
-  python3 "$base/document-service/workflow-test.py"
-fi
+python3 "$base/document-service/workflow-test.py"

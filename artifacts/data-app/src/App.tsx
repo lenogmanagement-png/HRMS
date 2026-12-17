@@ -233,6 +233,7 @@ function AuthenticatedRouter() {
           <Route path="/hr-administration/fte-ics">
             <Redirect to={FTE_PATH} replace />
           </Route>
+          <Route path="/fte-ics/preview"><FteRoute /></Route>
           <Route path={FTE_PATH}>
             <FteRoute />
           </Route>

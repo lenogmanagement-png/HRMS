@@ -34,7 +34,7 @@ export function payrollLab(): Plugin {
         } catch {}
         if (stopped) return;
         console.info("Starting isolated FTE test services");
-        child = spawn("bash", ["document-service/test.sh", "lab"], {
+        child = spawn("bash", ["document-service/development.sh"], {
           cwd: path.resolve(server.config.root, "../api-server"),
           env: {
             HOME: homedir(),
@@ -51,7 +51,9 @@ export function payrollLab(): Plugin {
           child = undefined;
           if (stopped) return;
           console.error("FTE test runner stopped", code);
-          if (code === 72 || code === 73) {
+          if (code && code >= 75 && code <= 86) {
+            failure = "check_" + code;
+          } else if (code === 72 || code === 73) {
             failure =
               code === 72 ? "missing_dependency" : "vault_install_failed";
           } else if (retries++ < 2) {
