@@ -56,6 +56,9 @@ export const command = z.strictObject({
     .string()
     .regex(/^\d{1,10}(\.\d{1,2})?$/)
     .optional(),
+  verified: z.boolean().optional(),
+  sourceDepartment: z.string().trim().min(1).max(250).optional(),
+  sourceMonth: z.string().optional(),
   reason: z.string().trim().max(2000).optional(),
   kind: z.enum(["source", "summary"]).optional(),
   cycle: z.uuid().optional(),
@@ -136,6 +139,13 @@ async function dashboard(ctx: Ctx, month: string) {
       signedAt: s.signed?.at,
       confirmed: s.validated,
       ...d,
+      // Only the preparer sees source metadata.
+      ...(!owner && {
+        extractedDepartment: undefined,
+        extractedMonth: undefined,
+        warnings: undefined,
+        suggestion: undefined,
+      }),
     }));
     result.push({
       id: c.id,
@@ -467,9 +477,23 @@ export async function execute(
   allow(c.status === "open" && permitted(g, "edit", s));
   if (action === "upload") {
     check(pdf?.length, "Upload a PDF.");
-    const suggestion = await capture(pdf);
+    const extracted = await capture(pdf);
+    const suggestion = extracted.cents;
+    const warnings = [];
+    if (!extracted.department)
+      warnings.push("Department missing or ambiguous.");
+    else if (extracted.department.toLowerCase() !== d.department.toLowerCase())
+      warnings.push("Department differs from selection.");
+    if (!extracted.month) warnings.push("Payroll month missing or ambiguous.");
+    else if (extracted.month !== month)
+      warnings.push("Payroll month differs from selection.");
+    if (suggestion === null)
+      warnings.push("No unique nett wages total. Enter the verified amount.");
     if (d.uploaded) await nextVersion(ctx, c, r, false);
     d.uploaded = true;
+    d.extractedDepartment = extracted.department;
+    d.extractedMonth = extracted.month;
+    d.warnings = warnings;
     d.suggestion = suggestion;
     d.cents = suggestion;
     s.validated = false;
@@ -501,6 +525,25 @@ export async function execute(
         "Verify the source and total before confirming.",
       );
       await requirePreview("source");
+      check(
+        input.verified,
+        "Confirm the department, month and wages against the source.",
+      );
+      check(
+        input.sourceDepartment?.toLowerCase() === d.department.toLowerCase() &&
+          input.sourceMonth === month,
+        "The verified department and month must match this draft. Replace the file if it belongs to another submission.",
+      );
+      if (d.warnings?.length || d.cents !== d.suggestion) {
+        check(
+          input.reason?.trim(),
+          "Explain how the missing or inconsistent values were verified.",
+        );
+        await db.query(
+          "INSERT INTO fte_private.verifications(summary_id,version,actor,reason) VALUES ($1,$2,$3,$4)",
+          [s.id, s.version, g.userId, input.reason],
+        );
+      }
       s.validated = true;
       allow(permitted(g, "confirm", s));
     }

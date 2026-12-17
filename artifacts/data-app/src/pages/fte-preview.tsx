@@ -1,211 +1,196 @@
-import { useState } from "react";
 import { Link } from "wouter";
-import { DepartmentPicker } from "@/components/fte-permissions";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 
-const samples = [
-  "Operations",
-  "Engineering",
-  "Finance",
-  "Project",
-  "Sales",
-].map((name, index) => ({
-  name,
-  id: index + 1,
-  ref: "DEMO-202612-0" + (index + 1),
-  total: ["86,230.00", "74,200.50", "52,990.00", "68,450.20", "43,140.00"][
-    index
-  ],
-}));
-const storageKey = "fte-demo-departments";
-function initialIds(): number[] {
-  try {
-    const ids = JSON.parse(sessionStorage.getItem(storageKey) ?? "null");
-    if (Array.isArray(ids))
-      return samples.filter((d) => ids.includes(d.id)).map((d) => d.id);
-  } catch {}
-  return [1, 2, 3];
-}
+const reasons: Record<string, string> = {
+  starting: "The payroll test service is still starting.",
+  startup_failed:
+    "The service could not start. Check the Replit web workflow log.",
+  missing_dependency:
+    "A required test service dependency is missing. Check the Replit web workflow log.",
+  vault_install_failed:
+    "The verified Vault installation failed. Check the Replit web workflow log.",
+  certificate_error:
+    "The secure connection to the payroll processor failed certificate verification.",
+  enrollment_denied:
+    "The test certificate is not authorised for this workspace.",
+  processor_unavailable: "The isolated document processor is unreachable.",
+  storage_unavailable: "The private payroll database is unavailable.",
+  encryption_unavailable: "The encryption service failed its readiness check.",
+  session: "The test session could not be opened or has expired.",
+  route:
+    "Replit did not return the payroll health check. Reopen the development preview and check your Replit sign-in.",
+  timeout: "The payroll dashboard did not finish loading.",
+  network: "The payroll service did not respond. Check your connection.",
+};
+const cards = [
+  "Total Payroll Submissions",
+  "Pending HOD Review",
+  "Returned Submissions",
+  "Pending CEO Approval",
+  "Approved Payroll",
+];
 
-export default function FtePreview() {
-  const [ids, setIds] = useState(initialIds);
-  const [results, setResults] = useState<Record<number, string>>({});
-  const [open, setOpen] = useState<number>();
-  const [reason, setReason] = useState("");
-  const [url, setUrl] = useState("");
-  const assigned = samples.filter((d) => ids.includes(d.id));
-  const pending = assigned.filter((d) => !results[d.id]);
-  const row = pending.find((d) => d.id === open);
-  function change(next: number[]) {
-    setIds(next);
-    sessionStorage.setItem(storageKey, JSON.stringify(next));
-  }
-  function close() {
-    URL.revokeObjectURL(url);
-    setUrl("");
-    setOpen(undefined);
-    setReason("");
-  }
-  async function preview(d: (typeof samples)[number]) {
-    const { jsPDF } = await import("jspdf");
-    const pdf = new jsPDF();
-    pdf
-      .setFontSize(12)
-      .text("SAMPLE ONLY    /    FTE & ICS    /    " + d.ref, 20, 25);
-    pdf.setFontSize(24).text(d.name, 20, 53);
-    pdf
-      .setFontSize(14)
-      .text(
-        [
-          "Payroll month    December 2026",
-          "Total nett wages    RM " + d.total,
-          "Prepared by    Demo Initiator",
-          "Review status    Pending HOD review",
-        ],
-        20,
-        75,
-        { lineHeightFactor: 2 },
+export default function FtePreview({
+  embedded = false,
+}: {
+  embedded?: boolean;
+}) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [phase, setPhase] = useState<
+    "checking" | "opening" | "ready" | "failed"
+  >("checking");
+  const [reason, setReason] = useState("starting");
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const controller = new AbortController();
+    const fail = (code: string) => {
+      if (cancelled) return;
+      window.clearTimeout(timer);
+      setReason(code);
+      setPhase("failed");
+    };
+    function receive(event: MessageEvent) {
+      if (
+        event.origin !== location.origin ||
+        !frame.current ||
+        event.source !== frame.current.contentWindow
+      )
+        return;
+      if (event.data === "fte-lab-ready") {
+        window.clearTimeout(timer);
+        setPhase("ready");
+      } else if (event.data === "fte-lab-expired") fail("session");
+      else if (event.data === "fte-lab-offline") fail("processor_unavailable");
+    }
+    window.addEventListener("message", receive);
+    async function check(n: number) {
+      let code = "network";
+      try {
+        const response = await fetch("/fte-lab/healthz", {
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: attempt && n === 0 ? { "X-FTE-Retry": "1" } : {},
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(9000),
+          ]),
+        });
+        if (!response.headers.get("content-type")?.includes("application/json"))
+          return fail("route");
+        const data = await response.json();
+        if (cancelled) return;
+        if (response.ok && data.status === "ready") {
+          setPhase("opening");
+          timer = window.setTimeout(() => fail("timeout"), 20000);
+          return;
+        }
+        code = Object.hasOwn(reasons, data.status) ? data.status : "route";
+      } catch {
+        if (cancelled) return;
+      }
+      setReason(code);
+      if (
+        n >= 8 ||
+        !["network", "starting", "processor_unavailable"].includes(code)
+      )
+        return fail(code);
+      timer = window.setTimeout(
+        () => void check(n + 1),
+        Math.min(6000, (n + 1) * 1000),
       );
-    setUrl(URL.createObjectURL(pdf.output("blob")));
-    setOpen(d.id);
-  }
-  function finish(message: string) {
-    if (row) setResults({ ...results, [row.id]: message });
-    close();
-  }
+    }
+    void check(0);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearTimeout(timer);
+      window.removeEventListener("message", receive);
+    };
+  }, [attempt]);
   return (
-    <main className="mx-auto max-w-7xl space-y-6 p-4 md:p-8">
-      <Link href="/" className="text-sm underline">
-        ← Back to app
-      </Link>
-      <header className="space-y-2">
-        <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
-          FTE &amp; ICS Administration · Development preview
-        </p>
-        <h1 className="text-3xl font-semibold">HOD Review Inbox</h1>
-        <p className="text-sm text-muted-foreground">
-          Sample data only. Assignments stay in this tab. Reviews reset on
-          reload. No live permissions or payroll records change.
-        </p>
-      </header>
-      <section className="space-y-3 rounded-xl border bg-card p-5">
-        <h2 className="font-semibold">HOD Reviewer · Department assignment</h2>
-        <DepartmentPicker
-          departments={samples}
-          ids={ids}
-          disabled={false}
-          onChange={change}
-        />
-        <p className="text-sm text-muted-foreground">
-          Add or remove a department to update the inbox. Manage real
-          assignments under Admin → Users → Edit User.
-        </p>
-      </section>
-      <section className="rounded-xl border bg-card">
-        <div className="flex items-center justify-between p-4">
-          <h2 className="font-semibold">Pending reviews ({pending.length})</h2>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              change([1, 2, 3]);
-              setResults({});
-            }}
-          >
-            Reset preview
-          </Button>
+    <main className="w-full">
+      {!embedded && (
+        <div className="p-3">
+          <Link href="/" className="text-sm underline">
+            ← Back to app
+          </Link>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-muted">
-              <tr>
-                {[
-                  "Payroll month",
-                  "Department",
-                  "Total nett wages (RM)",
-                  "Submission reference",
-                  "Submitted by",
-                  "Submission date",
-                  "Review status",
-                  "Actions",
-                ].map((h) => (
-                  <th className="p-3 font-medium" key={h}>
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {pending.map((d) => (
-                <tr className="border-t" key={d.id}>
-                  <td className="p-3">Dec 2026</td>
-                  <td className="p-3 font-medium">{d.name}</td>
-                  <td className="p-3 tabular-nums">{d.total}</td>
-                  <td className="p-3">{d.ref}</td>
-                  <td className="p-3">Demo Initiator</td>
-                  <td className="p-3">16 Dec 2026</td>
-                  <td className="p-3">Pending</td>
-                  <td className="p-3">
-                    <Button size="sm" onClick={() => preview(d)}>
-                      Open PDF
-                    </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        {!pending.length && (
-          <p className="p-4">
-            No pending reviews for the selected departments.
-          </p>
-        )}
-        {assigned
-          .filter((d) => results[d.id])
-          .map((d) => (
-            <p key={d.id} className="border-t p-4 text-sm">
-              {d.name} · {results[d.id]}
-            </p>
-          ))}
-      </section>
-      <Dialog
-        open={!!row}
-        onOpenChange={(v) => {
-          if (!v) close();
-        }}
-      >
-        <DialogContent className="max-h-[95vh] max-w-3xl overflow-auto">
-          <DialogTitle>
-            {row?.name} · RM {row?.total}
-          </DialogTitle>
-          {url && (
-            <iframe
-              className="h-[48vh] w-full"
-              src={url}
-              title="Sample payroll PDF"
-            />
-          )}
-          <textarea
-            className="rounded border p-2 text-sm"
-            placeholder="Comments required for return"
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-          />
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={() => finish("Reviewed and forwarded")}>
-              Reviewed &amp; Forward
-            </Button>
-            <Button
-              variant="destructive"
-              disabled={!reason.trim()}
-              onClick={() => finish("Returned to initiator · " + reason.trim())}
-            >
-              Reject &amp; Return
-            </Button>
+      )}
+      <h1 className="px-5 py-3 text-xl font-semibold">
+        FTE &amp; ICS Administration · Payroll Review &amp; Approval
+      </h1>
+      {phase !== "ready" && (
+        <div className="space-y-5 px-5 py-3">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+            {cards.map((title) => (
+              <div
+                key={title}
+                className="rounded-lg border bg-card p-4 text-sm"
+              >
+                {title}
+                <div
+                  className="mt-2 text-xl text-muted-foreground"
+                  aria-label="Unavailable"
+                >
+                  —
+                </div>
+              </div>
+            ))}
           </div>
-        </DialogContent>
-      </Dialog>
+          <div className="flex flex-wrap gap-2">
+            {[
+              "Payroll Submissions",
+              "Payroll Status Tracker",
+              "Payroll Records & Archive",
+            ].map((title) => (
+              <Button key={title} disabled variant="outline">
+                {title}
+              </Button>
+            ))}
+          </div>
+          <section
+            role={phase === "failed" ? "alert" : "status"}
+            className="space-y-3 rounded-lg border p-5"
+          >
+            <h2 className="font-semibold">
+              {phase === "failed"
+                ? "Payroll test service unavailable"
+                : phase === "opening"
+                  ? "Opening the test dashboard…"
+                  : "Connecting to the payroll test service…"}
+            </h2>
+            {phase !== "opening" && <p>{reasons[reason]}</p>}
+            <p className="text-sm text-muted-foreground">
+              Document actions are locked. This workspace accepts synthetic
+              reports only.
+            </p>
+            {phase === "failed" && (
+              <Button
+                onClick={() => {
+                  setPhase("checking");
+                  setReason("starting");
+                  setAttempt((a) => a + 1);
+                }}
+              >
+                Retry Connection
+              </Button>
+            )}
+          </section>
+        </div>
+      )}
+      {(phase === "ready" || phase === "opening") && (
+        <iframe
+          ref={frame}
+          key={attempt}
+          title="Payroll Review & Approval"
+          className="w-full h-[85vh] border-0"
+          hidden={phase !== "ready"}
+          src="/fte-lab/"
+        />
+      )}
     </main>
   );
 }

@@ -13,11 +13,15 @@ export type Details = {
   uploaded: boolean;
   comment?: string;
   submittedAt?: string;
+  updatedAt?: string;
+  extractedDepartment?: string | null;
+  extractedMonth?: string | null;
+  warnings?: string[];
 };
 
 // Poppler reads from stdin. Neither the source nor extracted text goes to disk.
 // Only unambiguous labelled totals are suggestions. Scans require manual entry.
-export async function capture(pdf: Buffer): Promise<number | null> {
+export async function capture(pdf: Buffer) {
   if (
     !pdf.subarray(0, 5).equals(Buffer.from("%PDF-")) ||
     !pdf.subarray(-2048).includes("%%EOF")
@@ -45,16 +49,52 @@ export async function capture(pdf: Buffer): Promise<number | null> {
     );
     child.stdin.end(pdf);
   });
+  if (!text.trim())
+    throw new Invalid("No readable text. Export a searchable Infotech PDF.");
+  // Only retain labelled header values. Never store arbitrary lines or the extracted report.
+  const departments = [
+    ...text.matchAll(
+      /^[ \t]*(?:department|dept)[ \t]*[:=-][ \t]*([^\r\n\f]{1,100})$/gim,
+    ),
+  ];
+  const months = [
+    ...text.matchAll(
+      /^[ \t]*(?:payroll month|pay month|payroll period)[ \t]*[:=-][ \t]*([^\r\n\f]{1,30})$/gim,
+    ),
+  ];
+  const department = departments.length === 1 ? departments[0][1].trim() : null;
+  const raw = months.length === 1 ? months[0][1].trim().toLowerCase() : "";
+  const match =
+    /^(?:(20\d{2})[-/](0?[1-9]|1[012])|([a-z]+|0?[1-9]|1[012])[-/ ]+(20\d{2}))$/.exec(
+      raw,
+    );
+  const names =
+    "january february march april may june july august september october november december".split(
+      " ",
+    );
+  const m =
+    match &&
+    (Number(match[2] || match[3]) ||
+      names.findIndex((x) => x === match[3] || x.slice(0, 3) === match[3]) + 1);
+  const month =
+    m && match
+      ? (match[1] || match[4]) + "-" + String(m).padStart(2, "0")
+      : null;
   const hits = [
     ...text.matchAll(
       /total[ \t]+net[t]?[ \t]+wages[ \t:()RM]*([\d,]+\.\d{2})(?!\d)/gi,
     ),
   ];
-  if (hits.length !== 1) return null;
+  if (hits.length !== 1) return { department, month, cents: null };
   const amount = hits[0][1];
-  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}$/.test(amount)) return null;
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2}$/.test(amount))
+    return { department, month, cents: null };
   const cents = Number(amount.replace(/[,.]/g, ""));
-  return Number.isSafeInteger(cents) && cents <= 999999999999 ? cents : null;
+  return {
+    department,
+    month,
+    cents: Number.isSafeInteger(cents) && cents <= 999999999999 ? cents : null,
+  };
 }
 
 export function payrollPdf(s: Summary, d: Details) {

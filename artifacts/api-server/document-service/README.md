@@ -2,6 +2,26 @@
 
 **Deployment status** — Separate backend, tested locally with synthetic input. The HRMS web server does not start it. No production service, clients, workflow publisher, certificates or Vault policies have been provisioned by this code change.
 
+## Isolated development workspace
+
+Use the development web server and open Payroll Review & Approval or `/fte-ics/preview`. The Replit Project web workflow starts the isolated service when Vite begins listening. The supervisor in `artifacts/data-app/scripts/fte-lab.ts` launches `bash document-service/test.sh lab` with a minimal environment and up to two automatic restarts after a failure. The API web process has no document route or encryption credentials. The Replit gateway only needs the existing web port 24452 and API port 8080. Keep Vault on loopback 28436, the mTLS workflow service on loopback 29445, the synthetic adapter on loopback 29446 and PostgreSQL on a private socket. No external port or CORS exception is needed.
+
+Install PostgreSQL 16 tools, OpenSSL, Poppler, Node, pnpm and Python 3. The web workflow looks for Vault on PATH and in `$HOME/.local/bin`. On a clean Linux x86-64 workspace the installer needs curl and outbound HTTPS to releases.hashicorp.com to retrieve a pinned, checksum-verified test binary. It caches the binary in `$HOME/.cache/fte-tools`. Never use the test Vault server or its credentials outside this disposable environment.
+
+Open `/fte-lab/healthz` on the development URL. HTTP 200 with status `ready` requires certificate authentication, a current test grant, private database access and a Vault encryption round trip. HTTP 503 reports startup or a component failure. Check the Replit web workflow log for the startup exit code and readiness changes. Code 72 indicates a missing tool, 73 a failed Vault installation and 74 a stopped component. The UI uses bounded startup checks, waits for a successful dashboard load and offers Retry Connection. Browser requests retain same-origin Replit authentication and the development proxy removes cookies before forwarding. Run `node scripts/test-fte-connection.mjs` from the data app with `FTE_TEST_URL` set to the development origin for the connection and retry checks.
+
+The development server receives only sample data. It serves the workflow UI through a test adapter that holds synthetic certificates and sends generated fixtures to the real workflow API. The browser checks a selected test file locally. The adapter generates its own copy and never accepts a source PDF from the browser.
+
+The four test accounts share one disposable database and local mail sink. Test users can switch identities and see each other's sample records. Keep real data out of all fields. For a short run, select Finance and only Finance in the monthly roster. Create a draft, import the generated report, open the original, confirm, prepare and submit. Switch to the Finance HOD, open the PDF and forward. Switch to the CEO, open and sign each PDF, then approve and check the archive. To run the browser test from the data app use `node scripts/test-fte-workspace.mjs` with an unused `FTE_TEST_MONTH` such as `2098-05`. The test cluster is erased on shutdown. A service restart resets the test records. The supervisor also rebuilds the test cluster before its one-day test certificates expire. Never publish the lab adapter, its temporary files or Vite development routes.
+
+## Production activation and notifications
+
+The private schema owner must have permission to read the approved work email column. Apply the current workflow SQL to install the verification log, notification target view, queue and trigger. A committed notice queues one message per assigned recipient. The worker rechecks eligibility and retries transport failures. Inspect overdue rows in `fte_private.mail_queue`. A null due date without a send timestamp indicates a skipped recipient. Delivery is at least once if a worker crashes after SMTP acceptance. No salary values, comments, documents or sign-in tokens are mailed.
+
+Provision `FTE_SMTP_HOST`, `FTE_SMTP_USER`, `FTE_SMTP_PASS` and `FTE_MAIL_FROM` for the dedicated workflow service using an approved sender and implicit TLS on port 465. Validate delivery to controlled inboxes in staging. Keep test identities and the disposable database marker out of production.
+
+After independent security approval of private storage, key recovery, certificate enrollment and authenticated retrieval, set `FTE_SECURITY_VERIFIED=true` on the HRMS API and workflow host. Use a separate staging environment with synthetic data to verify the complete deployment before permitting live users. The service checks its restricted database identity and performs a Vault encryption round trip at startup. The flag records operator approval. It does not verify the deployment on its own. Disable the launch origin and stop the service to suspend active access.
+
 ## Browser workflow deployment
 
 The [HRMS landing page](../../../docs/FTE_ICS_PERMISSIONS.md) opens a separate managed browser origin. The workflow service owns the workflow state, file processing and signing confirmations for these records. The native transfer service described below is optional for legacy projections and rejects managed rows. Do not deploy the native service with the workflow credentials.

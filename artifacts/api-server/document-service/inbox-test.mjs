@@ -15,6 +15,15 @@ try {
   });
   page.setDefaultTimeout(8000);
   page.on("pageerror", console.error);
+  // Inspect the Blob actually passed to the viewer. Chromium can discard
+  // binary no-store response bodies before DevTools requests them.
+  await page.addInitScript(() => {
+    const create = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob) => {
+      window.viewerHeader = blob.slice(0, 4).text();
+      return create(blob);
+    };
+  });
   await page.goto(origin + "/workspace#" + readFileSync(0, "utf8"));
   for (const name of ["Sales", "Engineering", "Finance"]) {
     const row = page
@@ -25,11 +34,9 @@ try {
     assert.match(await row.innerText(), /Test Signer 2/);
     const response = page.waitForResponse(origin + "/workspace/file");
     await row.getByText("Open PDF").click();
-    assert.equal(
-      (await (await response).body()).subarray(0, 4).toString(),
-      "%PDF",
-    );
+    assert.equal((await response).status(), 200);
     await page.locator("dialog iframe").waitFor();
+    assert.equal(await page.evaluate(() => window.viewerHeader), "%PDF");
     await page.locator("#close").click();
     await page.getByText("Reviewed & Forward").waitFor();
     await page.getByText("Reject & Return").waitFor();

@@ -5,7 +5,7 @@ import { randomBytes, createHash } from "node:crypto";
 import { join } from "node:path";
 import { pool } from "@workspace/db";
 import { Denied, identity } from "../access";
-import type { KeyService } from "../envelope";
+import { open, seal, type KeyService } from "../envelope";
 import { Invalid } from "./pdf";
 import { actor, audit, readFileBytes } from "./store";
 import { command, execute, type Command } from "./engine";
@@ -68,6 +68,25 @@ export function workspaceServer(
     }
     requireAccess(req.method === "POST" && req.get("Origin") === origin);
     next();
+  });
+  // The certificate, enrollment and current grant checks above also protect readiness.
+  app.get("/workspace/healthz", async (_req, res) => {
+    try {
+      await pool.query(
+        "SELECT 1 FROM fte_private.renditions, fte_private.objects, fte_private.active_sessions LIMIT 0",
+      );
+    } catch {
+      return void res.status(503).json({ status: "storage_unavailable" });
+    }
+    try {
+      const probe = randomBytes(32);
+      const binding = Buffer.from("workflow/readiness");
+      const envelope = await seal(keys, probe, binding);
+      requireAccess((await open(keys, envelope, binding)).equals(probe));
+      res.json({ status: "ready" });
+    } catch {
+      res.status(503).json({ status: "encryption_unavailable" });
+    }
   });
   for (const file of ["index.html", "app.js", "style.css"])
     app.get(file === "index.html" ? "/workspace" : "/" + file, (_, res) =>
@@ -237,20 +256,18 @@ export function workspaceServer(
         ],
       )
       .catch(() => console.error("Audit unavailable"));
-    res
-      .status(status)
-      .json({
-        error:
-          status === 422
-            ? err.message
-            : status === 403
-              ? "Access denied or expired. Reopen from HRMS."
-              : status === 409
-                ? "This record already exists."
-                : status === 413
-                  ? "PDF exceeds 16 MB."
-                  : "Payroll service unavailable.",
-      });
+    res.status(status).json({
+      error:
+        status === 422
+          ? err.message
+          : status === 403
+            ? "Access denied or expired. Reopen from HRMS."
+            : status === 409
+              ? "This record already exists."
+              : status === 413
+                ? "PDF exceeds 16 MB."
+                : "Payroll service unavailable.",
+    });
   };
   app.use(errors);
   const server = createServer(

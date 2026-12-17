@@ -646,7 +646,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
       label: FTE_LABEL,
       icon: FileSignature,
       items: import.meta.env.DEV
-        ? [...(canSeeFte ? FTE_ITEMS : []), { href: "/fte-ics/preview", label: "HOD inbox preview", icon: ClipboardCheck }]
+        ? [...(canSeeFte ? FTE_ITEMS : []), { href: "/fte-ics/preview", label: canSeeFte ? "Test workspace" : "Payroll Review & Approval (test)", icon: ClipboardCheck }]
         : FTE_ITEMS,
       landing: canSeeFte ? FTE_PATH : "/fte-ics/preview",
       variant: "card",

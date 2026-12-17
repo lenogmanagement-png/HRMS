@@ -1,7 +1,8 @@
+import { startMail } from "./mail";
 import { readFileSync } from "node:fs";
 import { pool } from "@workspace/db";
 import { workspaceServer } from "./server";
-import { transit } from "../envelope";
+import { open, seal, transit } from "../envelope";
 
 function required(name: string) {
   const value = process.env[name];
@@ -25,6 +26,29 @@ async function start() {
     read("FTE_VAULT_CA"),
     required("FTE_VAULT_TOKEN_FILE"),
   );
+  const disposable =
+    process.env.FTE_TEST_CLUSTER === "disposable" &&
+    process.env.FTE_WORKSPACE_ORIGIN ===
+      "https://127.0.0.1:" + process.env.FTE_PORT &&
+    !process.env.FTE_BIND;
+  if (!disposable && process.env.FTE_SECURITY_VERIFIED !== "true")
+    throw Error("Security verification required");
+  if (disposable) {
+    const {
+      rows: [check],
+    } = await pool.query(
+      "SELECT inet_server_addr() IS NULL AND to_regclass('public.fte_disposable_test') IS NOT NULL AS isolated",
+    );
+    if (!check?.isolated) throw Error("Test cluster required");
+  }
+  const probe = Buffer.from("FTE startup check");
+  const binding = Buffer.from("workflow/preflight");
+  if (
+    !(await open(keys, await seal(keys, probe, binding), binding)).equals(probe)
+  )
+    throw Error("Encryption preflight failed");
+  await pool.query("SELECT * FROM fte_private.notification_targets LIMIT 0");
+  startMail(disposable);
   const server = workspaceServer(
     {
       cert: read("FTE_TLS_CERT"),

@@ -62,6 +62,9 @@ def login(i,status=200):
 for i in roles:login(i,403 if i in (1,5) else 200)
 month="2026-11"
 def act(i,a,status=200,pdf=None,**args):
+    if a=="confirm" and args.get("verified"):
+        args.setdefault("sourceMonth",month)
+        args.setdefault("sourceDepartment",next(r["department"] for r in cycles(i)[0]["items"] if r["id"]==args["id"]))
     return call(i,"upload" if pdf else "action",dict(month=month,action=a,**args),status,pdf)
 def cycles(i):return act(i,"dashboard")["cycles"]
 def row(i,dep):
@@ -86,7 +89,11 @@ def prepare(dep, reviewer=None, roster=None):
     assert row(2,dep)["suggestion"]==123456
     assert file(2,dep,"source")==sample
     act(2,"save",amount="1234.58",**ref(2,dep))
-    act(2,"confirm",amount="1234.58",**ref(2,dep))
+    act(2,"confirm",422,amount="1234.58",**ref(2,dep))
+    act(2,"confirm",422,verified=True,amount="1234.58",**ref(2,dep))
+    act(2,"confirm",422,verified=True,sourceMonth="2020-01",reason="Incorrect month",amount="1234.58",**ref(2,dep))
+    assert row(2,dep)["extractedMonth"]=="2026-11" and row(2,dep)["extractedDepartment"]=="Finance"
+    act(2,"confirm",verified=True,reason="Checked source manually",amount="1234.58",**ref(2,dep))
     act(2,"prepare",**ref(2,dep))
     assert file(2,dep).startswith(b"%PDF")
     act(2,"submit",**ref(2,dep))
@@ -110,7 +117,7 @@ assert not cycles(4)
 act(2,"correct",**ref(2,1))
 assert row(2,1)["version"]==2 and file(2,1,"source")==sample
 assert row(2,2)["status"]=="reviewed"
-act(2,"confirm",amount="1234.56",**ref(2,1))
+act(2,"confirm",verified=True,reason="Checked source manually",amount="1234.56",**ref(2,1))
 act(2,"prepare",**ref(2,1))
 act(2,"submit",**ref(2,1))
 assert cycles(3)[0]["items"][1]["comment"]=="Check total"
@@ -197,7 +204,7 @@ assert row(2,3)["reviewerId"]==3
 month="2026-12"
 act(2,"correct",**ref(2,2))
 assert file(2,2,"source")==sample
-act(2,"confirm",amount="1234.56",**ref(2,2))
+act(2,"confirm",verified=True,reason="Checked source manually",amount="1234.56",**ref(2,2))
 act(2,"prepare",**ref(2,2))
 act(2,"submit",**ref(2,2))
 for dep in [2,3]:
@@ -207,6 +214,14 @@ assert not act(3,"dashboard")["inbox"]
 assert len(cycles(4))==1 and len(cycles(4)[0]["items"])==3
 print("PASS three departments, cross-month inbox, isolated return, automatic routing and consolidated batch")
 month="2026-11"
+import time
+for _ in range(100):
+    if sql("SELECT count(*) FROM fte_private.mail_queue WHERE due IS NOT NULL")=="0":break
+    time.sleep(0.2)
+sent=set(sql("SELECT DISTINCT event FROM fte_private.notices JOIN fte_private.mail_queue ON notice=id WHERE sent_at IS NOT NULL").splitlines())
+assert {"Pending HOD review","Returned for correction","Pending CEO approval","Batch approved","Batch rejected / closed"} <= sent, sent
+assert sql("SELECT count(*) FROM fte_private.verifications")!="0"
+print("PASS verification records and notification messages for all workflow stages in local mail sink")
 ticket=act(3,"preview",kind="summary",**ref(3,1))
 call(6,"file",ticket,403)
 sql("UPDATE fte_ics_permissions SET revision=revision+1,access_mode='none',hod=false,department_id=null WHERE user_id=3")

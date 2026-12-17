@@ -2,6 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
+import { payrollLab } from "./scripts/fte-lab";
 import runtimeErrorOverlay from "@replit/vite-plugin-runtime-error-modal";
 
 // Match the web workflow when these variables are absent in a shell or build.
@@ -15,6 +16,7 @@ const basePath = process.env.BASE_PATH || "/";
 export default defineConfig({
   base: basePath,
   plugins: [
+    payrollLab(),
     react(),
     tailwindcss(),
     runtimeErrorOverlay(),
@@ -51,6 +53,12 @@ export default defineConfig({
   },
   server: {
     proxy: {
+      "^/fte-lab/": {
+        target: "http://127.0.0.1:29446",
+        configure(proxy) {
+          proxy.on("proxyReq", (request) => request.removeHeader("cookie"));
+        },
+      },
       "/api": {
         target: "http://127.0.0.1:8080",
         // Keep the browser's host so the organisation API can validate Origin.
@@ -66,6 +74,7 @@ export default defineConfig({
     },
   },
   preview: {
+    proxy: { "/api": { target: "http://127.0.0.1:8080", changeOrigin: false } },
     port,
     host: "0.0.0.0",
     allowedHosts: true,

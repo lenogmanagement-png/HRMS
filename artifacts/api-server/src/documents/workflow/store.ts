@@ -78,6 +78,7 @@ export function batchFor(c: Cycle, rows: Row[]): Batch | undefined {
 }
 export async function persist(db: Connection, c: Cycle, r: Row) {
   const { s, d } = r;
+  d.updatedAt = new Date().toISOString();
   await db.query(
     `INSERT INTO fte_private.summaries (id,version,state,cycle_id,batch_id) VALUES ($1,$2,$3,$4,$5)
  ON CONFLICT(id,version) DO UPDATE SET state=excluded.state,batch_id=excluded.batch_id`,

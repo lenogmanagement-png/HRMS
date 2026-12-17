@@ -169,3 +169,66 @@ strong {
 input[type="file"] {
   display: block;
 }
+.totals button {
+  text-align: left;
+  color: #395465;
+  font-size: 13px;
+  border-color: #dbe3ec;
+  padding: 16px;
+}
+.totals b {
+  color: #026f6a;
+  font-size: 26px;
+  margin-top: 6px;
+}
+.tabs {
+  justify-content: flex-start;
+  border-bottom: 1px solid #dbe3ec;
+  padding-bottom: 14px;
+}
+.create summary {
+  color: #fff;
+  background: #026f6a;
+  padding: 10px 16px;
+  border-radius: 6px;
+  width: fit-content;
+}
+.extraction {
+  background: #fff;
+  padding: 14px;
+  border-left: 3px solid #026f6a;
+  margin: 12px 0;
+}
+.extraction [role="alert"] {
+  color: #983b0c;
+  font-weight: 600;
+}
+.extraction input {
+  width: 100%;
+}
+aside {
+  background: #fef3cc;
+  color: #573c11;
+  padding: 12px 4%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+aside label {
+  margin-left: auto;
+}
+.verification {
+  width: min(460px, 94%);
+  padding: 24px;
+  color: #19354b;
+}
+.verification textarea {
+  display: block;
+  width: 100%;
+  min-height: 100px;
+  font: inherit;
+  border: 1px solid #bccbd8;
+  border-radius: 6px;
+  margin-top: 6px;
+}

@@ -259,7 +259,7 @@ router.use("/fte-ics", async (req, res, next) => {
 // workspace can redeem it, using the same person's enrolled certificate.
 function workspaceOrigin() {
   const origin = process.env.FTE_WORKSPACE_ORIGIN;
-  if (!origin || !URL.canParse(origin)) return null;
+  if (process.env.FTE_SECURITY_VERIFIED !== "true" || !origin || !URL.canParse(origin)) return null;
   const url = new URL(origin);
   return url.protocol === "https:" && url.origin === origin ? origin : null;
 }
