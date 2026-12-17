@@ -165,13 +165,14 @@ export function FtePermissionSettings({
                 </span>
               </span>
             </label>
-            {field === "hod" && settings.hod && (
+            {field === "hod" && (
               <div className="pl-6 space-y-1">
-                <p className="text-xs font-medium">Department assignment</p>
+                <p className="text-xs font-medium">Department assignment · Multiple departments</p>
+                {!settings.hod && <p className="text-xs text-muted-foreground">Enable HOD Reviewer to assign departments.</p>}
                 <DepartmentPicker
                   departments={data.departments}
                   ids={settings.departmentIds}
-                  disabled={locked}
+                  disabled={locked || !settings.hod}
                   onChange={(departmentIds) => update({ departmentIds })}
                 />
                 {!valid && (
@@ -208,7 +209,7 @@ export function FtePermissionSettings({
   );
 }
 
-function DepartmentPicker({
+export function DepartmentPicker({
   departments,
   ids,
   disabled,

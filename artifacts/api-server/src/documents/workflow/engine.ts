@@ -6,7 +6,7 @@ import {
   type Batch,
   type Summary,
 } from "../../lib/fteIcsPolicy";
-import { Denied } from "../access";
+import { Denied, summary } from "../access";
 import { capture, Invalid } from "./pdf";
 import {
   readFileBytes,
@@ -79,6 +79,34 @@ function amount(value: string) {
 function isVisible(ctx: Ctx, r: Row, b?: Batch) {
   return permitted(ctx.g, "view", r.s, r.current ? b : undefined);
 }
+async function pendingReviews({ db, g }: Ctx) {
+  if (!g.hod) return [];
+  const { rows } = await db.query<Pick<Row, "d"> & { state: unknown }>(
+    `SELECT s.state, f.details AS d FROM fte_private.forms f
+     JOIN fte_private.summaries s USING (id, version)
+     JOIN fte_private.cycles c ON c.id=f.cycle_id
+     WHERE f.current_version AND c.status='open' AND f.department=ANY($1::int[])
+       AND s.state->>'status'='submitted' AND s.state->>'reviewerId'=$2
+     ORDER BY c.month, f.details->>'submittedAt', f.department`,
+    [g.departmentIds, String(g.userId)],
+  );
+  return rows.flatMap(({ state, d }) => {
+    const s = summary.parse(state);
+    if (!permitted(g, "view", s)) return [];
+    return [
+      {
+        id: s.id,
+        month: s.month,
+        department: d.department,
+        cents: d.cents,
+        initiator: d.initiator,
+        submittedAt: d.submittedAt,
+        status: s.status,
+      },
+    ];
+  });
+}
+
 async function dashboard(ctx: Ctx, month: string) {
   const { db, g } = ctx;
   const { rows: cycles } = await db.query<Cycle>(
@@ -141,6 +169,7 @@ async function dashboard(ctx: Ctx, month: string) {
   return {
     month,
     cycles: result,
+    inbox: await pendingReviews(ctx),
     role: ctx.who.scope.role,
     mode: g.mode,
     actor: g.name,
@@ -173,13 +202,17 @@ async function create(ctx: Ctx, input: Command, c?: Cycle) {
   const { people, departments } = await directory(db);
   const dep = departments.find((x) => x.id === input.department);
   check(dep, "Select an active department.");
-  const reviewer = people.find(
+  const eligible = people.filter(
     (x) =>
-      x.userId === input.reviewer &&
+      x.userId !== (c?.approver ?? input.approver) &&
       x.hod &&
       x.departmentIds.includes(dep.id) &&
       x.userId !== g.userId,
   );
+  const reviewer =
+    input.reviewer === undefined && eligible.length === 1
+      ? eligible[0]
+      : eligible.find((x) => x.userId === input.reviewer);
   check(reviewer, "Select the assigned HOD.");
   const approver = people.find(
     (x) =>

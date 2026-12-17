@@ -645,10 +645,12 @@ export function AppLayout({ children }: { children: ReactNode }) {
     {
       label: FTE_LABEL,
       icon: FileSignature,
-      items: FTE_ITEMS,
-      landing: FTE_PATH,
+      items: import.meta.env.DEV
+        ? [...(canSeeFte ? FTE_ITEMS : []), { href: "/fte-ics/preview", label: "HOD inbox preview", icon: ClipboardCheck }]
+        : FTE_ITEMS,
+      landing: canSeeFte ? FTE_PATH : "/fte-ics/preview",
       variant: "card",
-      visible: canSeeFte,
+      visible: canSeeFte || import.meta.env.DEV,
     },
     { label: "Admin", icon: ShieldCheck, items: ADMIN_ITEMS, visible: canSeeAdmin },
   ];

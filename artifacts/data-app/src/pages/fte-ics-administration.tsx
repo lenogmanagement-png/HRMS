@@ -22,10 +22,10 @@ export default function FteIcsAdministration({
     {
       visible: workflow?.reviewerDepartment,
       icon: ClipboardCheck,
-      title: `HOD Reviewer · ${workflow?.reviewerDepartment}`,
+      title: `HOD Review Inbox · ${workflow?.reviewerDepartment}`,
       description: canWrite
-        ? "Review assigned summaries for this department. Forward them or return them with mandatory comments."
-        : "View only the summaries assigned to you for this department.",
+        ? "Review summaries across your assigned departments. Forward them or return them with mandatory comments."
+        : "View only the summaries in your assigned departments.",
     },
     {
       visible: workflow?.ceo,
@@ -48,6 +48,7 @@ export default function FteIcsAdministration({
           FTE &amp; ICS Payroll Document Review &amp; Approval
         </p>
       </header>
+      {import.meta.env.DEV && <a className="block text-sm font-medium underline" href="/fte-ics/preview">Preview department assignments and HOD Review Inbox with sample data</a>}
       {roles.length > 0 &&
         (workflow?.workspaceReady ? (
           <a

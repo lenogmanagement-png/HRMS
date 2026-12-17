@@ -25,16 +25,24 @@ const enrollment = z.strictObject({
     z
       .strictObject({
         role: z.literal("hod"),
+        useAdminAssignments: z.literal(true).optional(),
         departmentId: positive.optional(),
         departmentIds: z.array(positive).min(1).optional(),
       })
-      .refine((s) => !!s.departmentId !== !!s.departmentIds),
+      .refine(
+        (s) =>
+          [s.departmentId, s.departmentIds, s.useAdminAssignments].filter(
+            Boolean,
+          ).length === 1,
+      ),
     z.strictObject({ role: z.literal("ceo") }),
   ]),
 });
 export type Identity = z.infer<typeof enrollment> & { fingerprint: string };
 // A live admin grant can narrow, never expand, the independent certificate enrollment.
 export function restrictHod(g: Grant, scope: Identity["scope"]) {
+  // Only independent enrollment can opt into live routing without a fixed cap.
+  if (scope.role === "hod" && scope.useAdminAssignments) return;
   const enrolled =
     scope.role === "hod" ? (scope.departmentIds ?? [scope.departmentId!]) : [];
   g.departmentIds = g.departmentIds.filter((id) => enrolled.includes(id));

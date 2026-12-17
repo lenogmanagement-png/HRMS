@@ -1,4 +1,5 @@
 """Run only through test.sh in its temporary PostgreSQL cluster."""
+import os
 import http.client
 import json
 import ssl
@@ -21,7 +22,7 @@ registry = {}
 for actor, role in roles.items():
     scope = {"role":role}
     if role == "hod":
-        scope.update({"departmentIds":[1,2]} if actor == 3 else {"departmentId":2})
+        scope.update({"useAdminAssignments":True} if actor == 3 else {"departmentId":2})
     registry[fingerprint(actor)] = {"actorId":actor, "scope":scope}
 Path("enrollments.json").write_text(json.dumps(registry))
 
@@ -47,10 +48,13 @@ def call(i,path,payload,status=200,pdf=None):
     assert "no-store" in res.headers["Cache-Control"]
     conn.close()
     return data if data.startswith(b"%PDF") else json.loads(data)
-def login(i,status=200):
+def launch(i):
     code=uuid.uuid4().hex
     digest=lambda s:hashlib.sha256(s.encode()).hexdigest()
     sql(f"INSERT INTO fte_ics_launch(digest,actor,session_digest) VALUES ('{digest(code)}',{i},'{digest('session'+str(i))}')")
+    return code
+def login(i,status=200):
+    code=launch(i)
     result=call(i,"start",dict(code=code),status)
     if status==200:
         keys[i]=result["key"]
@@ -72,8 +76,8 @@ def file(i,dep,kind="summary",op="preview"):
     call(i,"file",t,403)
     return data
 sample=Path("sample.pdf").read_bytes()
-def prepare(dep, reviewer=None):
-    args=dict(department=dep,reviewer=reviewer or (3 if dep==1 else 6),approver=4,roster=[1,2])
+def prepare(dep, reviewer=None, roster=None):
+    args=dict(department=dep,reviewer=reviewer or (3 if dep==1 else 6),approver=4,roster=roster or [1,2])
     act(2,"create",**args)
     act(2,"create",422,**args)
     act(2,"submit",403,**ref(2,dep))
@@ -167,6 +171,42 @@ for dep,hod in [(1,3),(2,3)]:
     assert all(f"Test Signer {i}" in text for i in (2,hod,4)) and "1,234.58" in text
     assert act(hod,"audit",kind="summary",**ref(hod,dep))["events"]
 print("PASS closed and linked cycles, per-PDF signatories, approval, archive and costing exactly once")
+act(6,"download",403,kind="summary",**ref(2,1))
+month="2026-12"
+sql("INSERT INTO hrms_departments(id,name) VALUES (3,'Engineering'),(4,'Operations'); INSERT INTO fte_ics_hod_departments VALUES (3,3),(6,4); UPDATE fte_ics_permissions SET revision=revision+1 WHERE user_id IN (3,6)")
+login(3)
+login(6)
+for dep in [1,2,3]:
+    prepare(dep,3,[1,2,3])
+if os.getenv("FTE_BROWSER_TEST"):
+    subprocess.run(["node",Path(__file__).with_name("inbox-test.mjs")],input=launch(3),text=True,check=True)
+inbox=act(3,"dashboard")["inbox"]
+assert {r["department"] for r in inbox}=={"Finance","Sales","Engineering"}
+assert all(r["submittedAt"] and r["initiator"]=="Test Signer 2" and r["cents"]==123458 for r in inbox)
+assert not act(6,"dashboard")["inbox"]
+for dep in [1,2,3]:
+    assert file(3,dep).startswith(b"%PDF")
+act(3,"forward",**ref(3,1))
+act(3,"return",reason="Check wages",**ref(3,2))
+assert [row(2,d)["status"] for d in [1,2,3]]==["reviewed","returned","submitted"]
+assert not cycles(4)
+month="2027-01"
+assert not cycles(3) and [r["department"] for r in act(3,"dashboard")["inbox"]]==["Engineering"]
+act(2,"create",department=3,approver=4,roster=[3])
+assert row(2,3)["reviewerId"]==3
+month="2026-12"
+act(2,"correct",**ref(2,2))
+assert file(2,2,"source")==sample
+act(2,"confirm",amount="1234.56",**ref(2,2))
+act(2,"prepare",**ref(2,2))
+act(2,"submit",**ref(2,2))
+for dep in [2,3]:
+    file(3,dep)
+    act(3,"forward",**ref(3,dep))
+assert not act(3,"dashboard")["inbox"]
+assert len(cycles(4))==1 and len(cycles(4)[0]["items"])==3
+print("PASS three departments, cross-month inbox, isolated return, automatic routing and consolidated batch")
+month="2026-11"
 ticket=act(3,"preview",kind="summary",**ref(3,1))
 call(6,"file",ticket,403)
 sql("UPDATE fte_ics_permissions SET revision=revision+1,access_mode='none',hod=false,department_id=null WHERE user_id=3")

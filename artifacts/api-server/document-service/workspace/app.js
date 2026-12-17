@@ -203,6 +203,41 @@ function cycle(c, i) {
  ${i === 0 && c.owner && edit && c.status === "rejected" ? btn("restart", "Create linked replacement", "primary") : ""}
  </section>`;
 }
+function inbox() {
+  if (state.role !== "hod") return "";
+  const rows = state.inbox.map((r) => `<tr>
+    <td>${r.month}</td><td>${escapeText(r.department)}</td><td>${money(r.cents)}</td>
+    <td>${r.id}</td><td>${escapeText(r.initiator)}</td><td>${date(r.submittedAt)}</td>
+    <td>${statuses[r.status]}</td>
+    <td><button class="primary" data-review="${r.id}">Open PDF</button></td>
+  </tr>`);
+  return `<section><h3>Pending across all months · ${rows.length}</h3>
+    ${rows.length ? `<div class="scroll"><table><thead><tr>
+    <th>Payroll month</th><th>Department</th><th>Total nett wages (RM)</th>
+    <th>Submission reference</th><th>Submitted by</th><th>Submission date</th>
+    <th>Review status</th><th>Available actions</th>
+    </tr></thead><tbody>${rows.join("")}</tbody></table></div>` : "No pending reviews."}
+    </section><h2>Monthly records</h2>`;
+}
+
+async function openReview(id) {
+  const entry = state.inbox.find((r) => r.id === id);
+  month = entry.month;
+  selected = id;
+  filter = "";
+  dashboard.replaceChildren();
+  await refresh();
+  const cycle = state.cycles.find((c) =>
+    c.items.some((r) => r.current && r.id === id && r.status === "submitted"),
+  );
+  if (!cycle) throw Error("This review is no longer pending.");
+  const row = cycle.items.find((r) => r.current && r.id === id);
+  $("article")?.scrollIntoView({ block: "nearest" });
+  await documentAction("preview", {
+    cycle: cycle.id, id, version: row.version, revision: row.revision,
+  });
+}
+
 function draw() {
   const title = {
     initiator: "My payroll submissions",
@@ -210,6 +245,7 @@ function draw() {
     ceo: "Monthly approval batches",
   }[state.role];
   dashboard.innerHTML = `<nav><h2>${title}</h2><span>${escapeText(state.actor)} · ${state.mode === "view" ? "View only" : "Edit"}</span></nav>
+ ${inbox()}
  <div class="row"><label>Payroll month <input type="month" id="month" value="${month}"></label>
  <label>Status <select id="status"><option value="">All statuses</option>${Object.entries(
    statuses,
@@ -332,6 +368,7 @@ async function perform(target, action, pdf) {
 }
 dashboard.onclick = (e) => {
   const t = e.target;
+  if (t.dataset.review) return run(() => openReview(t.dataset.review));
   if (t.dataset.open) {
     selected = t.dataset.open;
     draw();

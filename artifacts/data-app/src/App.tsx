@@ -280,8 +280,13 @@ function AuthenticatedRouter() {
   );
 }
 
+const FtePreview = import.meta.env.DEV ? lazy(() => import("@/pages/fte-preview")) : null;
+
 function RootRouter() {
+  const [preview] = useRoute("/fte-ics/preview");
   const { status } = useAuth();
+
+  if (preview && FtePreview) return <Suspense fallback={<PageLoading />}><FtePreview /></Suspense>;
 
   if (status === "checking") {
     return (
