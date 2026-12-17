@@ -22,11 +22,24 @@ const enrollment = z.strictObject({
   actorId: positive,
   scope: z.discriminatedUnion("role", [
     z.strictObject({ role: z.literal("initiator") }),
-    z.strictObject({ role: z.literal("hod"), departmentId: positive }),
+    z
+      .strictObject({
+        role: z.literal("hod"),
+        departmentId: positive.optional(),
+        departmentIds: z.array(positive).min(1).optional(),
+      })
+      .refine((s) => !!s.departmentId !== !!s.departmentIds),
     z.strictObject({ role: z.literal("ceo") }),
   ]),
 });
 export type Identity = z.infer<typeof enrollment> & { fingerprint: string };
+// A live admin grant can narrow, never expand, the independent certificate enrollment.
+export function restrictHod(g: Grant, scope: Identity["scope"]) {
+  const enrolled =
+    scope.role === "hod" ? (scope.departmentIds ?? [scope.departmentId!]) : [];
+  g.departmentIds = g.departmentIds.filter((id) => enrolled.includes(id));
+  g.hod = g.hod && g.departmentIds.length > 0;
+}
 export class Denied extends Error {}
 
 export async function identity(
@@ -45,7 +58,7 @@ const timestamp = z.iso
 const mark = z
   .strictObject({ userId: positive, version: positive, at: timestamp })
   .nullable();
-const summary = z
+export const summary = z
   .strictObject({
     id: uuid,
     month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
@@ -101,15 +114,14 @@ export async function access(who: Identity, op: Operation) {
    FROM fte_private.eligibility e
    JOIN fte_private.summaries s ON s.id=$2 AND s.version=$3
    LEFT JOIN fte_private.batches b ON b.id=s.batch_id
-   WHERE e."userId"=$1`,
+   WHERE e."userId"=$1 AND to_jsonb(s)->>'cycle_id' IS NULL`,
     [who.actorId, op.summaryId, op.version],
   );
   if (!row) throw new Denied();
   const g: Grant = row.grant;
   const { scope } = who;
   g.initiator = g.initiator && scope.role === "initiator";
-  g.hod =
-    g.hod && scope.role === "hod" && scope.departmentId === g.departmentId;
+  restrictHod(g, scope);
   g.ceo = g.ceo && scope.role === "ceo";
   const b: Batch | undefined = row.batch ? batch.parse(row.batch) : undefined;
   const s: Summary | undefined = b

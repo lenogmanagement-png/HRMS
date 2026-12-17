@@ -17,11 +17,11 @@ const general: Grant = {
   initiator: false,
   hod: false,
   ceo: false,
-  departmentId: null,
+  departmentIds: [],
   revision: 1,
 };
 const initiator = { ...general, initiator: true };
-const hod = { ...general, userId: 2, hod: true, departmentId: 10 };
+const hod = { ...general, userId: 2, hod: true, departmentIds: [9, 10] };
 const ceo = { ...general, userId: 3, ceo: true };
 const mark = (userId: number, version = 1) => ({
   userId,
@@ -282,7 +282,7 @@ test("document authority is independent, version-specific, and unavailable by de
   );
   assert.ok(
     !(await documentAllowed(
-      { ...hod, departmentId: 11 },
+      { ...hod, departmentIds: [11] },
       submitted,
       undefined,
       request,

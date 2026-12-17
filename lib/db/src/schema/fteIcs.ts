@@ -5,6 +5,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
 } from "drizzle-orm/pg-core";
@@ -35,6 +36,19 @@ export const ftePermissions = pgTable(
       sql`${t.mode} <> 'none' or not (${t.initiator} or ${t.hod} or ${t.ceo})`,
     ),
   ],
+);
+
+export const fteHodDepartments = pgTable(
+  "fte_ics_hod_departments",
+  {
+    userId: integer("user_id")
+      .notNull()
+      .references(() => ftePermissions.userId, { onDelete: "cascade" }),
+    departmentId: integer("department_id")
+      .notNull()
+      .references(() => hrmsDepartmentsTable.id),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.departmentId] })],
 );
 
 export const fteAudit = pgTable("fte_ics_audit", {

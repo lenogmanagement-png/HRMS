@@ -264,12 +264,13 @@ const ftePermissionsSchema = z.object({
   initiator: z.boolean(),
   hod: z.boolean(),
   ceo: z.boolean(),
-  departmentId: z.number().int().positive().nullable(),
+  departmentIds: z.array(z.number().int().positive()),
   revision: z.number().int().nonnegative(),
 });
 export type FtePermissions = z.infer<typeof ftePermissionsSchema>;
 export type FteMode = FtePermissions["mode"];
 export type FteWorkflow = {
+  workspaceReady: boolean;
   initiator: boolean;
   canCreate: boolean;
   reviewerDepartment: string | null;
@@ -307,7 +308,7 @@ export async function saveFtePermissions(id: number, permissions: FtePermissions
   }).safeParse(response);
   const expected = { ...permissions, revision: permissions.revision + 1 };
   if (!result.success || (Object.keys(expected) as (keyof FtePermissions)[]).some(
-    key => result.data.permissions[key] !== expected[key],
+    key => JSON.stringify(result.data.permissions[key]) !== JSON.stringify(expected[key]),
   )) {
     throw new Error("The server did not confirm the saved permissions. Reopen this profile.");
   }

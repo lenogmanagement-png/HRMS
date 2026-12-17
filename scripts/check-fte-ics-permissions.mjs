@@ -21,13 +21,16 @@ try {
            p.hod, p.ceo, p.department_id, p.revision
     FROM users u
     LEFT JOIN fte_ics_permissions p ON p.user_id = u.id
+    LEFT JOIN fte_ics_hod_departments h ON h.user_id = p.user_id
     LEFT JOIN hrms_departments d ON d.id = p.department_id
     LIMIT 0
   `);
   const {
     rows: [rights],
   } = await db.query(`
-    SELECT has_table_privilege('fte_ics_permissions','INSERT') AND
+    SELECT has_table_privilege('fte_ics_hod_departments','INSERT') AND
+           has_table_privilege('fte_ics_hod_departments','DELETE') AND
+           has_table_privilege('fte_ics_permissions','INSERT') AND
            has_table_privilege('fte_ics_permissions','UPDATE') AND
            has_table_privilege('fte_ics_audit','INSERT') AND
            has_sequence_privilege(pg_get_serial_sequence('fte_ics_audit','id'),'USAGE') AS ready
@@ -38,7 +41,7 @@ try {
 } catch (error) {
   console.error(
     error.code === "42P01" || error.code === "42703"
-      ? "FTE & ICS schema incomplete. Check lib/db/migrations/20261216_fte_ics_permissions.sql on the API database."
+      ? "FTE & ICS schema incomplete. Check both FTE migrations in lib/db/migrations on the API database."
       : "FTE & ICS preflight failed. Check database connectivity and permissions.",
   );
   process.exitCode = 1;

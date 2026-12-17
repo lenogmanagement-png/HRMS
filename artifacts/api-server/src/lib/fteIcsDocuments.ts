@@ -50,7 +50,7 @@ export async function documentAllowed(
         (g.initiator && s.initiatorId === g.userId) ||
         (g.hod &&
           s.reviewerId === g.userId &&
-          g.departmentId === s.departmentId)
+          g.departmentIds.includes(s.departmentId))
       )
     )
       return false;

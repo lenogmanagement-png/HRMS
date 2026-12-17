@@ -1,6 +1,8 @@
 import type { ftePermissions } from "@workspace/db";
 
-export type Grant = typeof ftePermissions.$inferSelect;
+export type Grant = Omit<typeof ftePermissions.$inferSelect, "departmentId"> & {
+  departmentIds: number[];
+};
 export type Action =
   | "create"
   | "upload"
@@ -146,7 +148,7 @@ export function permitted(
   const mine = g.initiator && s.initiatorId === g.userId;
   const reviewer =
     g.hod &&
-    g.departmentId === s.departmentId &&
+    g.departmentIds.includes(s.departmentId) &&
     g.userId === s.reviewerId &&
     g.userId !== s.initiatorId;
   if (read) {

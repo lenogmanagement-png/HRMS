@@ -14,6 +14,8 @@ export function useFteAccess(open = false) {
     queryFn: open ? openFteModule : fetchFteAccess,
     enabled,
     retry: false,
+    staleTime: 0,
+    refetchOnMount: "always",
     refetchOnWindowFocus: true,
     gcTime: 0,
   });

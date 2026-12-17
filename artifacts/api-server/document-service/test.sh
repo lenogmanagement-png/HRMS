@@ -4,6 +4,7 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 pnpm run build:documents
+pnpm run build:workflow
 base=$PWD
 tmp=$(mktemp -d)
 cd "$tmp"
@@ -26,7 +27,7 @@ CREATE TABLE hrms_departments(id integer PRIMARY KEY);
 INSERT INTO users VALUES (1,'approved','super_admin'),(2,'approved','user'),(3,'approved','user'),(4,'approved','user'),(5,'approved','hr_super_admin'),(6,'approved','user');
 INSERT INTO hrms_departments VALUES (1),(2);
 SQL
-psql -Xq -v ON_ERROR_STOP=1 -f "$base/../../lib/db/migrations/20261216_fte_ics_permissions.sql" -f "$base/document-service/install.sql"
+psql -Xq -v ON_ERROR_STOP=1 -f "$base/../../lib/db/migrations/20261216_fte_ics_permissions.sql" -f "$base/../../lib/db/migrations/20261217_fte_ics_hod_departments.sql" -f "$base/document-service/install.sql"
 export VAULT_ADDR=https://127.0.0.1:28435 VAULT_CACERT=$tmp/vault-ca.pem
 vault server -dev -dev-tls -dev-tls-cert-dir="$tmp" -dev-no-store-token -dev-listen-address=127.0.0.1:28435 >vault.log 2>&1 &
 vaultpid=$!
@@ -53,4 +54,25 @@ env -i PATH="$PATH" APP_DATABASE_URL="postgresql://fte_processor@localhost/postg
 processor=$!
 sleep 1
 kill -0 "$processor"
-python3 "$base/document-service/integration.py"
+if [[ ${1:-} != workflow ]]; then python3 "$base/document-service/integration.py"; exit; fi
+kill "$processor"
+wait "$processor" || true
+psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
+CREATE ROLE fte_workflow LOGIN;
+ALTER TABLE users ADD first_name text DEFAULT 'Test', ADD last_name text;
+UPDATE users SET last_name='Signer '||id;
+ALTER TABLE hrms_departments ADD name text, ADD active integer DEFAULT 1;
+UPDATE hrms_departments SET name=CASE WHEN id=1 THEN 'Finance' ELSE 'Sales' END;
+CREATE TABLE sessions(user_id integer,token text,expires_at timestamptz,last_active_at timestamptz);
+INSERT INTO sessions SELECT id,'session'||id,now()+interval '1 hour',now() FROM users;
+SQL
+psql -Xq -v ON_ERROR_STOP=1 -f "$base/document-service/workflow.sql"
+(cd "$base"; node -e 'let p=new(require("jspdf").jsPDF)();p.text("Total Nett Wages (RM): 1,234.56",10,10);p.save(process.argv[1])' "$tmp/sample.pdf")
+env -i PATH="$PATH" APP_DATABASE_URL="postgresql://fte_workflow@localhost/postgres?host=$tmp" \
+ FTE_PORT=29444 FTE_WORKSPACE_ORIGIN=https://127.0.0.1:29444 FTE_VAULT_ORIGIN="$VAULT_ADDR" FTE_VAULT_CA="$VAULT_CACERT" FTE_VAULT_TOKEN_FILE="$tmp/token" \
+ FTE_CLIENT_CA=ca.pem FTE_TLS_CERT=server.pem FTE_TLS_KEY=server.key FTE_ENROLLMENTS=enrollments.json \
+ node "$base/dist-documents/workflow.cjs" &
+processor=$!
+sleep 1
+kill -0 "$processor"
+python3 "$base/document-service/workflow-test.py"

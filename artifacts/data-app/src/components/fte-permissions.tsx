@@ -2,13 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Input } from "@/components/ui/input";
 import {
   AuthApiError,
   adminFtePermissions,
@@ -26,7 +20,7 @@ const roles = [
   [
     "hod",
     "HOD Reviewer",
-    "Review or return assigned summaries for one department.",
+    "Review or return assigned summaries for assigned departments.",
   ],
   [
     "ceo",
@@ -83,7 +77,7 @@ export function FtePermissionSettings({
                     initiator: false,
                     hod: false,
                     ceo: false,
-                    departmentId: null,
+                    departmentIds: [],
                   },
             )
           }
@@ -130,7 +124,10 @@ export function FtePermissionSettings({
   }
   const valid =
     !settings.hod ||
-    data.departments.some((d) => d.id === settings.departmentId);
+    (settings.departmentIds.length > 0 &&
+      settings.departmentIds.every((id) =>
+        data.departments.some((d) => d.id === id),
+      ));
   return (
     <>
       {moduleRow}
@@ -156,7 +153,7 @@ export function FtePermissionSettings({
                   update({
                     [field]: v === true,
                     ...(field === "hod" && v !== true
-                      ? { departmentId: null }
+                      ? { departmentIds: [] }
                       : {}),
                   })
                 }
@@ -171,27 +168,16 @@ export function FtePermissionSettings({
             {field === "hod" && settings.hod && (
               <div className="pl-6 space-y-1">
                 <p className="text-xs font-medium">Department assignment</p>
-                <Select
+                <DepartmentPicker
+                  departments={data.departments}
+                  ids={settings.departmentIds}
                   disabled={locked}
-                  value={valid ? String(settings.departmentId) : ""}
-                  onValueChange={(v) => {
-                    if (v) update({ departmentId: Number(v) });
-                  }}
-                >
-                  <SelectTrigger aria-label="Department assignment">
-                    <SelectValue placeholder="Select a department" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {data.departments.map((d) => (
-                      <SelectItem key={d.id} value={String(d.id)}>
-                        {d.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  onChange={(departmentIds) => update({ departmentIds })}
+                />
                 {!valid && (
                   <p className="text-xs text-destructive">
-                    An active department is required.
+                    Select at least one active department and remove any
+                    inactive selections.
                   </p>
                 )}
               </div>
@@ -219,5 +205,95 @@ export function FtePermissionSettings({
         )}
       </section>
     </>
+  );
+}
+
+function DepartmentPicker({
+  departments,
+  ids,
+  disabled,
+  onChange,
+}: {
+  departments: { id: number; name: string }[];
+  ids: number[];
+  disabled: boolean;
+  onChange: (ids: number[]) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const matches = departments.filter((d) =>
+    d.name.toLowerCase().includes(search.trim().toLowerCase()),
+  );
+  const remove = (id: number) => onChange(ids.filter((value) => value !== id));
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-1">
+        {ids.map((id) => {
+          const name =
+            departments.find((d) => d.id === id)?.name ??
+            `Inactive department #${id}`;
+          return (
+            <button
+              type="button"
+              className="rounded-full bg-secondary px-2 py-1 text-xs text-secondary-foreground hover:bg-muted"
+              key={id}
+              aria-label={`Remove ${name}`}
+              disabled={disabled}
+              onClick={() => remove(id)}
+            >
+              {name} ×
+            </button>
+          );
+        })}
+      </div>
+      <details
+        className="rounded-md border text-sm"
+        onToggle={(e) => {
+          if (!e.currentTarget.open) setSearch("");
+        }}
+      >
+        <summary className="cursor-pointer px-3 py-2">
+          Select departments ({ids.length})
+        </summary>
+        <div className="space-y-2 border-t p-2">
+          <Input
+            aria-label="Search departments"
+            placeholder="Search departments…"
+            value={search}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.preventDefault();
+            }}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <div
+            className="max-h-44 overflow-y-auto"
+            role="group"
+            aria-label="Department assignment"
+          >
+            {matches.map((d) => (
+              <label
+                className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 hover:bg-muted"
+                key={d.id}
+              >
+                <Checkbox
+                  checked={ids.includes(d.id)}
+                  disabled={disabled}
+                  onCheckedChange={(v) =>
+                    v === true
+                      ? onChange([...ids, d.id].sort((a, b) => a - b))
+                      : remove(d.id)
+                  }
+                />
+                {d.name}
+              </label>
+            ))}
+            {!matches.length && (
+              <p className="p-2 text-muted-foreground">
+                No matching departments
+              </p>
+            )}
+          </div>
+        </div>
+      </details>
+    </div>
   );
 }

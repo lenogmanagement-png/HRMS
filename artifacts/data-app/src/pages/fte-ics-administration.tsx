@@ -48,6 +48,22 @@ export default function FteIcsAdministration({
           FTE &amp; ICS Payroll Document Review &amp; Approval
         </p>
       </header>
+      {roles.length > 0 &&
+        (workflow?.workspaceReady ? (
+          <a
+            className="inline-flex rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
+            href="/api/fte-ics/launch"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Open payroll workspace ↗
+          </a>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            The secure payroll workspace has not been configured for this
+            environment.
+          </p>
+        ))}
       <Card>
         <CardContent className="p-6 text-sm">
           <h2 className="font-medium">Your workflow permissions</h2>

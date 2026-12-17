@@ -1,15 +1,18 @@
+import { createHash, randomBytes } from "node:crypto";
 import { confidentialAccess } from "../middlewares/confidentialAccess";
 import { Router, type IRouter } from "express";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql, inArray } from "drizzle-orm";
 import { z } from "zod/v4";
 import {
   db,
   fteAudit,
+  fteHodDepartments,
   ftePermissions,
   hrmsDepartmentsTable as departments,
   usersTable,
 } from "@workspace/db";
 import {
+  SESSION_COOKIE_NAME,
   requireSuperAdmin,
   isMutatingMethod,
   VIEW_ONLY_ERROR,
@@ -54,12 +57,14 @@ const settings = z
     initiator: z.boolean(),
     hod: z.boolean(),
     ceo: z.boolean(),
-    departmentId: z.number().int().positive().max(2147483647).nullable(),
+    departmentIds: z
+      .array(z.number().int().positive().max(2147483647))
+      .refine((ids) => new Set(ids).size === ids.length),
     revision: z.number().int().nonnegative(),
   })
   .refine(
     (g) =>
-      g.hod === (g.departmentId !== null) &&
+      g.hod === g.departmentIds.length > 0 &&
       (g.mode !== "none" || !(g.initiator || g.ceo || g.hod)),
   );
 
@@ -67,7 +72,17 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 async function loadGrant(userId: number, tx?: Tx): Promise<Grant> {
   const query = (tx ?? db)
-    .select()
+    .select({
+      userId: ftePermissions.userId,
+      mode: ftePermissions.mode,
+      revision: ftePermissions.revision,
+      initiator: ftePermissions.initiator,
+      hod: ftePermissions.hod,
+      ceo: ftePermissions.ceo,
+      departmentIds: sql<
+        number[]
+      >`ARRAY(SELECT d.department_id FROM public.fte_ics_hod_departments d WHERE d.user_id = fte_ics_permissions.user_id ORDER BY d.department_id)`,
+    })
     .from(ftePermissions)
     .where(eq(ftePermissions.userId, userId));
   const [grant] = await (tx ? query.for("share") : query);
@@ -78,7 +93,7 @@ async function loadGrant(userId: number, tx?: Tx): Promise<Grant> {
       initiator: false,
       hod: false,
       ceo: false,
-      departmentId: null,
+      departmentIds: [],
       revision: 0,
     }
   );
@@ -175,21 +190,30 @@ router.put(adminPath, requireSuperAdmin, async (req, res) => {
     const before = await loadGrant(subjectId, tx);
     if (revision !== before.revision)
       return { error: "Access has changed. Reopen this profile.", status: 409 };
-    if (values.departmentId !== null) {
-      const [active] = await tx
+    const { departmentIds, ...roles } = values;
+    if (departmentIds.length) {
+      const active = await tx
         .select({ id: departments.id })
         .from(departments)
         .where(
           and(
-            eq(departments.id, values.departmentId),
+            inArray(departments.id, departmentIds),
             eq(departments.active, 1),
           ),
         )
         .for("share");
-      if (!active)
+      if (active.length !== departmentIds.length)
         return { error: "Select an active department.", status: 400 };
     }
-    const update = { ...values, revision: revision + 1 };
+    // The compatibility trigger writes the first selection for legacy readers.
+    await tx
+      .delete(fteHodDepartments)
+      .where(eq(fteHodDepartments.userId, subjectId));
+    const update = {
+      ...roles,
+      departmentId: departmentIds[0] ?? null,
+      revision: revision + 1,
+    };
     const [saved] = await tx
       .insert(ftePermissions)
       .values({ userId: subjectId, ...update })
@@ -197,7 +221,15 @@ router.put(adminPath, requireSuperAdmin, async (req, res) => {
       .returning();
     if (!saved || saved.userId !== subjectId)
       throw new Error("Permission update failed");
-    const { userId, ...after } = saved;
+    if (departmentIds.length > 1)
+      await tx
+        .insert(fteHodDepartments)
+        .values(
+          departmentIds
+            .slice(1)
+            .map((departmentId) => ({ userId: subjectId, departmentId })),
+        );
+    const { userId, ...after } = await loadGrant(subjectId, tx);
     await tx.insert(fteAudit).values({
       actorId,
       subjectId,
@@ -223,24 +255,55 @@ router.use("/fte-ics", async (req, res, next) => {
   res.locals.grant = grant;
   next();
 });
+// The HRMS process issues a one-use handoff. Only the independent
+// workspace can redeem it, using the same person's enrolled certificate.
+function workspaceOrigin() {
+  const origin = process.env.FTE_WORKSPACE_ORIGIN;
+  if (!origin || !URL.canParse(origin)) return null;
+  const url = new URL(origin);
+  return url.protocol === "https:" && url.origin === origin ? origin : null;
+}
+
+router.get("/fte-ics/launch", async (req, res) => {
+  const origin = workspaceOrigin();
+  const session = req.cookies?.[SESSION_COOKIE_NAME];
+  const grant: Grant = res.locals.grant;
+  if (!session || !(grant.initiator || grant.hod || grant.ceo))
+    return void res.sendStatus(403);
+  if (!origin) return void res.sendStatus(503);
+  const token = randomBytes(32).toString("base64url");
+  const hash = (value: string) =>
+    createHash("sha256").update(value).digest("hex");
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`INSERT INTO public.fte_ics_launch(digest,actor,session_digest)
+        VALUES(${hash(token)},${grant.userId},${hash(session)})`);
+    await tx
+      .insert(fteAudit)
+      .values({ actorId: grant.userId, event: "workspace.launch" });
+  });
+  res.set("Referrer-Policy", "no-referrer");
+  res.redirect(303, origin + "/workspace#" + token);
+});
 router.get("/fte-ics/session", async (req, res) => {
   const grant: Grant = res.locals.grant;
   await db
     .insert(fteAudit)
     .values({ actorId: grant.userId, event: "module.open" });
-  const [department] =
-    grant.hod && grant.departmentId
+  const assigned =
+    grant.hod && grant.departmentIds.length
       ? await db
           .select({ name: departments.name })
           .from(departments)
-          .where(eq(departments.id, grant.departmentId))
+          .where(inArray(departments.id, grant.departmentIds))
+          .orderBy(departments.name)
       : [];
   res.json({
     mode: grant.mode,
     workflow: {
+      workspaceReady: !!workspaceOrigin(),
       initiator: grant.initiator,
       canCreate: permitted(grant, "create"),
-      reviewerDepartment: department?.name ?? null,
+      reviewerDepartment: assigned.map((d) => d.name).join(", ") || null,
       ceo: grant.ceo,
     },
   });
