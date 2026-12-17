@@ -153,14 +153,14 @@ function FteFallback() {
   return allowed ? <Redirect to={FTE_PATH} /> : <NotFound />;
 }
 
-function FteRoute() {
+function FteRoute({testOnly = false}: {testOnly?: boolean}) {
   const { loading, allowed, mode, workflow, unavailable } = useFteAccess(true);
   if (loading) return <PageLoading />;
   if (unavailable) return <FteUnavailable />;
   if (!allowed) return <NotFound />;
   return (
     <FteScope canWrite={mode === "edit"}>
-      <FteIcsAdministration workflow={workflow} />
+      <FteIcsAdministration workflow={workflow} testOnly={testOnly} />
     </FteScope>
   );
 }
@@ -233,7 +233,7 @@ function AuthenticatedRouter() {
           <Route path="/hr-administration/fte-ics">
             <Redirect to={FTE_PATH} replace />
           </Route>
-          <Route path="/fte-ics/preview"><FteRoute /></Route>
+          <Route path="/fte-ics/preview"><FteRoute testOnly /></Route>
           <Route path={FTE_PATH}>
             <FteRoute />
           </Route>

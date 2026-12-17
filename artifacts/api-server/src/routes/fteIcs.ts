@@ -343,7 +343,7 @@ router.get("/fte-ics/session", async (req, res) => {
       workspaceReady: !!configuration.origin,
       workspaceIssues: configuration.reasons,
       developmentUrl:
-        !configuration.origin && (grant.initiator || grant.hod || grant.ceo)
+        (grant.initiator || grant.hod || grant.ceo)
           ? developmentLink()
           : undefined,
       initiator: grant.initiator,

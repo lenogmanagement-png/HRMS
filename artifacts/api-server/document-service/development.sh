@@ -64,11 +64,21 @@ SQL
   touch schema-ready
 fi
 psql -Xq -v ON_ERROR_STOP=1 -f "$base/document-service/workflow.sql"
+# Additional synthetic signers allow routing choices without changing any existing grant.
+psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+INSERT INTO users VALUES (9,'approved','user','Test','Finance HOD','test9@example.invalid'),
+ (10,'approved','user','Test','Deputy CEO','test10@example.invalid') ON CONFLICT DO NOTHING;
+INSERT INTO sessions SELECT id,'session'||id,now()+interval '1 hour',now() FROM users WHERE id IN (9,10) ON CONFLICT DO NOTHING;
+INSERT INTO fte_ics_permissions(user_id,access_mode,initiator,hod,ceo,department_id)
+VALUES(9,'edit',false,true,false,1),(10,'edit',false,false,true,NULL) ON CONFLICT DO NOTHING;
+COMMIT;
+SQL
 # Issue independent test-only TLS identities on every start. The Transit key persists.
 (
  cd "$keys"
  openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -addext "keyUsage=critical,keyCertSign,cRLSign" -subj /CN=PayrollTestCA -keyout ca.key -out ca.pem 2>/dev/null
- for name in server 1 2 3 4 6 7 8; do
+ for name in server 1 2 3 4 6 7 8 9 10; do
    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$name" -keyout "$name.key" -out "$name.csr" 2>/dev/null
    echo 'extendedKeyUsage=clientAuth' >ext
    if [[ $name == server ]]; then printf 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' >ext; fi

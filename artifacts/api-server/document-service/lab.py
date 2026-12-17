@@ -22,7 +22,7 @@ def sql(statement):
 
 if sql("SHOW data_directory") != str(cluster/"pg"):
     sys.exit(80)
-roles = {"2":"initiator","3":"hod","4":"ceo","6":"hod"}
+roles = {"2":"initiator","3":"hod","4":"ceo","6":"hod","9":"hod","10":"ceo"}
 registry = {}
 contexts = {}
 for actor,role in {**roles,"1":"initiator","7":"initiator","8":"hod"}.items():

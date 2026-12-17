@@ -7,6 +7,7 @@ import {
   type Summary,
 } from "../../lib/fteIcsPolicy";
 import { Denied, summary } from "../access";
+import { notification } from "./mail";
 import { capture, Invalid } from "./pdf";
 import {
   readFileBytes,
@@ -167,8 +168,11 @@ async function dashboard(ctx: Ctx, month: string) {
   }
   const visibleCycles = result;
   const { rows: notices } = await db.query(
-    `SELECT n.event,n.created_at,c.month,n.summary_id,n.cycle_id FROM fte_private.notices n JOIN fte_private.cycles c ON c.id=n.cycle_id WHERE n.recipient=$1 ORDER BY n.id DESC LIMIT 100`,
-    [g.userId],
+    `SELECT n.event,n.created_at,c.month,n.summary_id,n.cycle_id,q.sent_at,q.due
+     FROM fte_private.notices n JOIN fte_private.cycles c ON c.id=n.cycle_id
+     LEFT JOIN fte_private.mail_queue q ON q.notice=n.id
+     WHERE n.recipient=$1 AND c.month=$2 ORDER BY n.id DESC LIMIT 100`,
+    [g.userId, month],
   );
   const { rows: costing } = g.initiator
     ? await db.query(
@@ -201,7 +205,18 @@ async function dashboard(ctx: Ctx, month: string) {
             (!n.summary_id || c.items.some((i) => i.id === n.summary_id)),
         ),
       )
-      .slice(0, 12),
+      .slice(0, 12)
+      .map(({ sent_at, due, ...notice }) =>
+        process.env.FTE_TEST_CLUSTER === "disposable"
+          ? {
+              ...notice,
+              email: sent_at
+                ? { ...notification(notice.event), at: sent_at }
+                : null,
+              queued: !!due,
+            }
+          : notice,
+      ),
     costing,
   };
 }

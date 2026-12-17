@@ -47,6 +47,10 @@ export default function FtePreview({
 }: {
   embedded?: boolean;
 }) {
+  const month = new URLSearchParams(location.search).get("month") || "";
+  const source = /^20\d{2}-(0[1-9]|1[0-2])$/.test(month)
+    ? "/fte-lab/?month=" + month
+    : "/fte-lab/";
   const frame = useRef<HTMLIFrameElement>(null);
   const [attempt, setAttempt] = useState(0);
   const [phase, setPhase] = useState<
@@ -199,7 +203,7 @@ export default function FtePreview({
           title="Payroll Review & Approval"
           className="w-full h-[85vh] border-0"
           hidden={phase !== "ready"}
-          src="/fte-lab/"
+          src={source}
         />
       )}
     </main>

@@ -10,7 +10,7 @@ const events = new Set([
   "Batch approved",
 ]);
 
-function notification(event: string) {
+export function notification(event: string) {
   if (event === "Pending CEO approval")
     event = "A monthly batch was submitted for CEO approval";
   if (event === "Pending HOD review")

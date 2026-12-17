@@ -36,12 +36,35 @@ try {
     await f.locator("aside select").selectOption(id);
     await f.locator("nav h2").getByText(title).waitFor();
   };
+  const mail = async (event) => {
+    const message = f.locator("#test-mail div").filter({ hasText: event });
+    for (let i = 0; i < 10; i++) {
+      if (
+        (await message.textContent({ timeout: 3000 })).includes(
+          "Captured locally",
+        )
+      )
+        break;
+      await p.waitForTimeout(500);
+      await act("refresh");
+      await wait();
+    }
+    await click("#test-mail summary");
+    const body = await message.innerText();
+    assert.match(body, /Captured locally/);
+    assert.match(body, /Sign in/);
+    assert.doesNotMatch(body, /1,234|%PDF/);
+    await click("#test-mail summary");
+    console.log("PASS local email", event);
+  };
   try {
     const month = process.env.FTE_TEST_MONTH || "2098-04";
     await f.locator("#month").fill(month);
     await wait();
     await click("details.create summary");
     await f.locator("#department").selectOption("1");
+    await f.locator("#ceo").selectOption("10");
+    await f.locator("#hod").selectOption("9");
     for (const id of ["2", "3", "4"])
       await f.locator('fieldset input[value="' + id + '"]').uncheck();
     await act("create");
@@ -63,7 +86,8 @@ try {
     await act("submit");
     await wait();
     console.log("submitted");
-    await role("3", "HOD Review Inbox");
+    await role("9", "HOD Review Inbox");
+    await mail("Pending HOD review");
     await f
       .locator("tr")
       .filter({ hasText: month })
@@ -74,7 +98,8 @@ try {
     await act("forward");
     await wait();
     console.log("reviewed");
-    await role("4", "CEO Approval");
+    await role("10", "CEO Approval");
+    await mail("Pending CEO approval");
     await click("[data-open]");
     await pdf("preview");
     await act("sign");
@@ -89,6 +114,10 @@ try {
     await click("#close");
     await click('[data-tab="tracker"]');
     assert.match(await f.locator("tbody").innerText(), /APPROVED/);
+    await role("2", "Payroll Submissions");
+    await mail("Batch approved");
+    await role("9", "HOD Review Inbox");
+    await mail("Batch approved");
     console.log(
       "PASS synthetic import, extraction, signatures, archive, audit and tracker",
     );

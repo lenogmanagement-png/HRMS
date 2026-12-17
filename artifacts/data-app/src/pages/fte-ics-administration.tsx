@@ -7,17 +7,46 @@ const TestWorkspace = import.meta.env.DEV
 
 export default function FteIcsAdministration({
   workflow,
+  testOnly = false,
 }: {
+  testOnly?: boolean;
   workflow?: FteWorkflow;
 }) {
   const assigned =
     workflow?.initiator || workflow?.reviewerDepartment || workflow?.ceo;
-  const launch = !TestWorkspace && !!assigned && workflow?.workspaceReady;
+  const launch =
+    !testOnly && !TestWorkspace && !!assigned && workflow?.workspaceReady;
+  const preview = assigned && workflow?.developmentUrl;
   useEffect(() => {
+    if (testOnly && preview && window.self === window.top) {
+      window.location.replace(preview);
+      return;
+    }
     // The certificate-bound workspace must be top-level on its own origin.
     if (launch && window.self === window.top)
       window.location.replace("/api/fte-ics/launch");
-  }, [launch]);
+  }, [launch, preview, testOnly]);
+  if (testOnly && !TestWorkspace)
+    return (
+      <main className="space-y-4 p-6">
+        <h1 className="text-xl font-semibold">Payroll test workspace</h1>
+        {preview ? (
+          <a
+            href={preview}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-block rounded bg-primary px-4 py-2 text-primary-foreground"
+          >
+            Open dummy payroll dashboard ↗
+          </a>
+        ) : (
+          <p role="alert">
+            The test link requires a workflow role and a configured Replit
+            development origin.
+          </p>
+        )}
+      </main>
+    );
   if (!launch && TestWorkspace)
     return (
       <Suspense fallback={<p>Loading payroll…</p>}>

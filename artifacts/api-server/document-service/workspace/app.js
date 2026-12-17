@@ -342,6 +342,18 @@ function draw() {
        `<option value="${k}" ${k === filter ? "selected" : ""}>${v}</option>`,
    )
    .join("")}</select></label>${btn("refresh", "Refresh")}</div>
+ ${
+   lab
+     ? `<details id="test-mail"><summary>Test email inbox · ${state.notices.length}</summary>
+ <p class="muted">Messages for this account and payroll month stay in the test service. Select Refresh to check queued messages.</p>
+ ${state.notices
+   .map(
+     (n) => `<div><strong>${escapeText(n.event)}</strong>
+ ${n.email ? `<p>Captured locally · ${date(n.email.at)}</p><p>${escapeText(n.email.subject)}</p><p>${escapeText(n.email.text)}</p>` : n.queued ? "Queued" : "Skipped"}</div>`,
+   )
+   .join("")}</details>`
+     : ""
+ }
  ${state.notices.length ? `<details><summary>Notifications · ${escapeText(state.notices[0].event)}</summary>${state.notices.map((n) => `<p>${date(n.created_at)} · ${escapeText(n.event)} ${n.summary_id || ""}</p>`).join("")}</details>` : ""}
  ${tab === "work" ? creation(state.cycles[0]) : ""}
  ${tab === "tracker" ? tracker(pairs) : state.cycles.map(cycle).join("") || "<section>No matching records for this month.</section>"}
@@ -593,7 +605,7 @@ run(async () => {
     if (/^20\d{2}-(0[1-9]|1[0-2])$/.test(requested)) month = requested;
     key = (await lab.request("start", {})).key;
     await refresh();
-    parent.postMessage("fte-lab-ready",location.origin);
+    parent.postMessage("fte-lab-ready", location.origin);
     return;
   }
   const code = location.hash.slice(1);

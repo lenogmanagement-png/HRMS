@@ -18,7 +18,9 @@ try {
   });
   await page.goto(origin + "/fte-ics/preview");
   const f = page.frameLocator("iframe");
-  await f.locator("aside select").selectOption("4");
+  await f
+    .locator("aside select")
+    .selectOption(process.env.FTE_TEST_CEO || "10");
   await f.locator("nav h2").getByText("CEO Approval").waitFor();
   await f.locator("#month").fill(month);
   await f.locator("[data-open]").first().waitFor();

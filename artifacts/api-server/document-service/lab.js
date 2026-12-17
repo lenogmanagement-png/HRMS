@@ -3,7 +3,9 @@ const testActors = {
   2: "Payroll Initiator",
   3: "HOD · Finance, Engineering, Operations",
   6: "HOD · Sales",
-  4: "CEO Approver",
+  4: "CEO Approver · Test CEO",
+  9: "HOD · Test Finance HOD",
+  10: "CEO Approver · Test Deputy CEO",
 };
 const actorId = new URLSearchParams(location.search).get("actor") || "2";
 const banner = document.createElement("aside");
