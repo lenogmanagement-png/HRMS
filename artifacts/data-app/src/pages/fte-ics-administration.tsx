@@ -1,5 +1,7 @@
 import { useEffect, lazy, Suspense } from "react";
 import type { FteWorkflow } from "@/lib/auth-api";
+import { Button } from "@/components/ui/button";
+import { FteNotice, FtePage } from "@/components/fte-page";
 
 const TestWorkspace = import.meta.env.DEV
   ? lazy(() => import("./fte-preview"))
@@ -28,64 +30,64 @@ export default function FteIcsAdministration({
   }, [launch, preview, testOnly]);
   if (testOnly && !TestWorkspace)
     return (
-      <main className="space-y-4 p-6">
-        <h1 className="text-xl font-semibold">Payroll test workspace</h1>
-        {preview ? (
-          <a
-            href={preview}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-block rounded bg-primary px-4 py-2 text-primary-foreground"
-          >
-            Open dummy payroll dashboard ↗
-          </a>
-        ) : (
-          <p role="alert">
-            The test link requires a workflow role and a configured Replit
-            development origin.
-          </p>
-        )}
-      </main>
+      <FtePage title="Payroll test workspace">
+        <FteNotice role={preview ? "status" : "alert"}>
+          {preview ? (
+            <Button asChild>
+              <a href={preview} target="_blank" rel="noopener noreferrer">
+                Open dummy payroll dashboard ↗
+              </a>
+            </Button>
+          ) : (
+            <p>
+              The test link requires a workflow role and a configured Replit
+              development origin.
+            </p>
+          )}
+        </FteNotice>
+      </FtePage>
     );
   if (!launch && TestWorkspace)
     return (
-      <Suspense fallback={<p>Loading payroll…</p>}>
+      <Suspense
+        fallback={<p className="p-8 text-muted-foreground">Loading payroll…</p>}
+      >
         <TestWorkspace embedded />
       </Suspense>
     );
   return (
-    <main className="space-y-4 p-6">
-      <h1 className="text-xl font-semibold">Payroll Review &amp; Approval</h1>
+    <FtePage>
       {launch ? (
-        <a
-          href="/api/fte-ics/launch"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-block rounded bg-primary px-4 py-2 text-primary-foreground"
-        >
-          Open secure payroll dashboard ↗
-        </a>
+        <FteNotice title="Secure payroll dashboard">
+          <p className="text-muted-foreground">
+            Payroll documents open in the separate secure workspace.
+          </p>
+          <Button asChild>
+            <a
+              href="/api/fte-ics/launch"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open secure payroll dashboard ↗
+            </a>
+          </Button>
+        </FteNotice>
+      ) : assigned ? (
+        <FteNotice title="Production payroll is locked">
+          <ul role="alert" className="list-disc pl-5 space-y-1">
+            {(workflow?.workspaceIssues?.length
+              ? workflow.workspaceIssues
+              : ["The production workspace has not been verified."]
+            ).map((issue) => (
+              <li key={issue}>{issue}</li>
+            ))}
+          </ul>
+        </FteNotice>
       ) : (
-        <section className="space-y-4">
-          {assigned ? (
-            <>
-              <h2 className="font-medium">Production payroll is locked</h2>
-              <ul role="alert" className="list-disc pl-5 text-sm">
-                {(workflow?.workspaceIssues?.length
-                  ? workflow.workspaceIssues
-                  : ["The production workspace has not been verified."]
-                ).map((issue) => (
-                  <li key={issue}>{issue}</li>
-                ))}
-              </ul>
-            </>
-          ) : (
-            <p role="alert">
-              A payroll workflow role is required. Contact your administrator.
-            </p>
-          )}
-        </section>
+        <FteNotice role="alert">
+          <p>A payroll workflow role is required. Contact your administrator.</p>
+        </FteNotice>
       )}
-    </main>
+    </FtePage>
   );
 }

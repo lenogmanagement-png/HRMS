@@ -165,6 +165,13 @@ function FteRoute({testOnly = false}: {testOnly?: boolean}) {
   );
 }
 
+// Development only: the synthetic test workspace, inside the normal layout so
+// the sidebar stays. Open to any signed-in tester, as the sidebar link is.
+function FteTestRoute() {
+  if (!FtePreview) return <FteRoute testOnly />;
+  return <FtePreview embedded />;
+}
+
 function PageLoading() {
   return <div className="p-8 text-muted-foreground">Loading…</div>;
 }
@@ -233,7 +240,9 @@ function AuthenticatedRouter() {
           <Route path="/hr-administration/fte-ics">
             <Redirect to={FTE_PATH} replace />
           </Route>
-          <Route path="/fte-ics/preview"><FteRoute testOnly /></Route>
+          <Route path="/fte-ics/preview">
+            <FteTestRoute />
+          </Route>
           <Route path={FTE_PATH}>
             <FteRoute />
           </Route>
@@ -287,8 +296,6 @@ function RootRouter() {
   const [preview] = useRoute("/fte-ics/preview");
   const { status } = useAuth();
 
-  if (preview && FtePreview) return <Suspense fallback={<PageLoading />}><FtePreview /></Suspense>;
-
   if (status === "checking") {
     return (
       <div className="min-h-screen flex items-center justify-center text-muted-foreground">
@@ -296,6 +303,15 @@ function RootRouter() {
       </div>
     );
   }
+
+  // Signed out, the test link on the sign-in page opens the test workspace on
+  // its own. Signed in, AuthenticatedRouter shows it inside the layout.
+  if (preview && FtePreview && status !== "signed-in")
+    return (
+      <Suspense fallback={<PageLoading />}>
+        <FtePreview />
+      </Suspense>
+    );
 
   return status === "signed-in" ? <AuthenticatedRouter /> : <PublicRouter />;
 }

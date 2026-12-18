@@ -1,6 +1,7 @@
 import { Link } from "wouter";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { FteNotice, FtePage } from "@/components/fte-page";
 
 const reasons: Record<string, string> = {
   check_75: "The development database location could not be verified.",
@@ -129,29 +130,21 @@ export default function FtePreview({
       window.removeEventListener("message", receive);
     };
   }, [attempt]);
-  return (
-    <main className="w-full">
-      {!embedded && (
-        <div className="p-3">
-          <Link href="/" className="text-sm underline">
-            ← Back to app
-          </Link>
-        </div>
-      )}
-      <h1 className="px-5 py-3 text-xl font-semibold">
-        FTE &amp; ICS Administration · Payroll Review &amp; Approval
-      </h1>
+  const page = (
+    <FtePage
+      description="Test workspace for FTE and ICS payroll review and approval. Synthetic reports only."
+    >
       {phase !== "ready" && (
-        <div className="space-y-5 px-5 py-3">
+        <div className="space-y-5">
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
             {cards.map((title) => (
               <div
                 key={title}
-                className="rounded-lg border bg-card p-4 text-sm"
+                className="rounded-lg border border-card-border bg-card p-4 text-sm"
               >
-                {title}
+                <span className="text-muted-foreground">{title}</span>
                 <div
-                  className="mt-2 text-xl text-muted-foreground"
+                  className="mt-2 text-xl font-semibold text-muted-foreground"
                   aria-label="Unavailable"
                 >
                   —
@@ -170,19 +163,18 @@ export default function FtePreview({
               </Button>
             ))}
           </div>
-          <section
+          <FteNotice
             role={phase === "failed" ? "alert" : "status"}
-            className="space-y-3 rounded-lg border p-5"
-          >
-            <h2 className="font-semibold">
-              {phase === "failed"
+            title={
+              phase === "failed"
                 ? "Payroll test service unavailable"
                 : phase === "opening"
                   ? "Opening the test dashboard…"
-                  : "Connecting to the payroll test service…"}
-            </h2>
+                  : "Connecting to the payroll test service…"
+            }
+          >
             {phase !== "opening" && <p>{reasons[reason]}</p>}
-            <p className="text-sm text-muted-foreground">
+            <p className="text-muted-foreground">
               Document actions are locked. This workspace accepts synthetic
               reports only.
             </p>
@@ -197,7 +189,7 @@ export default function FtePreview({
                 Retry Connection
               </Button>
             )}
-          </section>
+          </FteNotice>
         </div>
       )}
       {(phase === "ready" || phase === "opening") && (
@@ -205,11 +197,24 @@ export default function FtePreview({
           ref={frame}
           key={attempt}
           title="Payroll Review & Approval"
-          className="w-full h-[85vh] border-0"
+          className="block w-full h-[calc(100vh-10rem)] min-h-[560px] border-0 bg-transparent"
           hidden={phase !== "ready"}
           src={source}
         />
       )}
+    </FtePage>
+  );
+  // Signed in, the page sits inside the HRMS layout with its sidebar. Signed
+  // out (the test link on the sign-in page) it stands alone on the canvas.
+  if (embedded) return page;
+  return (
+    <main className="min-h-screen bg-background text-foreground">
+      <div className="mx-auto max-w-[1720px] px-5 pt-4 sm:px-6">
+        <Link href="/" className="text-sm text-primary hover:underline">
+          ← Back to sign in
+        </Link>
+      </div>
+      {page}
     </main>
   );
 }
