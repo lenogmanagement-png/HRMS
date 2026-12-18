@@ -14,7 +14,8 @@
     "./payroll-storage": "./src/payroll-storage.ts",
     "./external-manpower": "./src/external-manpower.ts",
     "./ecs-payroll": "./src/ecs-payroll.ts",
-    "./ecs-sop": "./src/ecs-sop.ts"
+    "./ecs-sop": "./src/ecs-sop.ts",
+    "./fte-ics": "./src/fte-ics.ts"
   },
   "scripts": {
     "push": "drizzle-kit push --config ./drizzle.config.ts",

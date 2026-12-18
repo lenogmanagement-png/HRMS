@@ -6,7 +6,7 @@ import { FileSignature } from "lucide-react";
 // label, the title with its icon, one line of description, then the content.
 export function FtePage({
   title = "Payroll Review & Approval",
-  description = "Payroll document review and approval for Fixed-Term Employees and Internal Contract Staff.",
+  description = "HR uploads each department's Infotech payroll Excel, the department reviewer signs it, and the CEO approves each company's monthly report.",
   actions,
   children,
 }: {

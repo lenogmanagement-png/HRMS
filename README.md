@@ -288,6 +288,10 @@ When a worker has both Basic and OT forwarded for a month, the combined figures 
 
 Run `node scripts/ecs-sop.integration.mjs` after `pnpm build` for the disposable PostgreSQL checks of this flow (fake ODOS included).
 
+### FTE & ICS Payroll Review & Approval
+
+Before publishing, set the `FTE_ICS_FILE_KEY` secret and run `lib/db/migrations/20261218_fte_ics_payroll.sql` in both SQL consoles. HR uploads each department's Infotech Excel per company and month, one reviewer per department signs, and the CEO signs one report per company. See [docs/FTE_ICS_PAYROLL.md](docs/FTE_ICS_PAYROLL.md).
+
 ### ODOS contract names for document submissions
 
 Run `node scripts/migrate-external-manpower.mjs`, then

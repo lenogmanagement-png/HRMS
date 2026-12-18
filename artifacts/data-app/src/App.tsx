@@ -153,23 +153,16 @@ function FteFallback() {
   return allowed ? <Redirect to={FTE_PATH} /> : <NotFound />;
 }
 
-function FteRoute({testOnly = false}: {testOnly?: boolean}) {
+function FteRoute() {
   const { loading, allowed, mode, workflow, unavailable } = useFteAccess(true);
   if (loading) return <PageLoading />;
   if (unavailable) return <FteUnavailable />;
-  if (!allowed) return <NotFound />;
+  if (!allowed || !workflow) return <NotFound />;
   return (
     <FteScope canWrite={mode === "edit"}>
-      <FteIcsAdministration workflow={workflow} testOnly={testOnly} />
+      <FteIcsAdministration workflow={workflow} canWrite={mode === "edit"} />
     </FteScope>
   );
-}
-
-// Development only: the synthetic test workspace, inside the normal layout so
-// the sidebar stays. Open to any signed-in tester, as the sidebar link is.
-function FteTestRoute() {
-  if (!FtePreview) return <FteRoute testOnly />;
-  return <FtePreview embedded />;
 }
 
 function PageLoading() {
@@ -240,10 +233,7 @@ function AuthenticatedRouter() {
           <Route path="/hr-administration/fte-ics">
             <Redirect to={FTE_PATH} replace />
           </Route>
-          <Route path="/fte-ics/preview">
-            <FteTestRoute />
-          </Route>
-          <Route path={FTE_PATH}>
+          <Route path={FTE_PATH} nest>
             <FteRoute />
           </Route>
           <Route path="/hr-administration/independant-contractor-payroll">
@@ -290,10 +280,7 @@ function AuthenticatedRouter() {
   );
 }
 
-const FtePreview = import.meta.env.DEV ? lazy(() => import("@/pages/fte-preview")) : null;
-
 function RootRouter() {
-  const [preview] = useRoute("/fte-ics/preview");
   const { status } = useAuth();
 
   if (status === "checking") {
@@ -303,15 +290,6 @@ function RootRouter() {
       </div>
     );
   }
-
-  // Signed out, the test link on the sign-in page opens the test workspace on
-  // its own. Signed in, AuthenticatedRouter shows it inside the layout.
-  if (preview && FtePreview && status !== "signed-in")
-    return (
-      <Suspense fallback={<PageLoading />}>
-        <FtePreview />
-      </Suspense>
-    );
 
   return status === "signed-in" ? <AuthenticatedRouter /> : <PublicRouter />;
 }
