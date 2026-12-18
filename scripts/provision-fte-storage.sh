@@ -30,7 +30,7 @@ GRANT CREATE ON DATABASE :"target_db" TO fte_owner;
 GRANT USAGE,CREATE ON SCHEMA public TO fte_owner;
 GRANT USAGE ON SCHEMA public TO fte_workflow,fte_launcher;
 GRANT SELECT ON public.fte_ics_permissions,public.fte_ics_hod_departments TO fte_owner;
-GRANT SELECT(id,status,first_name,last_name,position,email) ON public.users TO fte_owner;
+GRANT SELECT(id,status,first_name,last_name,position) ON public.users TO fte_owner;
 GRANT SELECT(id,name,active) ON public.hrms_departments TO fte_owner;
 GRANT SELECT(user_id,token,expires_at,last_active_at) ON public.sessions TO fte_owner;
 SET LOCAL ROLE fte_owner;

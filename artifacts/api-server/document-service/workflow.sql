@@ -101,29 +101,10 @@ CREATE TABLE IF NOT EXISTS verifications(
  FOREIGN KEY(summary_id,version) REFERENCES forms(id,version)
 );
 GRANT INSERT ON verifications TO fte_workflow;
--- Only new notifications enter the outbox. Never replay historical notices on upgrade.
+-- Preserve historical outbox records. New notices stay in the workspace.
 CREATE TABLE IF NOT EXISTS mail_queue(
  notice bigint PRIMARY KEY REFERENCES notices(id), attempts integer NOT NULL DEFAULT 0,
  due timestamptz DEFAULT clock_timestamp(), sent_at timestamptz
 );
-CREATE OR REPLACE FUNCTION enqueue_notice() RETURNS trigger LANGUAGE plpgsql
- SECURITY DEFINER SET search_path=pg_catalog,fte_private AS $$
-BEGIN
- INSERT INTO fte_private.mail_queue(notice) VALUES(NEW.id);
- RETURN NEW;
-END $$;
-CREATE OR REPLACE TRIGGER queue_notice AFTER INSERT ON notices
- FOR EACH ROW EXECUTE FUNCTION enqueue_notice();
-CREATE OR REPLACE VIEW notification_targets AS
- SELECT n.id,u.email,n.event,c.company,c.month,coalesce(n.summary_id,c.batch) AS reference,
- (SELECT details->>'department' FROM forms WHERE id=n.summary_id AND current_version) AS department FROM notices n JOIN public.users u ON u.id=n.recipient
- JOIN eligibility e ON e."userId"=n.recipient JOIN cycles c ON c.id=n.cycle_id
- WHERE (e.initiator AND c.owner_id=n.recipient)
- OR (e.ceo AND c.approver=n.recipient AND c.batch IS NOT NULL)
- OR (e.hod AND EXISTS(SELECT 1 FROM forms f JOIN summaries s USING(id,version)
- WHERE f.cycle_id=c.id AND f.current_version AND f.department=ANY(e."departmentIds")
- AND (n.summary_id IS NULL OR n.summary_id=f.id)
- AND s.state->>'reviewerId'=n.recipient::text));
-GRANT SELECT ON notification_targets,mail_queue TO fte_workflow;
-GRANT UPDATE(attempts,due,sent_at) ON mail_queue TO fte_workflow;
+DROP TRIGGER IF EXISTS queue_notice ON notices;
 COMMIT;

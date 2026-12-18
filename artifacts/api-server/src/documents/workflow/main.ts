@@ -1,5 +1,4 @@
 import { releaseApproved } from "../../lib/fteRelease";
-import { startMail } from "./mail";
 import { readFileSync } from "node:fs";
 import { pool } from "@workspace/db";
 import { workspaceServer } from "./server";
@@ -62,8 +61,12 @@ async function start() {
     !(await open(keys, await seal(keys, probe, binding), binding)).equals(probe)
   )
     throw Error("Encryption preflight failed");
-  await pool.query("SELECT * FROM fte_private.notification_targets LIMIT 0");
-  startMail(disposable);
+  const { rows: [mail] } = await pool.query(
+    `SELECT EXISTS (SELECT 1 FROM pg_trigger
+      WHERE tgrelid='fte_private.notices'::regclass
+      AND tgname='queue_notice' AND tgenabled <> 'D') AS enabled`,
+  );
+  if (mail.enabled) throw Error("Apply pause-email.sql before starting payroll");
   const server = workspaceServer(
     {
       cert: read("FTE_TLS_CERT"),

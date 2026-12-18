@@ -36,26 +36,8 @@ try {
     await f.locator("aside select").selectOption(id);
     await f.locator("nav h2").getByText(title).waitFor();
   };
-  const mail = async (event) => {
-    const message = f.locator("#test-mail div").filter({ hasText: event });
-    for (let i = 0; i < 10; i++) {
-      if (
-        (await message.textContent({ timeout: 3000 })).includes(
-          "Captured locally",
-        )
-      )
-        break;
-      await p.waitForTimeout(500);
-      await act("refresh");
-      await wait();
-    }
-    await click("#test-mail summary");
-    const body = await message.innerText();
-    assert.match(body, /Captured locally/);
-    assert.match(body, /Sign in/);
-    assert.doesNotMatch(body, /1,234|%PDF/);
-    await click("#test-mail summary");
-    console.log("PASS local email", event);
+  const notice = async (event) => {
+    await f.locator("#notices p").filter({ hasText: event }).first().waitFor({state:"attached"});
   };
   try {
     const month = process.env.FTE_TEST_MONTH || "2098-04";
@@ -105,7 +87,7 @@ try {
     await wait();
     console.log("submitted");
     await role("9", "HOD Review Inbox");
-    await mail("Pending HOD review");
+    await notice("Pending HOD review");
     await f
       .locator("tr")
       .filter({ hasText: month })
@@ -117,7 +99,7 @@ try {
     await wait();
     console.log("reviewed");
     await role("10", "CEO Approval");
-    await mail("Pending CEO approval");
+    await notice("Pending CEO approval");
     assert.equal(
       await f.locator("#company").inputValue(),
       process.env.FTE_TEST_COMPANY || "Lenog Sdn Bhd",
@@ -138,9 +120,9 @@ try {
     await click('[data-tab="tracker"]');
     assert.match(await f.locator("tbody").innerText(), /APPROVED/);
     await role("2", "Payroll Submissions");
-    await mail("Batch approved");
+    await notice("Batch approved");
     await role("9", "HOD Review Inbox");
-    await mail("Batch approved");
+    await notice("Batch approved");
     console.log(
       "PASS synthetic import, extraction, signatures, archive, audit and tracker",
     );

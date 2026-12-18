@@ -211,7 +211,7 @@ function detail(r, c, index) {
  <p id="signSteps" role="status">${!r.uploaded ? "Import the payroll PDF first." : !r.confirmed ? "Open the original PDF for version " + r.version + ", verify the values and select Confirm Details to enable signing." : "Details confirmed for version " + r.version + ". Saving or changing the draft requires confirmation again."}</p>
  <div class="row">${r.uploaded ? btn("source", "Original source PDF · v" + r.version) : ""}${btn("save", "Save Draft")}${btn("confirm", "Confirm Details", "", !r.uploaded)}
  ${!state.stamped ? "Company stamp required" : ""}
- ${btn("submit", r.resubmission ? "Sign &amp; Resubmit" : "Sign &amp; Submit", "primary", !r.confirmed || !state.stamped)}</div>`
+ ${btn("submit", r.resubmission ? "Sign &amp; Resubmit" : "Sign &amp; Submit to HOD", "primary", !r.confirmed || !state.stamped)}</div>`
      : ""
  }
  </article>`;
@@ -386,19 +386,7 @@ function draw() {
        `<option value="${k}" ${k === filter ? "selected" : ""}>${v}</option>`,
    )
    .join("")}</select></label>${btn("refresh", "Refresh")}</div>
- ${
-   lab
-     ? `<details id="test-mail"><summary>Test email inbox · ${state.notices.length}</summary>
- <p class="muted">Messages for this account and payroll month stay in the test service. Select Refresh to check queued messages.</p>
- ${state.notices
-   .map(
-     (n) => `<div><strong>${escapeText(n.event)}</strong>
- ${n.email ? `<p>Captured locally · ${date(n.email.at)}</p><p>${escapeText(n.email.subject)}</p><p>${escapeText(n.email.text)}</p>` : n.queued ? "Queued" : "Skipped"}</div>`,
-   )
-   .join("")}</details>`
-     : ""
- }
- ${state.notices.length ? `<details><summary>Notifications · ${escapeText(state.notices[0].event)}</summary>${state.notices.map((n) => `<p>${date(n.created_at)} · ${escapeText(n.event)} ${n.summary_id || ""}</p>`).join("")}</details>` : ""}
+ ${state.notices.length ? `<details id="notices"><summary>Notifications · ${escapeText(state.notices[0].event)}</summary>${state.notices.map((n) => `<p>${date(n.created_at)} · ${escapeText(n.event)} ${n.summary_id || ""}</p>`).join("")}</details>` : ""}
  ${tab === "work" ? creation(state.cycles[0]) + stampMaster() : ""}
  ${tab === "tracker" ? tracker(pairs) : state.cycles.map(cycle).join("") || "<section>No matching records for this month.</section>"}
  ${state.costing.length ? `<section><h3>HROC monthly costing · Approved</h3>${state.costing.map((h) => `<p>${escapeText(state.cycles.find((c) => c.batch === h.batch).items.find((r) => r.departmentId === h.department).department)} · ${money(h.cents)}</p>`).join("")}</section>` : ""}`;

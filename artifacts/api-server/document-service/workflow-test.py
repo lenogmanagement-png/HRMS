@@ -265,14 +265,11 @@ assert len(cycles(4))==1 and len(cycles(4)[0]["items"])==3
 print("PASS three departments, cross-month inbox, isolated return, automatic routing and consolidated batch")
 company="Lenog Sdn Bhd"
 month="2026-11"
-import time
-for _ in range(100):
-    if sql("SELECT count(*) FROM fte_private.mail_queue WHERE due IS NOT NULL")=="0":break
-    time.sleep(0.2)
-sent=set(sql("SELECT DISTINCT event FROM fte_private.notices JOIN fte_private.mail_queue ON notice=id WHERE sent_at IS NOT NULL").splitlines())
+assert sql("SELECT count(*) FROM fte_private.mail_queue")=="0"
+sent=set(sql("SELECT DISTINCT event FROM fte_private.notices").splitlines())
 assert {"All HOD reviews complete","HOD reviewed","Corrected submission pending HOD review","Pending HOD review","Returned for correction","Pending CEO approval","Batch approved","Batch rejected / closed"} <= sent, sent
 assert sql("SELECT count(*) FROM fte_private.verifications")!="0"
-print("PASS verification records and notification messages for all workflow stages in local mail sink")
+print("PASS verification records and internal notices with empty mail queue")
 ticket=act(3,"preview",kind="summary",**ref(3,1))
 call(6,"file",ticket,403)
 sql("UPDATE fte_ics_permissions SET revision=revision+1,access_mode='none',hod=false,department_id=null WHERE user_id=3")
