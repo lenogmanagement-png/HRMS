@@ -137,9 +137,6 @@ export default function Login() {
               </Link>
             </Button>
           )}
-          {import.meta.env.DEV && <Button asChild variant="outline" className="w-full">
-            <Link href="/fte-ics/preview">FTE &amp; ICS payroll test workspace</Link>
-          </Button>}
         </CardContent>
       </Card>
     </div>

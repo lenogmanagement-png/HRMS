@@ -1,0 +1,605 @@
+import { useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "wouter";
+import { ArrowLeft, Download, FileSpreadsheet, FileText, History, Upload, UserCheck } from "lucide-react";
+import {
+  fteDepartmentName,
+  fteImportBlocked,
+  ftePeriodLabel,
+  type FteImportProblem,
+  type FteSummary,
+} from "@workspace/db/fte-ics";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Textarea } from "@/components/ui/textarea";
+import { FTE_PATH } from "@/hooks/use-fte-access";
+import {
+  deptReportUrl,
+  fileUrl,
+  fteKey,
+  fteRequest,
+  myt,
+  readFteExcel,
+  reportUrl,
+  type CycleDetail,
+  type DeptView,
+  type UploadResult,
+} from "@/lib/fte-ics-api";
+import { cn } from "@/lib/utils";
+import { CycleBadge, DeptBadge, ErrorText, LinesTable, Section, TotalsStrip, num, rm, td, th } from "./shared";
+
+const eventLabels: Record<string, string> = {
+  opened: "Cycle opened",
+  uploaded: "Excel uploaded",
+  sent: "Sent to reviewer",
+  not_applicable: "Marked not applicable",
+  recalled: "Recalled by HR",
+  reopened: "Reopened by HR",
+  reviewed: "Review signed",
+  returned: "Returned to HR by reviewer",
+  sent_to_ceo: "Company report sent to the CEO",
+  ceo_rejected: "Rejected by the CEO",
+  approved: "Approved and signed by the CEO",
+};
+
+export function CycleView({ id }: { id: string }) {
+  const key = [...fteKey, "cycle", id];
+  const detail = useQuery({ queryKey: key, queryFn: () => fteRequest<CycleDetail>(`/cycles/${id}`) });
+  const [tab, setTab] = useState<string | null>(null);
+  const d = detail.data;
+  if (detail.error)
+    return (
+      <Section>
+        <ErrorText error={detail.error} />
+        <Link href={FTE_PATH} className="text-sm text-primary hover:underline">
+          Back to payroll cycles
+        </Link>
+      </Section>
+    );
+  if (!d) return <p className="text-sm text-muted-foreground">Loading payroll…</p>;
+  const c = d.cycle;
+  const current = d.departments.find((x) => x.key === tab) ?? d.departments[0];
+  const seesCompany = d.you.initiator || d.you.ceo;
+  return (
+    <div className="space-y-5">
+      <Link href={FTE_PATH} className="inline-flex items-center gap-1 text-sm text-primary hover:underline">
+        <ArrowLeft className="size-4" /> Payroll cycles
+      </Link>
+      <Section>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="text-xs text-muted-foreground">
+              {c.reference}
+              {c.round > 0 && ` · Company report ${c.round}`}
+            </p>
+            <h2 className="text-lg font-semibold">
+              {c.companyName} · {ftePeriodLabel(c.period)}
+            </h2>
+            <p className="text-sm text-muted-foreground">
+              {c.status === "approved" && c.approvedAt
+                ? `Approved by the CEO on ${myt(c.approvedAt)}.`
+                : c.status === "with_ceo"
+                  ? `Every department is reviewed. Waiting for ${d.ceo.name ?? "the CEO"}.`
+                  : "Departments are being prepared and reviewed. The company report goes to the CEO once every department is reviewed."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <CycleBadge status={c.status} />
+            {seesCompany && c.round > 0 && (
+              <Button asChild size="sm" variant="outline">
+                <a href={reportUrl(c.id)} target="_blank" rel="noopener noreferrer">
+                  <FileText className="size-4" /> Company report PDF
+                </a>
+              </Button>
+            )}
+          </div>
+        </div>
+        {d.ceo.problem && seesCompany && (
+          <p role="alert" className="text-sm text-amber-700 dark:text-amber-400">
+            {d.ceo.problem}
+          </p>
+        )}
+        {d.notIncluded != null && d.notIncluded > 0 && (
+          <p className="flex flex-wrap items-center gap-2 text-sm text-amber-700 dark:text-amber-400">
+            <UserCheck className="size-4" />
+            {d.notIncluded} active {d.notIncluded === 1 ? "person" : "people"} in the Employee Directory {d.notIncluded === 1 ? "is" : "are"} not in
+            any FTE &amp; ICS payroll file for {ftePeriodLabel(c.period)} yet (both companies).
+            <Link href={`${FTE_PATH}/tracker?period=${c.period}`} className="text-primary underline">
+              Open the staff tracker
+            </Link>
+          </p>
+        )}
+      </Section>
+
+      {seesCompany && <CompanyReport d={d} queryKey={key} />}
+
+      <Section title="Departments">
+        <div role="tablist" className="flex flex-wrap gap-1.5 border-b pb-2">
+          {d.departments.map((x) => (
+            <button
+              key={x.key}
+              role="tab"
+              aria-selected={x.key === current.key}
+              className={cn(
+                "flex items-center gap-2 rounded-md px-3 py-1.5 text-sm",
+                x.key === current.key ? "bg-primary text-primary-foreground" : "hover:bg-muted",
+              )}
+              onClick={() => setTab(x.key)}
+            >
+              {x.name.replace(" Department", "")}
+              <DeptBadge status={x.status} />
+            </button>
+          ))}
+        </div>
+        <DepartmentPanel key={current.key} d={d} dept={current} queryKey={key} />
+      </Section>
+
+      <Section title={<span className="flex items-center gap-2"><History className="size-4" /> Activity</span>}>
+        <ul className="space-y-1.5 text-sm">
+          {[...d.events].reverse().map((e) => (
+            <li key={e.id} className="flex flex-wrap gap-x-2">
+              <span className="text-muted-foreground">{myt(e.at)}</span>
+              <span className="font-medium">{eventLabels[e.action] ?? e.action}</span>
+              {e.department && <span>· {fteDepartmentName(e.department)}</span>}
+              <span className="text-muted-foreground">· {e.actorName}</span>
+              {e.comment && <span className="w-full pl-4 text-muted-foreground">{e.comment}</span>}
+            </li>
+          ))}
+        </ul>
+      </Section>
+    </div>
+  );
+}
+
+/* ─── The company report: one sheet with each department and the grand total ─── */
+
+function CompanyReport({ d, queryKey }: { d: CycleDetail; queryKey: unknown[] }) {
+  const client = useQueryClient();
+  const round = d.rounds[d.rounds.length - 1];
+  const [comment, setComment] = useState("");
+  const [chosen, setChosen] = useState<string[]>([]);
+  const act = useMutation({
+    mutationFn: (action: "approve" | "reject") =>
+      fteRequest(`/cycles/${d.cycle.id}/actions`, "POST", {
+        action,
+        lockVersion: d.cycle.lockVersion,
+        comment,
+        departments: chosen,
+      }),
+    onSuccess: () => {
+      setComment("");
+      setChosen([]);
+      void client.invalidateQueries({ queryKey: fteKey });
+      void client.invalidateQueries({ queryKey });
+    },
+  });
+  if (!round) return null;
+  const live = d.cycle.status !== "preparing";
+  const rejected = d.rounds.filter((r) => r.decision === "rejected");
+  return (
+    <Section
+      title={`Company report ${round.round}${live ? "" : " (previous, rejected)"}`}
+      actions={
+        <Button asChild size="sm" variant="ghost">
+          <a href={reportUrl(d.cycle.id, round.round, true)}>
+            <Download className="size-4" /> Download PDF
+          </a>
+        </Button>
+      }
+    >
+      <div className="overflow-x-auto rounded-md border">
+        <table className="w-full border-collapse">
+          <thead>
+            <tr>
+              <th className={th}>Department</th>
+              <th className={cn(th, "text-right")}>Employees</th>
+              <th className={cn(th, "text-right")}>Tot Sal</th>
+              <th className={cn(th, "text-right")}>Nett Wages</th>
+              <th className={cn(th, "text-right")}>HRDF</th>
+              <th className={cn(th, "text-right")}>Total Cost</th>
+              <th className={cn(th, "text-right")}>Total Cost + HRDF</th>
+              <th className={th}>Reviewed by</th>
+            </tr>
+          </thead>
+          <tbody>
+            {round.rows.map((r) => (
+              <tr key={r.department} className="border-t">
+                <td className={cn(td, "font-medium")}>{fteDepartmentName(r.department)}</td>
+                {r.parts.applicable ? (
+                  <>
+                    <SummaryCells s={r.totals} />
+                    <td className={cn(td, "text-xs")}>
+                      {r.reviewerName}
+                      {r.reviewedAt && <span className="block text-muted-foreground">{myt(r.reviewedAt)}</span>}
+                    </td>
+                  </>
+                ) : (
+                  <td className={cn(td, "italic text-muted-foreground")} colSpan={7}>
+                    Not applicable this month: {r.parts.reason}
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+          <tfoot className="bg-muted font-semibold">
+            <tr className="border-t-2">
+              <td className={td}>Grand total</td>
+              <SummaryCells s={round.totals} />
+              <td className={td} />
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      {rejected.length > 0 && (
+        <ul className="space-y-1 text-sm">
+          {rejected.map((r) => (
+            <li key={r.round} className="text-amber-800 dark:text-amber-300">
+              Report {r.round} was rejected by {r.decidedBy} on {r.decidedAt ? myt(r.decidedAt) : ""}:{" "}
+              {(r.returnedDepartments ?? []).map(fteDepartmentName).join(", ")}. Reason: {r.reason}
+            </li>
+          ))}
+        </ul>
+      )}
+      {d.ceoActions.length > 0 && (
+        <div className="space-y-3 rounded-md border bg-background p-3">
+          <p className="text-sm font-medium">Your decision</p>
+          {d.ceoBlocked ? (
+            <p role="alert" className="text-sm text-destructive">
+              {d.ceoBlocked}
+            </p>
+          ) : (
+            <>
+              <Textarea
+                placeholder="Note (required to reject: the reason HR will see)"
+                value={comment}
+                onChange={(e) => setComment(e.target.value)}
+                maxLength={2000}
+              />
+              <div className="space-y-1">
+                <p className="text-xs text-muted-foreground">To reject, choose the departments HR must correct:</p>
+                <div className="flex flex-wrap gap-3">
+                  {round.rows
+                    .filter((r) => r.status === "reviewed")
+                    .map((r) => (
+                      <label key={r.department} className="flex items-center gap-1.5 text-sm">
+                        <Checkbox
+                          checked={chosen.includes(r.department)}
+                          onCheckedChange={(v) =>
+                            setChosen(v === true ? [...chosen, r.department] : chosen.filter((x) => x !== r.department))
+                          }
+                        />
+                        {fteDepartmentName(r.department)}
+                      </label>
+                    ))}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  disabled={act.isPending}
+                  onClick={() => {
+                    if (window.confirm(`Approve and sign the ${d.cycle.companyName} payroll for ${ftePeriodLabel(d.cycle.period)}?`))
+                      act.mutate("approve");
+                  }}
+                >
+                  Approve and sign
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={act.isPending || !chosen.length || comment.trim().length < 3}
+                  onClick={() => act.mutate("reject")}
+                >
+                  Reject and return the chosen departments
+                </Button>
+              </div>
+              <ErrorText error={act.error} />
+            </>
+          )}
+        </div>
+      )}
+    </Section>
+  );
+}
+
+function SummaryCells({ s }: { s: FteSummary }) {
+  return (
+    <>
+      <td className={cn(td, num)}>{s.pax}</td>
+      <td className={cn(td, num)}>{rm(s.figures.totSal)}</td>
+      <td className={cn(td, num, "font-semibold")}>{rm(s.figures.nett)}</td>
+      <td className={cn(td, num)}>{rm(s.figures.hrdf)}</td>
+      <td className={cn(td, num)}>{rm(s.figures.totalCost)}</td>
+      <td className={cn(td, num)}>{rm(s.costWithHrdf)}</td>
+    </>
+  );
+}
+
+/* ─── One department ─── */
+
+function Problems({ problems }: { problems: FteImportProblem[] }) {
+  if (!problems.length) return <p className="text-sm text-emerald-700 dark:text-emerald-400">The file was read with no problems.</p>;
+  return (
+    <ul className="space-y-1 text-sm">
+      {problems.map((p, i) => (
+        <li
+          key={i}
+          className={p.level === "error" ? "text-destructive" : "text-amber-700 dark:text-amber-400"}
+        >
+          {p.level === "error" ? "Error: " : "Warning: "}
+          {p.message}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function DepartmentPanel({ d, dept, queryKey }: { d: CycleDetail; dept: DeptView; queryKey: unknown[] }) {
+  const client = useQueryClient();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [comment, setComment] = useState("");
+  const refresh = () => {
+    void client.invalidateQueries({ queryKey: fteKey });
+    void client.invalidateQueries({ queryKey });
+  };
+  const upload = useMutation({
+    mutationFn: async (file: File) => {
+      const payload = await readFteExcel(file);
+      return fteRequest<UploadResult>(`/cycles/${d.cycle.id}/departments/${dept.key}/upload`, "POST", {
+        ...payload,
+        lockVersion: dept.lockVersion,
+      });
+    },
+    onSettled: () => {
+      if (fileInput.current) fileInput.current.value = "";
+      refresh();
+    },
+  });
+  const save = useMutation({
+    mutationFn: (changes: { applicable?: boolean; reason?: string; warningsAccepted?: boolean }) =>
+      fteRequest(`/cycles/${d.cycle.id}/departments/${dept.key}`, "PUT", {
+        lockVersion: dept.lockVersion,
+        applicable: dept.draft!.applicable,
+        reason: dept.draft!.reason,
+        warningsAccepted: dept.draft!.warningsAccepted,
+        ...changes,
+      }),
+    onSettled: refresh,
+  });
+  const act = useMutation({
+    mutationFn: (action: string) =>
+      fteRequest(`/cycles/${d.cycle.id}/departments/${dept.key}/actions`, "POST", {
+        action,
+        lockVersion: dept.lockVersion,
+        comment,
+      }),
+    onSuccess: () => setComment(""),
+    onSettled: refresh,
+  });
+  const [reason, setReason] = useState(dept.draft?.reason ?? "");
+  const can = (a: string) => dept.actions.includes(a);
+  const editing = can("save");
+  const draft = dept.draft;
+  const imp = draft?.import ?? null;
+  const notes = d.staffNotes[dept.key] ?? {};
+  const busy = upload.isPending || save.isPending || act.isPending;
+  return (
+    <div className="space-y-4 pt-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <p>
+          <span className="text-muted-foreground">Reviewer: </span>
+          {dept.reviewer ? (
+            <span className="font-medium">{dept.reviewer.name}</span>
+          ) : (
+            <span className="text-amber-700 dark:text-amber-400">not assigned (Admin → Users)</span>
+          )}
+        </p>
+        {dept.sent && dept.sent.parts.applicable && (
+          <div className="flex flex-wrap gap-2">
+            <Button asChild size="sm" variant="outline">
+              <a href={deptReportUrl(d.cycle.id, dept.key)} target="_blank" rel="noopener noreferrer">
+                <FileText className="size-4" /> Department report PDF
+              </a>
+            </Button>
+            <Button asChild size="sm" variant="ghost">
+              <a href={fileUrl(dept.sent.parts.import.fileId)}>
+                <FileSpreadsheet className="size-4" /> Original Excel
+              </a>
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {dept.status === "returned" && dept.returnReason && (
+        <p role="alert" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          Returned by the {dept.returnedBy === "ceo" ? "CEO" : "reviewer"}: {dept.returnReason}
+        </p>
+      )}
+
+      {editing && draft && (
+        <div className="space-y-3 rounded-md border bg-background p-3">
+          <p className="text-sm font-medium">Prepare {dept.name}</p>
+          <label className="flex items-center gap-2 text-sm">
+            <Checkbox
+              checked={!draft.applicable}
+              disabled={busy}
+              onCheckedChange={(v) => save.mutate({ applicable: v !== true })}
+            />
+            No staff in this department for {d.cycle.companyName} this month (not applicable)
+          </label>
+          {!draft.applicable ? (
+            <div className="space-y-2">
+              <Textarea
+                placeholder="Reason (shown on the company report)"
+                value={reason}
+                maxLength={500}
+                onChange={(e) => setReason(e.target.value)}
+                onBlur={() => reason !== draft.reason && save.mutate({ reason })}
+              />
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={fileInput}
+                  type="file"
+                  accept=".xlsx,.xls"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) upload.mutate(f);
+                  }}
+                />
+                <Button size="sm" variant={imp ? "outline" : "default"} disabled={busy} onClick={() => fileInput.current?.click()}>
+                  <Upload className="size-4" /> {upload.isPending ? "Reading…" : imp ? "Replace Excel" : "Upload Infotech Excel"}
+                </Button>
+                {imp && (
+                  <span className="text-sm text-muted-foreground">
+                    {imp.fileName} · {imp.lines.length} {imp.lines.length === 1 ? "employee" : "employees"} ·{" "}
+                    <a className="text-primary underline" href={fileUrl(imp.fileId)}>
+                      download
+                    </a>
+                  </span>
+                )}
+              </div>
+              <ErrorText error={upload.error} />
+              {imp && (
+                <>
+                  <Problems problems={imp.problems} />
+                  {!fteImportBlocked(imp) && imp.problems.some((p) => p.level === "warning") && (
+                    <label className="flex items-center gap-2 text-sm">
+                      <Checkbox
+                        checked={draft.warningsAccepted}
+                        disabled={busy}
+                        onCheckedChange={(v) => save.mutate({ warningsAccepted: v === true })}
+                      />
+                      I checked the warnings and the file is right.
+                    </label>
+                  )}
+                </>
+              )}
+            </>
+          )}
+          <ErrorText error={save.error} />
+          {dept.sendProblems.length > 0 && (
+            <ul className="list-disc pl-5 text-xs text-muted-foreground">
+              {dept.sendProblems.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+          )}
+          <Button
+            disabled={busy || dept.sendProblems.length > 0}
+            onClick={() => act.mutate("send")}
+          >
+            {draft.applicable ? `Send to ${dept.reviewer?.name ?? "the reviewer"}` : "Confirm not applicable"}
+          </Button>
+        </div>
+      )}
+
+      {editing && imp && draft?.applicable && (
+        <LinesTable lines={imp.lines} totals={dept.draftTotals} notes={notes} />
+      )}
+
+      {!editing && dept.sent && (
+        <>
+          <p className="text-sm text-muted-foreground">
+            Version {dept.sent.version} sent by {dept.sent.submittedBy} on {myt(dept.sent.submittedAt)}
+            {dept.sent.reviewedAt && ` · review signed by ${dept.sent.reviewer} on ${myt(dept.sent.reviewedAt)}`}
+            {dept.sent.reviewNote && ` · note: ${dept.sent.reviewNote}`}
+          </p>
+          {dept.sent.parts.applicable ? (
+            <>
+              <TotalsStrip totals={dept.sent.totals} label={`${dept.name} totals`} />
+              {dept.sent.parts.import.problems.length > 0 && (
+                <details className="text-sm">
+                  <summary className="cursor-pointer text-amber-700 dark:text-amber-400">
+                    {dept.sent.parts.import.problems.length} file warnings HR confirmed
+                  </summary>
+                  <Problems problems={dept.sent.parts.import.problems} />
+                </details>
+              )}
+              <LinesTable lines={dept.sent.parts.import.lines} totals={dept.sent.totals} notes={notes} />
+            </>
+          ) : (
+            <p className="text-sm italic text-muted-foreground">Not applicable this month: {dept.sent.parts.reason}</p>
+          )}
+        </>
+      )}
+
+      {!editing && !dept.sent && (
+        <p className="text-sm text-muted-foreground">HR has not sent this department yet.</p>
+      )}
+
+      {(can("sign") || can("return") || can("recall") || can("reopen")) && (
+        <div className="space-y-2 rounded-md border bg-background p-3">
+          {(can("sign") || can("return")) && (
+            <>
+              <p className="text-sm font-medium">Your review</p>
+              {dept.signBlocked && (
+                <p role="alert" className="text-sm text-destructive">
+                  {dept.signBlocked}
+                </p>
+              )}
+              <Textarea
+                placeholder="Note (required to return: the reason HR will see)"
+                value={comment}
+                maxLength={2000}
+                onChange={(e) => setComment(e.target.value)}
+              />
+            </>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {can("sign") && !dept.signBlocked && (
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  if (window.confirm(`Sign the review of ${dept.name} for ${d.cycle.companyName}, ${ftePeriodLabel(d.cycle.period)}?`))
+                    act.mutate("sign");
+                }}
+              >
+                Sign review
+              </Button>
+            )}
+            {can("return") && (
+              <Button variant="outline" disabled={busy || comment.trim().length < 3} onClick={() => act.mutate("return")}>
+                Return to HR
+              </Button>
+            )}
+            {can("recall") && (
+              <Button variant="outline" disabled={busy} onClick={() => act.mutate("recall")}>
+                Recall from the reviewer
+              </Button>
+            )}
+            {can("reopen") && (
+              <Button variant="outline" disabled={busy} onClick={() => act.mutate("reopen")}>
+                Reopen for HR
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+      <ErrorText error={act.error} />
+
+      {dept.history.length > 1 && (
+        <details className="text-sm">
+          <summary className="cursor-pointer text-muted-foreground">Earlier versions</summary>
+          <ul className="mt-1 space-y-1">
+            {dept.history.map((h) => (
+              <li key={h.version}>
+                Version {h.version} · sent by {h.submittedBy} on {myt(h.submittedAt)}
+                {h.reviewedAt && ` · reviewed by ${h.reviewer}`}
+                {h.fileId && (
+                  <>
+                    {" · "}
+                    <a className="text-primary underline" href={fileUrl(h.fileId)}>
+                      {h.fileName}
+                    </a>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}

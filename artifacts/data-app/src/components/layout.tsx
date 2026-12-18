@@ -53,6 +53,8 @@ import {
   MapPin,
   CalendarRange,
   Home,
+  TableProperties,
+  UserCheck,
 } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
 import { fetchSsoConfig } from "@/lib/auth-api";
@@ -199,6 +201,16 @@ const FTE_ITEMS: NavItem[] = [
     href: FTE_PATH,
     label: "Payroll Review & Approval",
     icon: ClipboardCheck,
+  },
+  {
+    href: `${FTE_PATH}/approved`,
+    label: "Approved Payroll",
+    icon: TableProperties,
+  },
+  {
+    href: `${FTE_PATH}/tracker`,
+    label: "Staff Payroll Tracker",
+    icon: UserCheck,
   },
 ];
 
@@ -580,7 +592,8 @@ export function AppLayout({ children }: { children: ReactNode }) {
     staleTime: Infinity,
   });
   const isActive = (href: string) => {
-    if (href === "/hrms/recruitment" || href === FTE_PATH) return location === href;
+    if (href === FTE_PATH) return location === href || location.startsWith(`${FTE_PATH}/cycles/`);
+    if (href === "/hrms/recruitment") return location === href;
     if (href === "/hrms/recruitment/dashboard") return location.startsWith("/hrms/recruitment/");
     return href === "/" ? location === "/" : location.startsWith(href);
   };
@@ -645,12 +658,10 @@ export function AppLayout({ children }: { children: ReactNode }) {
     {
       label: FTE_LABEL,
       icon: FileSignature,
-      items: import.meta.env.DEV
-        ? [...(canSeeFte ? FTE_ITEMS : []), { href: "/fte-ics/preview", label: canSeeFte ? "Test workspace" : "Payroll Review & Approval (test)", icon: ClipboardCheck }]
-        : FTE_ITEMS,
-      landing: canSeeFte ? FTE_PATH : "/fte-ics/preview",
+      items: FTE_ITEMS,
+      landing: FTE_PATH,
       variant: "card",
-      visible: canSeeFte || import.meta.env.DEV,
+      visible: canSeeFte,
     },
     { label: "Admin", icon: ShieldCheck, items: ADMIN_ITEMS, visible: canSeeAdmin },
   ];

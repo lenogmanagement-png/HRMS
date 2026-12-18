@@ -259,24 +259,37 @@ export function adminSetPayrollSigning(
   });
 }
 
+export const FTE_PAYROLL_DEPARTMENTS = [
+  { key: "operation", name: "Operation Department" },
+  { key: "hr", name: "Human Resource Department" },
+  { key: "finance", name: "Finance Department" },
+  { key: "project", name: "Project Department" },
+  { key: "smt", name: "Sales, Marketing & Tendering Department" },
+] as const;
 const ftePermissionsSchema = z.object({
   mode: z.enum(["none", "view", "edit"]),
   initiator: z.boolean(),
-  hod: z.boolean(),
   ceo: z.boolean(),
-  departmentIds: z.array(z.number().int().positive()),
+  reviewerDepartments: z.array(z.string()),
   revision: z.number().int().nonnegative(),
 });
 export type FtePermissions = z.infer<typeof ftePermissionsSchema>;
 export type FteMode = FtePermissions["mode"];
-export type FteWorkflow = {
-  workspaceReady: boolean;
-  workspaceIssues?: string[];
-  developmentUrl?: string;
+const fteSeatsSchema = z.object({
+  departments: z.array(
+    z.object({
+      key: z.string(),
+      name: z.string(),
+      reviewer: z.object({ id: z.number(), name: z.string() }).nullable(),
+    }),
+  ),
+  ceos: z.array(z.object({ id: z.number(), name: z.string() })),
+});
+export type FteSeats = z.infer<typeof fteSeatsSchema>;
+export type FteWorkflow = FteSeats & {
   initiator: boolean;
-  canCreate: boolean;
-  reviewerDepartment: string | null;
   ceo: boolean;
+  reviewerDepartments: string[];
 };
 export function fetchFteAccess() {
   return request<{ mode: FteMode; workflow?: FteWorkflow }>(
@@ -290,11 +303,14 @@ export function openFteModule() {
 }
 export async function adminFtePermissions(id: number) {
   const response = await request<unknown>(`/api/admin/users/${id}/fte-ics`);
-  const result = z.object({
-    userId: z.literal(id),
-    permissions: ftePermissionsSchema,
-    departments: z.array(z.object({ id: z.number().int().positive(), name: z.string() })),
-  }).safeParse(response);
+  const result = z
+    .object({
+      userId: z.literal(id),
+      permissions: ftePermissionsSchema,
+      legacyDepartments: z.array(z.string()),
+    })
+    .and(fteSeatsSchema)
+    .safeParse(response);
   if (!result.success) throw new Error("Invalid FTE & ICS permissions response.");
   return result.data;
 }
@@ -309,8 +325,9 @@ export async function saveFtePermissions(id: number, permissions: FtePermissions
     permissions: ftePermissionsSchema,
   }).safeParse(response);
   const expected = { ...permissions, revision: permissions.revision + 1 };
+  const order = (v: unknown) => (Array.isArray(v) ? [...v].sort() : v);
   if (!result.success || (Object.keys(expected) as (keyof FtePermissions)[]).some(
-    key => JSON.stringify(result.data.permissions[key]) !== JSON.stringify(expected[key]),
+    key => JSON.stringify(order(result.data.permissions[key])) !== JSON.stringify(order(expected[key])),
   )) {
     throw new Error("The server did not confirm the saved permissions. Reopen this profile.");
   }

@@ -1,5 +1,0 @@
-{
-  "extends": "../tsconfig.json",
-  "include": ["../src/documents/**/*.ts"],
-  "references": [{ "path": "../../../lib/db" }]
-}

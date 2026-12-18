@@ -31,3 +31,4 @@ export * from "./ecsPayroll";
 export * from "./ecsSop";
 export * from "./tutorialProgress";
 export * from "./fteIcs";
+export * from "./fteIcsPayroll";

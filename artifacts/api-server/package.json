@@ -8,9 +8,7 @@
     "build": "node ./build.mjs",
     "start": "node --enable-source-maps ./dist/index.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node ./test.mjs",
-    "build:documents": "esbuild src/documents/main.ts --bundle --platform=node --external:pg-native --outfile=dist-documents/processor.cjs",
-    "build:workflow": "esbuild src/documents/workflow/main.ts --bundle --platform=node --external:pg-native --external:jspdf --outfile=dist-documents/workflow.cjs && cp -r document-service/workspace dist-documents/"
+    "test": "node ./test.mjs"
   },
   "dependencies": {
     "@workspace/db": "workspace:*",
