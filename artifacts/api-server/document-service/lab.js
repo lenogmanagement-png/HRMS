@@ -1,4 +1,25 @@
 // Only served by the temporary lab. Never send user-selected files to the lab.
+// Inside the HRMS page, show only the content and follow its light or dark
+// theme. The HRMS page and this frame share the development origin.
+if (window.parent !== window) {
+  const root = document.documentElement;
+  root.classList.add("embedded");
+  const syncTheme = () => {
+    try {
+      root.classList.toggle(
+        "dark",
+        parent.document.documentElement.classList.contains("dark"),
+      );
+    } catch {}
+  };
+  syncTheme();
+  try {
+    new MutationObserver(syncTheme).observe(parent.document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+  } catch {}
+}
 const testActors = {
   2: "Payroll Initiator",
   3: "HOD · Finance, Engineering, Operations",

@@ -580,7 +580,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
     staleTime: Infinity,
   });
   const isActive = (href: string) => {
-    if (href === "/hrms/recruitment") return location === href;
+    if (href === "/hrms/recruitment" || href === FTE_PATH) return location === href;
     if (href === "/hrms/recruitment/dashboard") return location.startsWith("/hrms/recruitment/");
     return href === "/" ? location === "/" : location.startsWith(href);
   };
@@ -659,7 +659,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
   // One module open at a time; open the module containing the current page.
   const [openNavGroup, setOpenNavGroup] = useState<string | null>(() => {
     if (
-      location === FTE_PATH ||
+      location.startsWith(FTE_PATH) ||
       location === "/hr-administration/fte-ics" ||
       (!canSeeHrms && !canSeeHrAdministration)
     ) return FTE_LABEL;
