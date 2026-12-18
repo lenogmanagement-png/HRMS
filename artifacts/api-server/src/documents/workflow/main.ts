@@ -1,3 +1,4 @@
+import { releaseApproved } from "../../lib/fteRelease";
 import { startMail } from "./mail";
 import { readFileSync } from "node:fs";
 import { pool } from "@workspace/db";
@@ -33,7 +34,7 @@ async function start() {
     process.env.FTE_WORKSPACE_ORIGIN ===
       "https://127.0.0.1:" + process.env.FTE_PORT &&
     !process.env.FTE_BIND;
-  if (!disposable && process.env.FTE_SECURITY_VERIFIED !== "true")
+  if (!disposable && !(await releaseApproved()))
     throw Error("Security verification required");
   if (!disposable) {
     const {
@@ -72,6 +73,7 @@ async function start() {
     required("FTE_ENROLLMENTS"),
     keys,
     required("FTE_WORKSPACE_ORIGIN"),
+    disposable,
   );
   server.listen(
     Number(process.env.FTE_PORT ?? 9444),

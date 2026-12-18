@@ -16,7 +16,7 @@ export default function FteIcsAdministration({
     workflow?.initiator || workflow?.reviewerDepartment || workflow?.ceo;
   const launch =
     !testOnly && !TestWorkspace && !!assigned && workflow?.workspaceReady;
-  const preview = assigned && workflow?.developmentUrl;
+  const preview = import.meta.env.DEV && assigned && workflow?.developmentUrl;
   useEffect(() => {
     if (testOnly && preview && window.self === window.top) {
       window.location.replace(preview);
@@ -78,21 +78,6 @@ export default function FteIcsAdministration({
                   <li key={issue}>{issue}</li>
                 ))}
               </ul>
-              {workflow?.developmentUrl && (
-                <a
-                  href={workflow.developmentUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-block rounded bg-primary px-4 py-2 text-primary-foreground"
-                >
-                  Open Replit test dashboard ↗
-                </a>
-              )}
-              <p className="text-sm text-muted-foreground">
-                For dummy documents, use the development workspace at
-                /fte-ics/preview. Test accounts and documents are separate from
-                production.
-              </p>
             </>
           ) : (
             <p role="alert">

@@ -1,3 +1,4 @@
+import { releaseApproved } from "../../lib/fteRelease";
 import { readPackage } from "./assets";
 import express from "express";
 import { createServer, type ServerOptions } from "node:https";
@@ -29,6 +30,7 @@ export function workspaceServer(
   registry: string,
   keys: KeyService,
   origin: string,
+  disposable = false,
 ) {
   if (new URL(origin).origin !== origin || !origin.startsWith("https://"))
     throw Error("Invalid workspace origin");
@@ -57,6 +59,7 @@ export function workspaceServer(
     const fp = (req.socket as TLSSocket).getPeerCertificate().fingerprint256;
     res.locals.fp = fp;
     requireAccess(fp);
+    requireAccess(disposable || (await releaseApproved()));
     res.locals.who = await identity(registry, fp);
     if (req.method === "GET") {
       const db = await pool.connect();

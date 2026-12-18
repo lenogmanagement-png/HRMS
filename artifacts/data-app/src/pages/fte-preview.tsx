@@ -5,7 +5,10 @@ import { Button } from "@/components/ui/button";
 const reasons: Record<string, string> = {
   check_75: "The development database location could not be verified.",
   check_76:
-    "The isolated key service or workflow processor failed to start. Check the service log.",
+    "The test Vault failed to start, unseal or issue processor credentials.",
+  check_77: "The synthetic database is missing its paired Vault storage or bootstrap. Restore the matching test Vault.",
+  check_78: "The test OCR dependencies or English language checksum failed verification.",
+  check_79: "The workflow processor exited during startup. Check its TLS and database role configuration.",
   check_80: "The test upload, extraction or authorised retrieval check failed.",
   check_81: "The private storage or encrypted file check failed.",
   check_82: "The department, administrator or document ticket check failed.",
@@ -38,9 +41,9 @@ const cards = [
   "Total Payroll Submissions",
   "Pending HOD Review",
   "Approved Departmental Summaries",
-  "Rejected Submissions",
+  "Returned Submissions",
   "Pending CEO Approval",
-  "Fully Approved Payroll Batches",
+  "Approved Payroll",
 ];
 
 export default function FtePreview({

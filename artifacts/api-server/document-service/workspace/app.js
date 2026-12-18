@@ -24,11 +24,11 @@ const date = (value) => (value ? new Date(value).toLocaleString() : "Pending");
 const statuses = {
   draft: "DRAFT",
   submitted: "PENDING HOD REVIEW",
-  returned: "REJECTED BY HOD · RETURNED",
-  reviewed: "HOD APPROVED · PENDING CONSOLIDATION",
+  returned: "RETURNED",
+  reviewed: "HOD REVIEWED",
   pending: "PENDING CEO APPROVAL",
-  approved: "FULLY APPROVED",
-  rejected: "REJECTED BY CEO / CLOSED",
+  approved: "APPROVED",
+  rejected: "REJECTED / CLOSED",
 };
 let tab = "work",
   departmentFilter = "";
@@ -178,7 +178,7 @@ function detail(r, c, index) {
  ${r.comment ? `<p><b>Return comments</b> · ${escapeText(r.comment)}</p>` : ""}
  ${edit && state.role === "hod" && r.status === "submitted" ? "<p>Preview the summary before forwarding.</p>" : ""}
  <div class="row">
- ${r.uploaded && c.owner ? btn("source", "Original source PDF") : ""}
+ ${r.uploaded && c.owner && !draft ? btn("source", "Original source PDF") : ""}
  ${r.uploaded ? btn("preview", approved ? "View Final PDF" : c.chief ? "Open Department PDF" : "Preview") : ""}
  ${approved ? btn("download", "Download") + btn("audit", "View Audit Trail") : ""}
  ${canSign ? btn("sign", "Sign department PDF", "primary") : ""}
@@ -208,12 +208,23 @@ function detail(r, c, index) {
  }
  <div class="row"><label>Total manpower (pax)<input type="number" min="1" id="pax" value="${r.pax ?? ""}"></label><label>Total Nett Wages (RM) <input id="amount" inputmode="decimal" value="${r.cents === null ? "" : (r.cents / 100).toFixed(2)}"></label>
  <label>Assigned HOD <select id="reviewer">${options(reviewers(r.departmentId), r.reviewerId)}</select></label></div>
- <div class="row">${btn("save", "Save Draft")}${btn("confirm", "Confirm Details", "", !r.uploaded)}
+ <p id="signSteps" role="status">${!r.uploaded ? "Import the payroll PDF first." : !r.confirmed ? "Open the original PDF for version " + r.version + ", verify the values and select Confirm Details to enable signing." : "Details confirmed for version " + r.version + ". Saving or changing the draft requires confirmation again."}</p>
+ <div class="row">${r.uploaded ? btn("source", "Original source PDF · v" + r.version) : ""}${btn("save", "Save Draft")}${btn("confirm", "Confirm Details", "", !r.uploaded)}
  ${!state.stamped ? "Company stamp required" : ""}
  ${btn("submit", r.resubmission ? "Sign &amp; Resubmit" : "Sign &amp; Submit", "primary", !r.confirmed || !state.stamped)}</div>`
      : ""
  }
  </article>`;
+}
+function selectedDetails(c) {
+  // Keep original indexes for the version-specific document tickets.
+  const current = c.items.findIndex((r) => r.id === selected && r.current);
+  if (current < 0) return "";
+  const history = c.items.map((r, j) =>
+    r.id === selected && !r.current ? detail(r, c, j) : ""
+  ).join("");
+  return detail(c.items[current], c, current) +
+    (history ? `<details><summary>Earlier versions · read only</summary>${history}</details>` : "");
 }
 function cycle(c, i) {
   const rows = c.items.filter((r) => r.current);
@@ -243,7 +254,7 @@ function cycle(c, i) {
  <details open><summary>${c.batch ? "View Batch" : "Submission status"}</summary>
  <div class="scroll"><table><thead><tr><th>Department</th><th>Pax</th><th>Nett wages</th><th>HOD reviewer</th><th>Status</th><th></th></tr></thead><tbody>
  ${visible.map((r) => `<tr><td>${escapeText(r.department)}</td><td>${r.pax ?? "—"}</td><td>${money(r.cents)}</td><td>${escapeText(r.reviewer)}</td><td>${statuses[status(r, c)]}</td><td><button data-open="${r.id}">Open</button></td></tr>`).join("")}</tbody></table></div>
- ${visible.some((r) => r.id === selected) ? c.items.map((r, j) => (r.id === selected ? detail(r, c, j) : "")).join("") : ""}
+ ${visible.some((r) => r.id === selected) ? selectedDetails(c) : ""}
  </details>
  ${
    c.chief && pending && edit
@@ -318,11 +329,11 @@ function tracker(pairs) {
   const rows = pairs.filter(({ r, c }) => matches(r, c));
   return `<section><div class="scroll"><table><thead><tr>
     <th>Payroll month</th><th>Department</th><th>Total nett wages (RM)</th>
-    <th>Assigned HOD</th><th>Current assignee</th><th>Status</th><th>Last updated</th><th></th>
+    <th>Assigned HOD</th><th>Submission date</th><th>Current assignee</th><th>Status</th><th>Last updated</th><th></th>
     </tr></thead><tbody>${rows
       .map(
         ({ r, c }) => `<tr><td>${month}</td><td>${escapeText(r.department)}</td>
-    <td>${money(r.cents)}</td><td>${escapeText(r.reviewer)}</td><td>${escapeText(c.status === "pending" ? r.approver : r.status === "submitted" ? r.reviewer : ["returned", "draft"].includes(r.status) ? r.initiator : "—")}</td><td>${statuses[status(r, c)]}</td>
+    <td>${money(r.cents)}</td><td>${escapeText(r.reviewer)}</td><td>${r.submittedAt ? date(r.submittedAt) : "—"}</td><td>${escapeText(c.status === "pending" ? r.approver : r.status === "submitted" ? r.reviewer : ["returned", "draft"].includes(r.status) ? r.initiator : "—")}</td><td>${statuses[status(r, c)]}</td>
     <td>${r.updatedAt ? date(r.updatedAt) : "—"}</td><td><button data-track="${r.id}">Open</button></td></tr>`,
       )
       .join("")}
@@ -348,9 +359,9 @@ function draw() {
     ["", "Total Payroll Submissions"],
     ["submitted", "Pending HOD Review"],
     ["departmentApproved", "Approved Departmental Summaries"],
-    ["declined", "Rejected Submissions"],
+    ["declined", "Returned Submissions"],
     ["pending", "Pending CEO Approval"],
-    ["approved", "Fully Approved Payroll Batches"],
+    ["approved", "Approved Payroll"],
   ];
   dashboard.innerHTML = `<nav><h2>${titles[tab]}</h2><span>${escapeText(state.actor)} · ${state.mode === "view" ? "View only" : "Edit"}</span></nav>
   <div class="stats totals">${cards.map(([key, title]) => `<button data-count="${key}">${title}<b>${key === "approved" ? state.cycles.filter((c) => c.status === "approved").length : pairs.filter(({ r, c }) => !key || cardMatch(key, r, c)).length}</b></button>`).join("")}</div>
@@ -636,7 +647,10 @@ dashboard.oninput = (e) => {
     for (const b of dashboard.querySelectorAll(
       '[data-action="submit"],[data-action="prepare"]',
     ))
-      b.disabled = true;
+      {
+        b.disabled = true;
+        $("#signSteps").textContent = "Details changed. Verify the values and select Confirm Details again before signing.";
+      }
 };
 dashboard.onchange = (e) => {
   const t = e.target;

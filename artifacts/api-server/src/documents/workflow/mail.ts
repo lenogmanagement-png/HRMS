@@ -1,3 +1,4 @@
+import { releaseApproved } from "../../lib/fteRelease";
 import nodemailer from "nodemailer";
 import { pool } from "@workspace/db";
 
@@ -28,7 +29,7 @@ export function notification(event: string, meta: Record<string, string>) {
       "Sign in to FTE & ICS Administration",
       process.env.FTE_TEST_CLUSTER === "disposable"
         ? "/fte-ics/preview"
-        : process.env.FTE_MODULE_ORIGIN + "/hr-administration/fte-ics",
+        : process.env.FTE_MODULE_ORIGIN + "/fte-ics",
     ]
       .filter(Boolean)
       .join("\n"),
@@ -81,6 +82,7 @@ export function startMail(test: boolean) {
   });
   async function poll() {
     try {
+      if (!(await releaseApproved())) throw Error("Release approval unavailable");
       await deliver(async (to, event, meta) => {
         await mail.sendMail({
           from,

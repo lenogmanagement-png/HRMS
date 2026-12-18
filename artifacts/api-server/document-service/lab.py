@@ -14,6 +14,12 @@ import threading
 
 base = Path(__file__).resolve().parent.parent
 cluster = base.parent.parent/".local"/"fte-synthetic"
+if Path("cluster-id").exists():
+    import re
+    identity = Path("cluster-id").read_text().strip()
+    if not re.fullmatch("[0-9a-f]{24}", identity):
+        sys.exit(75)
+    cluster = cluster / identity
 if os.environ["PGHOST"]!=str(cluster) or not Path("ca.pem").exists():
     sys.exit(80)
 

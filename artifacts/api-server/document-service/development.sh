@@ -20,6 +20,24 @@ chmod 700 "$state" "$keys"
 cd "$state"
 exec 9>service.lock
 flock -w 12 9 || exit 74
+# Bind each fresh runner home to its own persistent synthetic cluster.
+# Never initialize a replacement key against an existing document store.
+if [[ -f "$keys/cluster-id" || ! -f "$keys/bootstrap.json" ]]; then
+  if [[ ! -f "$keys/cluster-id" ]]; then
+    [[ ! -e "$keys/storage" ]] || exit 77
+    openssl rand -hex 12 > "$keys/cluster-id.new"
+    mv "$keys/cluster-id.new" "$keys/cluster-id"
+  fi
+  id=$(cat "$keys/cluster-id")
+  [[ $id =~ ^[0-9a-f]{24}$ ]] || exit 77
+  state="$state/$id"
+  mkdir -p "$state"
+  cd "$state"
+fi
+if [[ -e vault-ready && ( ! -s "$keys/bootstrap.json" || ! -d "$keys/storage" ) ]]; then
+  echo "FTE synthetic Vault bootstrap or storage missing for this database" >&2
+  exit 77
+fi
 export PGHOST="$state" PGDATABASE=postgres
 export VAULT_ADDR=https://127.0.0.1:28436 VAULT_CACERT="$keys/ca.pem"
 cleanup() {
@@ -38,7 +56,9 @@ if ! pg_ctl -D pg status >/dev/null 2>&1; then
 fi
 started=yes
 [[ $(psql -XAtqc 'SHOW data_directory') == "$state/pg" ]] || exit 75
-if [[ ! -e schema-ready ]]; then
+if [[ -e schema-ready ]]; then
+  [[ $(psql -XAtqc "SELECT inet_server_addr() IS NULL AND to_regclass('public.fte_disposable_test') IS NOT NULL") == t ]] || exit 75
+else
   psql -Xq -v ON_ERROR_STOP=1 <<'SQL'
 CREATE ROLE fte_processor LOGIN;
 CREATE ROLE fte_workflow LOGIN;
@@ -106,7 +126,7 @@ for i in {1..80}; do
 done
 kill -0 "$vaultpid" || exit 76
 if [[ ! -e "$keys/bootstrap.json" ]]; then
-  [[ ! -e vault-ready ]] || exit 76
+  [[ ! -e vault-ready ]] || exit 77
   vault operator init -key-shares=1 -key-threshold=1 -format=json >"$keys/bootstrap.new" || exit 76
   mv "$keys/bootstrap.new" "$keys/bootstrap.json"
 fi
@@ -122,22 +142,22 @@ if r.status!=200 or json.loads(r.read())["sealed"]:sys.exit(76)
 PY
 export VAULT_TOKEN=$(python3 -c 'import sys,json;print(json.load(open(sys.argv[1]))["root_token"])' "$keys/bootstrap.json")
 if [[ ! -e vault-ready ]]; then
-  vault secrets enable transit
-  vault write -f transit/keys/fte-ics >/dev/null
+  vault secrets enable transit || exit 76
+  vault write -f transit/keys/fte-ics >/dev/null || exit 76
   touch vault-ready
 fi
-vault policy write processor "$base/document-service/vault-policy.hcl"
-vault token create -policy=processor -no-default-policy -ttl=24h -field=token >"$keys/token"
+vault policy write processor "$base/document-service/vault-policy.hcl" || exit 76
+vault token create -policy=processor -no-default-policy -ttl=24h -field=token >"$keys/token" || exit 76
 unset VAULT_TOKEN
 cd "$keys"
-bash "$base/document-service/install-ocr.sh"
+bash "$base/document-service/install-ocr.sh" || exit 78
 env -i FTE_OCR_SCRIPT="$base/document-service/ocr.py" FTE_OCR_DIR="$HOME/.local/share/fte-ocr" PATH="$PATH" APP_DATABASE_URL="postgresql://fte_workflow@localhost/postgres?host=$state" \
  FTE_TEST_CLUSTER=disposable FTE_PORT=29445 FTE_WORKSPACE_ORIGIN=https://127.0.0.1:29445 FTE_VAULT_ORIGIN="$VAULT_ADDR" FTE_VAULT_CA="$VAULT_CACERT" FTE_VAULT_TOKEN_FILE="$keys/token" \
  FTE_CLIENT_CA=ca.pem FTE_TLS_CERT=server.pem FTE_TLS_KEY=server.key FTE_ENROLLMENTS=enrollments.json \
  node "$base/dist-documents/workflow.cjs" &
 processor=$!
 sleep 1
-kill -0 "$processor" || exit 76
+kill -0 "$processor" || exit 79
 python3 -B "$base/document-service/lab.py" &
 adapter=$!
 rc=0

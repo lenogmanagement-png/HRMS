@@ -1,3 +1,6 @@
+import { ftePreflight } from "../lib/ftePreflight";
+import { logger } from "../lib/logger";
+import { releaseApproved, validPayrollOrigins } from "../lib/fteRelease";
 import { createHash, randomBytes } from "node:crypto";
 import { confidentialAccess } from "../middlewares/confidentialAccess";
 import { Router, type IRouter } from "express";
@@ -258,6 +261,7 @@ router.use("/fte-ics", async (req, res, next) => {
 // The HRMS process issues a one-use handoff. Only the independent
 // workspace can redeem it, using the same person's enrolled certificate.
 function developmentLink() {
+  if (process.env.NODE_ENV === "production") return undefined;
   const origin = process.env.FTE_DEVELOPMENT_ORIGIN;
   return origin && /^https:\/\/[a-z0-9.-]+\.replit\.dev$/.test(origin)
     ? origin + "/fte-ics/preview"
@@ -269,16 +273,10 @@ async function workspaceConfiguration() {
   const origin = process.env.FTE_WORKSPACE_ORIGIN;
   if (process.env.NODE_ENV !== "production")
     reasons.push("Development is isolated from live payroll.");
-  if (process.env.FTE_SECURITY_VERIFIED !== "true")
-    reasons.push("Independent security approval is missing.");
-  if (
-    !origin ||
-    !URL.canParse(origin) ||
-    new URL(origin).origin !== origin ||
-    !origin.startsWith("https://") ||
-    new URL(origin).hostname.endsWith(".replit.dev")
-  )
-    reasons.push("A dedicated production HTTPS origin is missing or invalid.");
+  if (!(await releaseApproved()))
+    reasons.push("Independent security approval is missing, expired or unverifiable.");
+  if (!validPayrollOrigins(origin, process.env.FTE_MODULE_ORIGIN))
+    reasons.push("Dedicated payroll and HRMS HTTPS origins are missing or invalid.");
   const {
     rows: [access],
   } = await db.execute(sql`
@@ -286,8 +284,14 @@ async function workspaceConfiguration() {
       to_regnamespace('fte_private') IS NOT NULL AS storage,
       to_regclass('public.fte_disposable_test') IS NOT NULL AS synthetic,
       CASE WHEN to_regnamespace('fte_private') IS NOT NULL
-        THEN has_schema_privilege('fte_private','USAGE') ELSE false END AS exposed,
+        THEN has_schema_privilege('fte_private','USAGE')
+          OR (SELECT rolsuper OR rolcreaterole OR rolcreatedb FROM pg_roles WHERE rolname=current_user)
+          OR EXISTS (SELECT FROM pg_roles WHERE rolname IN ('fte_owner','fte_workflow','fte_processor','fte_security','pg_read_all_data','pg_write_all_data')
+                     AND pg_has_role(oid,'MEMBER'))
+          ELSE false END AS exposed,
       CASE WHEN to_regclass('public.fte_ics_launch') IS NOT NULL THEN
+        NOT has_table_privilege('public.fte_ics_launch','SELECT,UPDATE,DELETE,TRUNCATE') AND
+        NOT has_column_privilege('public.fte_ics_launch','expires','INSERT') AND
         has_column_privilege('public.fte_ics_launch','actor','INSERT') AND
         has_column_privilege('public.fte_ics_launch','digest','INSERT') AND
         has_column_privilege('public.fte_ics_launch','session_digest','INSERT')
@@ -373,3 +377,9 @@ router.use(
   },
 );
 export default router;
+
+if (process.env.NODE_ENV === "production" && process.env.FTE_LOG_PREFLIGHT === "true") {
+  void ftePreflight()
+    .then((checks) => logger.info({ checks }, "FTE payroll preflight"))
+    .catch(() => logger.warn("FTE payroll preflight unavailable"));
+}

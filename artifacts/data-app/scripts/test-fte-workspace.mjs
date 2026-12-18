@@ -13,7 +13,7 @@ try {
       console.log(r.status(), r.url());
   });
   await p.goto(
-    (process.env.FTE_TEST_URL || "http://127.0.0.1:24452") + "/fte-ics/preview",
+    (process.env.FTE_TEST_URL || "http://127.0.0.1:24452") + "/fte-ics/preview?month=" + (process.env.FTE_TEST_MONTH || "2098-04"),
   );
   const f = p.frameLocator("iframe").first();
   await f.getByText("Create New Payroll").waitFor();
@@ -86,8 +86,20 @@ try {
         values.includes("RM 1,234.56"),
     );
     assert.equal(await f.locator("#pax").inputValue(), "15");
+    await act("fixture");
+    await wait();
+    assert.match(await f.locator("article h3").first().innerText(), /Version 2/);
+    assert.equal(await f.locator('[data-action="source"]:visible').count(), 1);
+    assert.equal(await f.locator('[data-action="submit"]').isDisabled(), true);
+    await act("save");
+    await wait();
+    await act("refresh");
+    await wait();
+    assert.equal(await f.locator("#pax").inputValue(), "15");
     await pdf("source");
     await act("confirm");
+    await wait();
+    assert.equal(await f.locator('[data-action="submit"]').isEnabled(), true);
     await pdf("preview");
     await act("submit");
     await wait();
