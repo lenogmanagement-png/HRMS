@@ -902,7 +902,8 @@ router.get("/fte-ics/cycles/:id/departments/:dept/report", async (req, res) => {
   const names = await namesOf([v.reviewerId]);
   const seat = (await reviewerSeats(db)).get(k) ?? null;
   const reviewerId = v.reviewerId ?? seat;
-  const sigs = await signatures([v.reviewerId]);
+  // The preparer's saved signature goes on Prepared by, like the reviewer's on Reviewed by.
+  const sigs = await signatures([v.reviewerId, v.submittedBy]);
   const reviewerName = reviewerId ? ((await namesOf([reviewerId])).get(reviewerId) ?? null) : null;
   const pdf = fteIcsPdf({
     kind: "department",
@@ -931,7 +932,7 @@ router.get("/fte-ics/cycles/:id/departments/:dept/report", async (req, res) => {
         title: "HR · Payroll Initiator",
         name: await actorName(v.submittedBy),
         at: v.submittedAt,
-        signature: null,
+        signature: sigs.get(v.submittedBy) ?? null,
       },
       {
         heading: "REVIEWED BY",
