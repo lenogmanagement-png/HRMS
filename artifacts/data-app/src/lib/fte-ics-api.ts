@@ -124,13 +124,15 @@ export interface CycleDetail {
     rows: FteRoundRow[];
     totals: FteSummary;
     sentAt: string;
-    decision: "approved" | "rejected" | null;
+    decision: "approved" | "rejected" | "recalled" | null;
     decidedBy: string | null;
     decidedAt: string | null;
     reason: string | null;
     returnedDepartments: string[] | null;
   }[];
   ceoActions: string[];
+  /** "recall": the HR person who sent it may pull the report back from the CEO. Older answers lack it. */
+  hrActions?: string[];
   ceoBlocked: string | null;
   events: { id: number; department: string | null; action: string; actorName: string; comment: string; at: string }[];
   staffNotes: Record<string, Record<string, string[]>>;

@@ -177,6 +177,50 @@ export function mailRejectedByCeo(
   );
 }
 
+/** HR pulled a department back from its reviewer: the reviewer need not act on it. */
+export function mailRecalledFromReviewer(
+  cycle: MailCycle,
+  appUrl: string,
+  reviewerId: number,
+  department: string,
+  hr: string,
+  reason: string,
+  wasSigned: boolean,
+) {
+  return send(
+    cycle,
+    appUrl,
+    reviewerId,
+    `FTE & ICS payroll ${cycle.reference} was recalled by HR (${fteDepartmentName(department)})`,
+    [
+      `${hr} recalled the ${fteDepartmentName(department)} payroll to correct it.`,
+      `Reason: ${reason}`,
+      wasSigned
+        ? "Your signed review of that version no longer counts. You will get a new request when HR sends it again."
+        : "There is nothing for you to review until HR sends it again.",
+    ],
+    [["Department", fteDepartmentName(department)]],
+    "Open the payroll",
+  );
+}
+
+/** HR pulled the company report back from the CEO before a decision. */
+export function mailRecalledFromCeo(cycle: MailCycle, appUrl: string, ceoId: number, hr: string, reason: string) {
+  return send(
+    cycle,
+    appUrl,
+    ceoId,
+    `FTE & ICS payroll ${cycle.reference} was recalled by HR`,
+    [
+      `${hr} recalled the company payroll report before your decision, to correct it.`,
+      `Reason: ${reason}`,
+      "There is nothing for you to approve until every department is reviewed again.",
+    ],
+    [],
+    "Open the payroll",
+  );
+}
+
 export function mailApproved(
   cycle: MailCycle,
   appUrl: string,

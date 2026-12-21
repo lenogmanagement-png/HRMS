@@ -13,7 +13,7 @@ HR prepares the monthly FTE and ICS payroll per department from the Infotech Exc
 
 | Role | Who | Can do |
 | --- | --- | --- |
-| HR Payroll Initiator | Any number of HR staff | Open cycles, upload each department's Excel, mark a department not applicable, send for review, recall, reopen after a return |
+| HR Payroll Initiator | Any number of HR staff | Open cycles, upload each department's Excel, mark a department not applicable, send for review, recall what they sent until the CEO approves, reopen after a return |
 | Department Reviewer | Exactly one person per department | Sign or return their department, for both companies |
 | CEO Approver | Exactly one person | Approve and sign each company report, or reject it naming the departments at fault |
 | View only | Anyone with a View only grant | Read what their role allows; no actions |
@@ -35,6 +35,16 @@ If the screens or the Admin → Users editor say the payroll tables are missing,
 5. When every department is reviewed or not applicable (at least one reviewed), the company report goes to the CEO by email.
 6. The CEO approves and signs, or rejects with a reason and ticks the departments at fault. Only those departments go back to HR; the others keep their sign off. When the returned departments are reviewed again, a new report round goes to the CEO.
 7. On approval the signed PDF is stored encrypted, HR is emailed, and every employee line goes into **Approved Payroll**.
+
+### Recall (before the CEO approves)
+
+Only the HR person who sent it can recall, always with a written reason, and only until the CEO approves. After approval nothing can be recalled.
+
+1. **A department** that is with its reviewer, or already reviewed while the cycle is still being prepared: it goes back to a draft with its lines kept. A signed review of that version no longer counts; the next send is a new version for the reviewer to sign. The reviewer is emailed with the reason.
+2. **The company report** while it is with the CEO: anyone who sent one of its departments can recall it. The round closes as recalled (kept in the history), every department goes back to a draft with its lines kept, and each is sent and reviewed again. The CEO and the reviewers who had signed are emailed with the reason.
+3. A recalled draft keeps its Excel and lines for HR to edit. **Remove Excel** takes the file and its lines off the draft (the file itself stays in the record), so HR can upload afresh.
+
+Needs `lib/db/migrations/20261221_fte_ics_recall.sql` (widens the CEO round decision check to accept `recalled`; safe to rerun).
 
 ## Excel checks
 
