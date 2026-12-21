@@ -22,6 +22,10 @@ Assigning a seat that someone else holds moves it to the new person; the editor 
 
 Visibility: initiators and the CEO see every cycle; a reviewer sees only their departments; anyone else gets 404.
 
+Dev login (development preview only, never in production): the default dev login account opens FTE & ICS with edit and HR Payroll Initiator rights without a grant. Signing as a reviewer or approving as the CEO still needs the real seat, so to test those steps sign in through dev login with that person's email.
+
+If the screens or the Admin → Users editor say the payroll tables are missing, the migration has not been run in that database.
+
 ## Monthly flow
 
 1. HR opens a cycle for one company (LPS or LSB) and one month. Each company and month pair is one cycle, and the two companies move independently.
