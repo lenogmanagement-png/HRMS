@@ -9,10 +9,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { AuthContext, useAuth, type AuthContextValue } from "@/components/auth-provider";
-import type { PublicUser } from "@/lib/auth-api";
+import { fetchFteAccess, type PublicUser } from "@/lib/auth-api";
 import { LESSONS, findLesson } from "./lessons";
 import { loadFixtureData } from "./fixtures";
 import { setTutorialActive } from "./mode";
@@ -242,10 +242,12 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       // The dummy data loads on first use, so it never weighs on the normal app.
       const data = await loadFixtureData();
       // Fresh dummy data for every lesson: install replaces the fake server.
-      installSandbox(tutorialUserFor(realUser) as unknown as Record<string, unknown>, data, {
-        before: sandboxBefore,
-        after: sandboxAfter,
-      });
+      installSandbox(
+        tutorialUserFor(realUser) as unknown as Record<string, unknown>,
+        data,
+        { before: sandboxBefore, after: sandboxAfter },
+        lesson.id,
+      );
       setTutorialActive(true);
       setTutorialCookie();
         try {
@@ -372,13 +374,31 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     setRun((r) => (r ? { ...r, hintShown: true } : r));
   }, []);
 
+  // FTE & ICS payroll is confidential, so its lessons are listed only for
+  // people who can open the module for real. Asked outside a lesson (the
+  // sandbox answers inside one) and kept while a lesson runs.
+  const fteAccess = useQuery({
+    queryKey: ["tutorial-fte-access", realUser?.id],
+    queryFn: fetchFteAccess,
+    enabled: !!realUser && realUser.id > 0 && !active,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const [fteAllowed, setFteAllowed] = useState(false);
+  useEffect(() => {
+    if (active) return;
+    if (fteAccess.isError) setFteAllowed(false);
+    else if (fteAccess.data) setFteAllowed(fteAccess.data.mode === "edit" || fteAccess.data.mode === "view");
+  }, [active, fteAccess.data, fteAccess.isError]);
+  const lessons = useMemo(() => LESSONS.filter((l) => l.module !== "fte" || fteAllowed), [fteAllowed]);
+
   const value = useMemo<TutorialContextValue>(
     () => ({
       active,
       run,
       lang,
       setLang,
-      lessons: LESSONS,
+      lessons,
       progress,
       pickerOpen,
       setPickerOpen,
@@ -390,7 +410,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       showHint,
       memory: memoryRef.current,
     }),
-    [active, run, lang, setLang, progress, pickerOpen, start, exit, next, choose, showHint, realUser?.role],
+    [active, run, lang, setLang, lessons, progress, pickerOpen, start, exit, next, choose, showHint, realUser?.role],
   );
 
   const tutorialUser = useMemo(

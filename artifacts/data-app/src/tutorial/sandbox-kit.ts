@@ -211,4 +211,6 @@ export class Routes {
 export interface SandboxContext {
   user: Json;
   userName: string;
+  /** The lesson being played, for modules whose data depends on the role it teaches. */
+  lessonId: string;
 }

@@ -154,6 +154,7 @@ async function main() {
     });
     const page = await context.newPage();
     const leaked = [];
+    let fteMode = "none";
     const progress = [];
     page.on("pageerror", (e) => failures.push(`Page error: ${e.message}`));
 
@@ -163,6 +164,9 @@ async function main() {
       if (url.pathname === "/api/auth/me") return route.fulfill({ json: { user: USER } });
       if (url.pathname === "/api/auth/sso/config") return route.fulfill({ json: { enabled: false } });
       if (url.pathname === "/api/auth/dev/config") return route.fulfill({ json: { enabled: false } });
+      // The stand-in has FTE & ICS access once `fteMode` is "edit", so the
+      // FTE & ICS lessons are listed; they are hidden without it.
+      if (url.pathname === "/api/auth/fte-ics-access") return route.fulfill({ json: { mode: fteMode } });
       if (url.pathname === "/api/tutorial/progress") {
         if (req.method() === "POST") {
           const row = { lessonId: req.postDataJSON().lessonId, completedAt: new Date().toISOString() };
@@ -186,6 +190,15 @@ async function main() {
     await page.getByTestId("tutorial-picker").waitFor();
     await page.waitForTimeout(300);
     await shot(page, "00", "lesson-picker");
+    // FTE & ICS payroll lessons only for people with FTE & ICS access.
+    if (await page.getByTestId("lesson-fte-hr").count())
+      failures.push("The FTE & ICS lessons are listed for someone without FTE & ICS access");
+    await page.keyboard.press("Escape");
+    fteMode = "edit";
+    await page.reload();
+    await page.locator('[data-tour="header-tutorial"]').waitFor({ timeout: 30000 });
+    await page.locator('[data-tour="header-tutorial"]').click();
+    await page.getByTestId("lesson-fte-hr").waitFor({ timeout: 10000 });
     await page.keyboard.press("Escape");
 
     const lessons = await page.evaluate(async () => {

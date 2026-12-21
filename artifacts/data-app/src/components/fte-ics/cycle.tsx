@@ -26,6 +26,7 @@ import {
   type UploadResult,
 } from "@/lib/fte-ics-api";
 import { cn } from "@/lib/utils";
+import { isTutorialActive } from "@/tutorial/mode";
 import { CycleBadge, DeptBadge, ErrorText, LinesTable, Section, TotalsStrip, num, rm, td, th } from "./shared";
 
 const eventLabels: Record<string, string> = {
@@ -341,8 +342,12 @@ function DepartmentPanel({ d, dept, queryKey }: { d: CycleDetail; dept: DeptView
     void client.invalidateQueries({ queryKey });
   };
   const upload = useMutation({
-    mutationFn: async (file: File) => {
-      const payload = await readFteExcel(file);
+    // null: a tutorial lesson, where no file is read from the learner's
+    // computer and the tutorial's demo Infotech file is used instead.
+    mutationFn: async (file: File | null) => {
+      const payload = file
+        ? await readFteExcel(file)
+        : { fileName: "DEMO Infotech payroll.xlsx", fileBase64: "", cells: [] };
       return fteRequest<UploadResult>(`/cycles/${d.cycle.id}/departments/${dept.key}/upload`, "POST", {
         ...payload,
         lockVersion: dept.lockVersion,
@@ -448,7 +453,7 @@ function DepartmentPanel({ d, dept, queryKey }: { d: CycleDetail; dept: DeptView
                     if (f) upload.mutate(f);
                   }}
                 />
-                <Button size="sm" variant={imp ? "outline" : "default"} disabled={busy} onClick={() => fileInput.current?.click()}>
+                <Button size="sm" variant={imp ? "outline" : "default"} disabled={busy} onClick={() => (isTutorialActive() ? upload.mutate(null) : fileInput.current?.click())}>
                   <Upload className="size-4" /> {upload.isPending ? "Reading…" : imp ? "Replace Excel" : "Upload Infotech Excel"}
                 </Button>
                 {imp && (

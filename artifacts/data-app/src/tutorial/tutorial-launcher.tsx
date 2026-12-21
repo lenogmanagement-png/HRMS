@@ -21,6 +21,7 @@ const MODULE_ORDER = [
   "recruitment",
   "satisfaction",
   "payroll",
+  "fte",
   "external",
 ] as const;
 

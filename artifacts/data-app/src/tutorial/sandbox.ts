@@ -22,6 +22,7 @@
 import type { SandboxRequest } from "./types";
 import { Routes, type SandboxContext, type SandboxResponse } from "./sandbox-kit";
 import { registerFixtures, type FixtureData } from "./fixtures";
+import { toast } from "@/hooks/use-toast";
 
 export const TUTORIAL_COOKIE = "hrms_tutorial";
 
@@ -56,9 +57,9 @@ class FakeServer {
   routes = new Routes();
   ctx: SandboxContext;
 
-  constructor(user: Json, data: FixtureData) {
+  constructor(user: Json, data: FixtureData, lessonId: string) {
     const userName = [user.firstName, user.lastName].filter(Boolean).join(" ") || String(user.email ?? "You");
-    this.ctx = { user, userName };
+    this.ctx = { user, userName, lessonId };
     registerFixtures(this.routes, this.ctx, data);
   }
 
@@ -150,8 +151,8 @@ async function answer(method: string, url: URL, rawBody: unknown): Promise<Respo
   return toResponse(res);
 }
 
-export function installSandbox(user: Json, data: FixtureData, nextHooks: SandboxHooks): void {
-  server = new FakeServer(user, data);
+export function installSandbox(user: Json, data: FixtureData, nextHooks: SandboxHooks, lessonId = ""): void {
+  server = new FakeServer(user, data, lessonId);
   hooks = nextHooks;
   sandboxLog.handled = [];
   sandboxLog.unknown = [];
@@ -159,6 +160,10 @@ export function installSandbox(user: Json, data: FixtureData, nextHooks: Sandbox
   (window as unknown as { __hrmsTutorialSandbox?: SandboxLog }).__hrmsTutorialSandbox = sandboxLog;
   if (originalFetch) return;
 
+  // Links to files and PDFs (`<a href="/api/...">`) are opened by the browser
+  // itself, not through fetch, so they would reach the real server. During a
+  // lesson they open nothing; the fake server has no files to give.
+  document.addEventListener("click", stopApiLinks, true);
   originalFetch = window.fetch;
   const passthroughFetch = originalFetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -206,7 +211,24 @@ export function installSandbox(user: Json, data: FixtureData, nextHooks: Sandbox
   }
 }
 
+/** Stops a click on a link to `/api/...` while a lesson runs, and says why. */
+function stopApiLinks(e: MouseEvent): void {
+  if (!server) return;
+  const link = e.target instanceof Element ? e.target.closest("a[href]") : null;
+  if (!link) return;
+  const url = new URL(link.getAttribute("href")!, window.location.href);
+  if (!isApi(url)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  sandboxLog.blocked.push(`link ${url.pathname}`);
+  toast({
+    title: "Tutorial mode",
+    description: "Files and PDFs do not open during a lesson. At work, this opens the real document.",
+  });
+}
+
 export function uninstallSandbox(): void {
+  document.removeEventListener("click", stopApiLinks, true);
   server = null;
   hooks = {};
   if (originalFetch) window.fetch = originalFetch;

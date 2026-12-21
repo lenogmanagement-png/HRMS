@@ -8,9 +8,11 @@ export const FTE_PATH = "/fte-ics";
 export function useFteAccess(open = false) {
   const { user } = useAuth();
   const { active } = useTutorial();
-  const enabled = !!user && user.id > 0 && !active;
+  // During a lesson the tutorial's sandbox answers: closed in most lessons,
+  // and the role the lesson teaches in the FTE & ICS ones.
+  const enabled = !!user && user.id > 0;
   const query = useQuery({
-    queryKey: ["fte-access", user?.id, open],
+    queryKey: ["fte-access", user?.id, open, active],
     queryFn: open ? openFteModule : fetchFteAccess,
     enabled,
     retry: false,
