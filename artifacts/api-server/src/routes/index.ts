@@ -8,6 +8,7 @@ import ssoAuthRouter from "./ssoAuth";
 import devAuthRouter from "./devAuth";
 import lenogIntegrationRouter from "./lenogIntegration";
 import odosIntegrationRouter from "./odosIntegration";
+import opexIntegrationRouter from "./opexIntegration";
 import adminUsersRouter from "./adminUsers";
 import companiesRouter from "./companies";
 import subDepartmentsRouter from "./subDepartments";
@@ -40,6 +41,8 @@ router.use(lenogIntegrationRouter);
 // ODOS pulls the external manpower table with its shared-secret Bearer
 // token; the admin routes in the same router guard themselves.
 router.use(odosIntegrationRouter);
+// The Admin System's OPEX pulls approved FTE & ICS payroll totals with its own bearer key.
+router.use(opexIntegrationRouter);
 // Everything below requires an approved, authenticated user. View-only is
 // enforced by each HRMS router's requireModule("hrms") gate.
 router.use(["/admin/users/:id/fte-ics", "/fte-ics", "/auth/fte-ics-access"], auditFteDenials);
