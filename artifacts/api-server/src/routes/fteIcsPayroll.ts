@@ -707,6 +707,17 @@ async function signatures(ids: (number | null | undefined)[]) {
   return new Map(rows.map((s) => [s.userId, s.image]));
 }
 
+/** Each person's position (job title) from their HRMS account, shown under their name. */
+async function positionsOf(ids: (number | null | undefined)[]) {
+  const wanted = [...new Set(ids.filter((x): x is number => !!x))];
+  if (!wanted.length) return new Map<number, string>();
+  const rows = await db
+    .select({ id: usersTable.id, position: usersTable.position })
+    .from(usersTable)
+    .where(inArray(usersTable.id, wanted));
+  return new Map(rows.filter((u) => u.position?.trim()).map((u) => [u.id, u.position!.trim()]));
+}
+
 async function companyPdf(
   cycle: Cycle,
   round: { round: number; rows: FteRoundRow[]; totals: ReturnType<typeof fteCompanyTotals> },
@@ -714,12 +725,14 @@ async function companyPdf(
 ) {
   const sigs = await signatures([...round.rows.map((r) => r.reviewerId), ceo.id]);
   const ceoName = ceo.id ? await actorName(ceo.id) : null;
+  const positions = await positionsOf([...round.rows.map((r) => r.reviewerId), ceo.id]);
   const reviewers: FteSigner[] = round.rows
     .filter((r) => r.status === "reviewed")
     .map((r) => ({
       heading: "REVIEWED BY",
       title: fteDepartmentName(r.department),
       name: r.reviewerName,
+      position: r.reviewerId ? (positions.get(r.reviewerId) ?? null) : null,
       at: r.reviewedAt ? new Date(r.reviewedAt) : null,
       signature: r.reviewerId ? (sigs.get(r.reviewerId) ?? null) : null,
       chop: fteCompanyChop(cycle.company),
@@ -739,6 +752,7 @@ async function companyPdf(
         heading: "APPROVED BY",
         title: "Chief Executive Officer",
         name: ceoName,
+        position: ceo.id ? (positions.get(ceo.id) ?? null) : null,
         at: ceo.at,
         signature: ceo.at && ceo.id ? (sigs.get(ceo.id) ?? null) : null,
       },
@@ -905,10 +919,14 @@ router.get("/fte-ics/cycles/:id/departments/:dept/signoff", async (req, res) => 
   const v = dept ? await latestVersion(db, dept) : null;
   if (!cycle || !dept || !v) throw new FtePayrollError(404, "Department not found.");
   const sigs = await signatures([v.submittedBy, v.reviewerId]);
+  const reviewerId = v.reviewerId ?? (await reviewerSeats(db)).get(k) ?? null;
+  const positions = await positionsOf([v.submittedBy, reviewerId]);
   res.setHeader("Cache-Control", "private, no-store");
   res.json({
     version: v.version,
     chop: fteCompanyChop(cycle.company),
+    preparedPosition: positions.get(v.submittedBy) ?? null,
+    reviewedPosition: reviewerId ? (positions.get(reviewerId) ?? null) : null,
     preparedSignature: sigs.get(v.submittedBy) ?? null,
     reviewedSignature: v.reviewerId && v.reviewedAt ? (sigs.get(v.reviewerId) ?? null) : null,
   });
@@ -934,6 +952,7 @@ router.get("/fte-ics/cycles/:id/departments/:dept/report", async (req, res) => {
   // The preparer's saved signature goes on Prepared by, like the reviewer's on Reviewed by.
   const sigs = await signatures([v.reviewerId, v.submittedBy]);
   const reviewerName = reviewerId ? ((await namesOf([reviewerId])).get(reviewerId) ?? null) : null;
+  const positions = await positionsOf([v.submittedBy, reviewerId]);
   const pdf = fteIcsPdf({
     kind: "department",
     reference: cycle.reference,
@@ -960,6 +979,7 @@ router.get("/fte-ics/cycles/:id/departments/:dept/report", async (req, res) => {
         heading: "PREPARED BY",
         title: "HR · Payroll Initiator",
         name: await actorName(v.submittedBy),
+        position: positions.get(v.submittedBy) ?? null,
         at: v.submittedAt,
         signature: sigs.get(v.submittedBy) ?? null,
         chop: fteCompanyChop(cycle.company),
@@ -968,6 +988,7 @@ router.get("/fte-ics/cycles/:id/departments/:dept/report", async (req, res) => {
         heading: "REVIEWED BY",
         title: fteDepartmentName(k),
         name: reviewerName,
+        position: reviewerId ? (positions.get(reviewerId) ?? null) : null,
         at: v.reviewedAt,
         signature: v.reviewerId ? (sigs.get(v.reviewerId) ?? null) : null,
         chop: fteCompanyChop(cycle.company),
