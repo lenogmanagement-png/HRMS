@@ -1,4 +1,4 @@
-import { jsPDF } from "jspdf";
+import { GState, jsPDF } from "jspdf";
 import { autoTable, type RowInput } from "jspdf-autotable";
 import {
   FTE_COMPANIES,
@@ -26,6 +26,8 @@ export interface FteSigner {
   heading: string;
   title: string;
   name: string | null;
+  /** Their position (job title), printed under the name. */
+  position?: string | null;
   at: Date | null;
   signature: string | null;
   /** The company chop, stamped once this box is signed. */
@@ -214,7 +216,7 @@ export function fteIcsPdf(input: FtePdfInput): Buffer {
   const signers = input.signers;
   const gap = 4;
   const boxW = Math.min(52, (pageW - margin * 2 - gap * (signers.length - 1)) / Math.max(1, signers.length));
-  const boxH = 38;
+  const boxH = 41;
   let panelTop = pageH - 14 - boxH;
   if (y + 4 > panelTop) {
     doc.addPage();
@@ -233,8 +235,10 @@ export function fteIcsPdf(input: FtePdfInput): Buffer {
     doc.setFont("helvetica", "normal").setFontSize(6.5).setTextColor(...grey);
     doc.text(doc.splitTextToSize(s.title, boxW - 4)[0] ?? "", x + boxW / 2, panelTop + 10.5, { align: "center" });
     const sigTop = panelTop + 12;
-    // A signed box with a chop: the chop sits at the right, over the end of
-    // the signature as on paper, and above the line so the name stays clear.
+    // A signed box with a chop: the signature sits in the middle and the chop is
+    // stamped over it, a little to the right, as on paper. The chop goes on top,
+    // slightly see through, so a signature saved with a white background never
+    // hides it. Both stay above the line so the name stays clear.
     let chop: { w: number; h: number } | null = null;
     if (s.at && s.chop) {
       try {
@@ -249,7 +253,7 @@ export function fteIcsPdf(input: FtePdfInput): Buffer {
       try {
         const type = s.signature.startsWith("data:image/png") ? "PNG" : "JPEG";
         const p = doc.getImageProperties(s.signature);
-        const areaW = chop ? boxW - 8 - chop.w * 0.6 : boxW - 8;
+        const areaW = boxW - 8;
         const maxH = 11;
         const scale = Math.min(areaW / p.width, maxH / p.height);
         const w = p.width * scale;
@@ -261,24 +265,42 @@ export function fteIcsPdf(input: FtePdfInput): Buffer {
     }
     if (chop && s.chop) {
       try {
-        doc.addImage(s.chop, "PNG", x + boxW - chop.w - 2.5, sigTop - 1 + (13.5 - chop.h) / 2, chop.w, chop.h);
+        const cx = x + boxW / 2 + Math.min(7, boxW / 2 - chop.w / 2 - 2);
+        doc.saveGraphicsState();
+        doc.setGState(new GState({ opacity: 0.85 }));
+        doc.addImage(s.chop, "PNG", cx - chop.w / 2, sigTop - 1 + (13.5 - chop.h) / 2, chop.w, chop.h);
+        doc.restoreGraphicsState();
       } catch {
         // A chop jsPDF cannot read is left out; the box still shows who signed.
       }
     }
     doc.setDrawColor(209, 213, 219);
     doc.line(x + 3, sigTop + 13, x + boxW - 3, sigTop + 13);
+    // Name, then position under it, then the e-sign note and the time.
+    const position = s.position?.trim() ?? "";
+    let lineY = sigTop + 17;
     if (s.at) {
       doc.setFont("helvetica", "bold").setFontSize(7.5).setTextColor(17, 24, 39);
-      doc.text(doc.splitTextToSize(s.name ?? "", boxW - 4)[0] ?? "", x + boxW / 2, sigTop + 17, { align: "center" });
+      doc.text(doc.splitTextToSize(s.name ?? "", boxW - 4)[0] ?? "", x + boxW / 2, lineY, { align: "center" });
       doc.setFont("helvetica", "normal").setFontSize(6.5).setTextColor(75, 85, 99);
-      if (!s.signature) doc.text("Confirmed electronically in HRMS", x + boxW / 2, sigTop + 21, { align: "center" });
-      doc.text(myt(s.at), x + boxW / 2, sigTop + 24.5, { align: "center" });
+      if (position) {
+        lineY += 3.4;
+        doc.text(doc.splitTextToSize(position, boxW - 4)[0] ?? "", x + boxW / 2, lineY, { align: "center" });
+      }
+      if (!s.signature) {
+        lineY += 3.4;
+        doc.text("Confirmed electronically in HRMS", x + boxW / 2, lineY, { align: "center" });
+      }
+      doc.text(myt(s.at), x + boxW / 2, lineY + 3.6, { align: "center" });
     } else {
       doc.setFont("helvetica", "italic").setFontSize(7).setTextColor(156, 163, 175);
       doc.text(doc.splitTextToSize(s.name ? `Pending: ${s.name}` : "Pending", boxW - 4)[0] ?? "", x + boxW / 2, sigTop + 19, {
         align: "center",
       });
+      if (position) {
+        doc.setFont("helvetica", "normal").setFontSize(6.5);
+        doc.text(doc.splitTextToSize(position, boxW - 4)[0] ?? "", x + boxW / 2, sigTop + 22.4, { align: "center" });
+      }
     }
   });
 

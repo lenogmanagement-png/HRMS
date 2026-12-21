@@ -46,6 +46,8 @@ export const fileUrl = (fileId: number) => `${fteApi}/files/${fileId}`;
 export interface DeptSignoff {
   version: number;
   chop: string | null;
+  preparedPosition: string | null;
+  reviewedPosition: string | null;
   preparedSignature: string | null;
   reviewedSignature: string | null;
 }

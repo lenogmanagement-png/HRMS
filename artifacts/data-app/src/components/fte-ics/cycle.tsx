@@ -630,6 +630,7 @@ function SignoffBoxes({ d, dept }: { d: CycleDetail; dept: DeptView }) {
         heading="Prepared by"
         title="HR · Payroll Initiator"
         name={sent.submittedBy}
+        position={img?.preparedPosition ?? null}
         at={sent.submittedAt}
         signature={img?.preparedSignature ?? null}
         chop={img?.chop ?? null}
@@ -638,6 +639,7 @@ function SignoffBoxes({ d, dept }: { d: CycleDetail; dept: DeptView }) {
         heading="Reviewed by"
         title={dept.name}
         name={sent.reviewedAt ? sent.reviewer : (dept.reviewer?.name ?? null)}
+        position={img?.reviewedPosition ?? null}
         at={sent.reviewedAt}
         signature={img?.reviewedSignature ?? null}
         chop={img?.chop ?? null}
@@ -650,6 +652,7 @@ function SignoffBox({
   heading,
   title,
   name,
+  position,
   at,
   signature,
   chop,
@@ -657,6 +660,7 @@ function SignoffBox({
   heading: string;
   title: string;
   name: string | null;
+  position: string | null;
   at: string | null;
   signature: string | null;
   chop: string | null;
@@ -667,20 +671,31 @@ function SignoffBox({
       <div className="bg-[#0f766e] py-1.5 text-xs font-bold uppercase tracking-wide text-white">{heading}</div>
       <div className="px-3 pb-3 pt-1.5">
         <div className="truncate text-xs text-gray-500">{title}</div>
-        <div className="relative mt-1 flex h-16 items-center border-b border-gray-300">
+        {/* The chop is stamped over the signature, a little to the right, as on paper. */}
+        <div className="relative mt-1 flex h-16 items-center justify-center border-b border-gray-300">
           {at && signature && (
-            <img src={signature} alt={`Signature of ${name ?? ""}`} className={cn("max-h-12 object-contain", chop ? "ml-1 max-w-[70%]" : "mx-auto max-w-full")} />
+            <img src={signature} alt={`Signature of ${name ?? ""}`} className="max-h-12 max-w-full object-contain" />
           )}
-          {at && chop && <img src={chop} alt="Company chop" className="absolute right-0 top-1/2 h-16 w-16 -translate-y-1/2 object-contain" />}
+          {at && chop && (
+            <img
+              src={chop}
+              alt="Company chop"
+              className="pointer-events-none absolute left-1/2 top-1/2 h-16 w-16 -translate-y-1/2 translate-x-[-25%] object-contain opacity-85 mix-blend-multiply"
+            />
+          )}
         </div>
         {at ? (
           <>
             <div className="mt-1.5 truncate text-sm font-semibold">{name}</div>
+            {position && <div className="truncate text-xs text-gray-600">{position}</div>}
             {!signature && <div className="text-xs text-gray-600">Confirmed electronically in HRMS</div>}
             <div className="text-xs text-gray-600">{myt(at)}</div>
           </>
         ) : (
-          <div className="mt-2 truncate text-xs italic text-gray-500">{name ? `Pending: ${name}` : "Pending"}</div>
+          <>
+            <div className="mt-2 truncate text-xs italic text-gray-500">{name ? `Pending: ${name}` : "Pending"}</div>
+            {position && <div className="truncate text-xs text-gray-500">{position}</div>}
+          </>
         )}
       </div>
     </div>
