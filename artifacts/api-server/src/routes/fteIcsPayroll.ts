@@ -54,6 +54,7 @@ import {
   mailReviewRequest,
   type MailCycle,
 } from "../lib/fteIcsMail";
+import { fteCompanyChop } from "../lib/fteIcsChops";
 import { lineNotes, loadDirectory, matcher, monthTracker } from "../lib/fteIcsStaff";
 import type { FteGrant } from "./fteIcs";
 
@@ -721,6 +722,7 @@ async function companyPdf(
       name: r.reviewerName,
       at: r.reviewedAt ? new Date(r.reviewedAt) : null,
       signature: r.reviewerId ? (sigs.get(r.reviewerId) ?? null) : null,
+      chop: fteCompanyChop(cycle.company),
     }));
   return fteIcsPdf({
     kind: "company",
@@ -933,6 +935,7 @@ router.get("/fte-ics/cycles/:id/departments/:dept/report", async (req, res) => {
         name: await actorName(v.submittedBy),
         at: v.submittedAt,
         signature: sigs.get(v.submittedBy) ?? null,
+        chop: fteCompanyChop(cycle.company),
       },
       {
         heading: "REVIEWED BY",
@@ -940,6 +943,7 @@ router.get("/fte-ics/cycles/:id/departments/:dept/report", async (req, res) => {
         name: reviewerName,
         at: v.reviewedAt,
         signature: v.reviewerId ? (sigs.get(v.reviewerId) ?? null) : null,
+        chop: fteCompanyChop(cycle.company),
       },
     ],
     generatedAt: new Date(),

@@ -28,6 +28,8 @@ export interface FteSigner {
   name: string | null;
   at: Date | null;
   signature: string | null;
+  /** The company chop, stamped once this box is signed. */
+  chop?: string | null;
 }
 
 export interface FtePdfInput {
@@ -231,18 +233,37 @@ export function fteIcsPdf(input: FtePdfInput): Buffer {
     doc.setFont("helvetica", "normal").setFontSize(6.5).setTextColor(...grey);
     doc.text(doc.splitTextToSize(s.title, boxW - 4)[0] ?? "", x + boxW / 2, panelTop + 10.5, { align: "center" });
     const sigTop = panelTop + 12;
+    // A signed box with a chop: the chop sits at the right, over the end of
+    // the signature as on paper, and above the line so the name stays clear.
+    let chop: { w: number; h: number } | null = null;
+    if (s.at && s.chop) {
+      try {
+        const p = doc.getImageProperties(s.chop);
+        const scale = Math.min(20 / p.width, 13.5 / p.height);
+        chop = { w: p.width * scale, h: p.height * scale };
+      } catch {
+        chop = null;
+      }
+    }
     if (s.at && s.signature) {
       try {
         const type = s.signature.startsWith("data:image/png") ? "PNG" : "JPEG";
         const p = doc.getImageProperties(s.signature);
-        const maxW = boxW - 8;
+        const areaW = chop ? boxW - 8 - chop.w * 0.6 : boxW - 8;
         const maxH = 11;
-        const scale = Math.min(maxW / p.width, maxH / p.height);
+        const scale = Math.min(areaW / p.width, maxH / p.height);
         const w = p.width * scale;
         const h = p.height * scale;
-        doc.addImage(s.signature, type, x + (boxW - w) / 2, sigTop + (maxH - h) / 2, w, h);
+        doc.addImage(s.signature, type, x + 4 + (areaW - w) / 2, sigTop + (maxH - h) / 2, w, h);
       } catch {
         // A signature jsPDF cannot read falls back to the e-sign line below.
+      }
+    }
+    if (chop && s.chop) {
+      try {
+        doc.addImage(s.chop, "PNG", x + boxW - chop.w - 2.5, sigTop - 1 + (13.5 - chop.h) / 2, chop.w, chop.h);
+      } catch {
+        // A chop jsPDF cannot read is left out; the box still shows who signed.
       }
     }
     doc.setDrawColor(209, 213, 219);
