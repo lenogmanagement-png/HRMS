@@ -23,6 +23,7 @@ import {
   VIEW_ONLY_ERROR,
 } from "../middlewares/auth";
 import payrollRouter, { FtePayrollError } from "./fteIcsPayroll";
+import { isDevLoginAccount } from "./devAuth";
 
 /* FTE & ICS Administration: who may use it (Admin → Users) and the gate in
    front of the payroll workflow (routes/fteIcsPayroll.ts).
@@ -97,6 +98,16 @@ export async function loadGrant(userId: number, tx?: Tx): Promise<FteGrant> {
   };
 }
 
+/** The signed in person's grant. The dev login account (development only)
+    gets edit and HR initiator rights on top of any seats it really holds;
+    reviewer signing and CEO approval still need the real seat, so the
+    separation of duties behaves exactly as in production. */
+async function grantFor(user: { id: number; email: string }): Promise<FteGrant> {
+  const grant = await loadGrant(user.id);
+  if (!isDevLoginAccount(user)) return grant;
+  return { ...grant, mode: "edit", initiator: true };
+}
+
 const settings = z
   .strictObject({
     mode: z.enum(["none", "view", "edit"]),
@@ -149,7 +160,7 @@ async function holders(q: Tx | typeof db) {
 router.use([adminPath, "/fte-ics", "/auth/fte-ics-access"], confidentialAccess);
 
 router.get("/auth/fte-ics-access", async (req, res) => {
-  const { mode } = await loadGrant(req.user!.id);
+  const { mode } = await grantFor(req.user!);
   res.json({ mode });
 });
 
@@ -266,7 +277,7 @@ router.put(adminPath, requireSuperAdmin, async (req, res) => {
 });
 
 router.use("/fte-ics", async (req, res, next) => {
-  const grant = await loadGrant(req.user!.id);
+  const grant = await grantFor(req.user!);
   if (
     grant.mode === "none" ||
     (grant.mode === "view" && isMutatingMethod(req.method))
@@ -314,6 +325,16 @@ router.use(
     }
     if (err instanceof z.ZodError) {
       res.status(400).json({ error: "Check the details and try again." });
+      return;
+    }
+    const e = err as { code?: string; cause?: { code?: string } };
+    const code = e?.code ?? e?.cause?.code;
+    if (code === "42P01" || code === "42703") {
+      console.error("FTE & ICS payroll tables missing", err);
+      res.status(503).json({
+        error:
+          "FTE & ICS payroll tables are missing in this database. Run lib/db/migrations/20261218_fte_ics_payroll.sql in its SQL console.",
+      });
       return;
     }
     console.error("FTE & ICS payroll error", err);

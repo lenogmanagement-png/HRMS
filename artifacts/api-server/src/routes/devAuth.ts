@@ -84,6 +84,14 @@ function resolveCode(): string | null {
 
 const devCode = resolveCode();
 
+/** The default dev login account, only while dev login is on (never in
+    production). Modules that need an explicit grant, such as FTE & ICS, open
+    fully for it so the preview can reach every screen. Signing in with
+    someone's email keeps that person's real access. */
+export function isDevLoginAccount(user: { email: string } | undefined | null): boolean {
+  return devCode !== null && !isProduction && !!user && user.email.toLowerCase() === DEV_ACCOUNT_EMAIL;
+}
+
 // Compare digests, not the strings: equal-length buffers, so neither the code
 // nor its length leaks through how long the comparison takes.
 function codeMatches(supplied: string): boolean {

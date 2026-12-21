@@ -82,7 +82,8 @@ export function FtePermissionSettings({
         {isError ? (
           <div role="alert" className="text-sm text-destructive">
             Unable to load FTE &amp; ICS permissions.
-            {error instanceof AuthApiError && ` (HTTP ${error.status})`}
+            {error instanceof AuthApiError &&
+              (error.status === 503 && error.message ? ` ${error.message}` : ` (HTTP ${error.status})`)}
             <Button type="button" variant="link" size="sm" onClick={() => void refetch()}>
               Retry
             </Button>
