@@ -42,6 +42,14 @@ export const deptReportUrl = (id: number, dept: string, download = false) =>
   `${fteApi}/cycles/${id}/departments/${dept}/report${download ? "?download=1" : ""}`;
 export const fileUrl = (fileId: number) => `${fteApi}/files/${fileId}`;
 
+/** Images for the department page's sign-off boxes (data: URLs). */
+export interface DeptSignoff {
+  version: number;
+  chop: string | null;
+  preparedSignature: string | null;
+  reviewedSignature: string | null;
+}
+
 export interface CycleListItem {
   id: number;
   reference: string;

@@ -292,6 +292,16 @@ Run `node scripts/ecs-sop.integration.mjs` after `pnpm build` for the disposable
 
 Before publishing, set the `FTE_ICS_FILE_KEY` secret and run `lib/db/migrations/20261218_fte_ics_payroll.sql` in both SQL consoles. HR uploads each department's Infotech Excel per company and month, one reviewer per department signs, and the CEO signs one report per company. See [docs/FTE_ICS_PAYROLL.md](docs/FTE_ICS_PAYROLL.md).
 
+Signed Prepared by and Reviewed by boxes carry the preparer's and reviewer's saved signatures and the company chop (LSB and LPS, in `artifacts/api-server/src/lib/fteIcsChops.ts`), on the PDFs and on the department page.
+
+#### Link to OPEX in the Admin system
+
+The Admin system's OPEX module reads each CEO-approved company month as one grand total, Total Cost + HRDF of the company report, through a read-only endpoint:
+
+`GET /api/integrations/opex/v1/fte-ics-payroll` with `Authorization: Bearer <OPEX_PAYROLL_SECRET>`
+
+It returns only approved cycles, with the approved round's totals and their parts, and no employee lines. The Admin system pulls it every hour and files each month once. Set `OPEX_PAYROLL_SECRET` to a random value of 32 characters or more (`openssl rand -hex 32`). Use the same value as `HRMS_PAYROLL_KEY` in the Admin system's Secrets. Until it is set, the endpoint refuses every call.
+
 ### ODOS contract names for document submissions
 
 Run `node scripts/migrate-external-manpower.mjs`, then

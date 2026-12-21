@@ -54,6 +54,7 @@ import {
   mailReviewRequest,
   type MailCycle,
 } from "../lib/fteIcsMail";
+import { fteCompanyChop } from "../lib/fteIcsChops";
 import { lineNotes, loadDirectory, matcher, monthTracker } from "../lib/fteIcsStaff";
 import type { FteGrant } from "./fteIcs";
 
@@ -721,6 +722,7 @@ async function companyPdf(
       name: r.reviewerName,
       at: r.reviewedAt ? new Date(r.reviewedAt) : null,
       signature: r.reviewerId ? (sigs.get(r.reviewerId) ?? null) : null,
+      chop: fteCompanyChop(cycle.company),
     }));
   return fteIcsPdf({
     kind: "company",
@@ -885,6 +887,33 @@ router.get("/fte-ics/cycles/:id/report", async (req, res) => {
 });
 
 /** One department's report, as the reviewer sees it. */
+/* The images for the sign-off boxes on the department page: the preparer's
+   and reviewer's saved signatures and the company chop. Names and times come
+   with the cycle; this is fetched separately because signatures are large. */
+router.get("/fte-ics/cycles/:id/departments/:dept/signoff", async (req, res) => {
+  const grant = grantOf(res);
+  const id = idParam(req.params.id);
+  const k = String(req.params.dept);
+  if (!isFteDepartment(k) || !seesDept(grant, k)) throw new FtePayrollError(404, "Department not found.");
+  const [cycle] = await db.select().from(fteIcsCycles).where(eq(fteIcsCycles.id, id));
+  const [dept] = cycle
+    ? await db
+        .select()
+        .from(fteIcsDepartments)
+        .where(and(eq(fteIcsDepartments.cycleId, id), eq(fteIcsDepartments.department, k)))
+    : [];
+  const v = dept ? await latestVersion(db, dept) : null;
+  if (!cycle || !dept || !v) throw new FtePayrollError(404, "Department not found.");
+  const sigs = await signatures([v.submittedBy, v.reviewerId]);
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({
+    version: v.version,
+    chop: fteCompanyChop(cycle.company),
+    preparedSignature: sigs.get(v.submittedBy) ?? null,
+    reviewedSignature: v.reviewerId && v.reviewedAt ? (sigs.get(v.reviewerId) ?? null) : null,
+  });
+});
+
 router.get("/fte-ics/cycles/:id/departments/:dept/report", async (req, res) => {
   const grant = grantOf(res);
   const id = idParam(req.params.id);
@@ -902,7 +931,8 @@ router.get("/fte-ics/cycles/:id/departments/:dept/report", async (req, res) => {
   const names = await namesOf([v.reviewerId]);
   const seat = (await reviewerSeats(db)).get(k) ?? null;
   const reviewerId = v.reviewerId ?? seat;
-  const sigs = await signatures([v.reviewerId]);
+  // The preparer's saved signature goes on Prepared by, like the reviewer's on Reviewed by.
+  const sigs = await signatures([v.reviewerId, v.submittedBy]);
   const reviewerName = reviewerId ? ((await namesOf([reviewerId])).get(reviewerId) ?? null) : null;
   const pdf = fteIcsPdf({
     kind: "department",
@@ -931,7 +961,8 @@ router.get("/fte-ics/cycles/:id/departments/:dept/report", async (req, res) => {
         title: "HR · Payroll Initiator",
         name: await actorName(v.submittedBy),
         at: v.submittedAt,
-        signature: null,
+        signature: sigs.get(v.submittedBy) ?? null,
+        chop: fteCompanyChop(cycle.company),
       },
       {
         heading: "REVIEWED BY",
@@ -939,6 +970,7 @@ router.get("/fte-ics/cycles/:id/departments/:dept/report", async (req, res) => {
         name: reviewerName,
         at: v.reviewedAt,
         signature: v.reviewerId ? (sigs.get(v.reviewerId) ?? null) : null,
+        chop: fteCompanyChop(cycle.company),
       },
     ],
     generatedAt: new Date(),
