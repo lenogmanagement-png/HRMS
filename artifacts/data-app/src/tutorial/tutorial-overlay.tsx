@@ -6,7 +6,6 @@ import { Button } from "@/components/ui/button";
 import { findTarget } from "./dom";
 import { noteTutorialPress } from "./mode";
 import { UI, fill, tr } from "./i18n";
-import { LESSONS } from "./lessons";
 import { useTutorial, WRONG_ATTEMPTS_BEFORE_ANSWER } from "./tutorial-provider";
 import type { Lang, TargetSpec } from "./types";
 
@@ -109,7 +108,7 @@ function LangToggle({ lang, setLang }: { lang: Lang; setLang: (l: Lang) => void 
 
 /** The step card, the highlight ring and the orange frame shown during a lesson. */
 export function TutorialOverlay() {
-  const { run, lang, setLang, exit, next, choose, showHint, memory, start, progress } = useTutorial();
+  const { run, lang, setLang, exit, next, choose, showHint, memory, start, progress, lessons } = useTutorial();
   const [, navigate] = useLocation();
   const [confirmExit, setConfirmExit] = useState(false);
   const step = run && !run.finished ? run.lesson.steps[run.index] : undefined;
@@ -142,7 +141,7 @@ export function TutorialOverlay() {
   const besideDialog = !!dialog && Math.max(freeLeft, freeRight) >= 280;
   const cardWidth = besideDialog ? Math.min(CARD_W, Math.max(freeLeft, freeRight)) : CARD_W;
   const onLeft = besideDialog ? freeLeft > freeRight : overlapsRight;
-  const nextLesson = LESSONS.find(
+  const nextLesson = lessons.find(
     (l) => l.id !== run.lesson.id && !progress.some((p) => p.lessonId === l.id),
   );
 

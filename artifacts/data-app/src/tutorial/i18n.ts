@@ -90,6 +90,7 @@ export const UI = {
     recruitment: { en: "Recruitment & Onboarding", ms: "Pengambilan & Orientasi" },
     satisfaction: { en: "Employee Satisfaction", ms: "Kepuasan Pekerja" },
     payroll: { en: "Independent Contractor Payroll", ms: "Gaji Kontraktor Bebas" },
+    fte: { en: "FTE & ICS Administration", ms: "Pentadbiran FTE & ICS" },
     external: { en: "External Administration", ms: "Pentadbiran Luar" },
   },
 } satisfies Record<string, Text | Record<string, Text>>;

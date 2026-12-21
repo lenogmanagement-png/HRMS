@@ -266,6 +266,59 @@ export const PLAYS = {
     },
     "wrap-up": next,
   },
+  "fte-hr": {
+    intro: next,
+    "open-cycle": (p) => p.getByRole("button", { name: "Open cycle" }).click(),
+    departments: next,
+    "upload": (p) => p.getByRole("button", { name: "Upload Infotech Excel" }).click(),
+    "q-warning": async (p) => {
+      // A wrong answer first, to prove the question refuses it.
+      await choose(p, 0);
+      await choose(p, 1);
+    },
+    "accept-warnings": (p) => p.locator("label", { hasText: "I checked the warnings" }).getByRole("checkbox").click(),
+    send: (p) => p.getByRole("button", { name: "Send to DEMO Hafiz Rahman" }).click(),
+    "q-where": (p) => choose(p, 1),
+    "open-tracker": (p) => p.getByRole("link", { name: "Open the staff tracker" }).click(),
+    "q-missing": (p) => choose(p, 1),
+    "open-approved": (p) => nav(p, "/fte-ics/approved", "FTE & ICS Administration"),
+    "search-approved": async (p) => {
+      await p.locator('input[placeholder="LENOG001"]').fill("DEMO-101");
+      await p.getByRole("button", { name: "Search" }).click();
+    },
+    "q-nett": (p) => choose(p, 1),
+    "wrap-up": next,
+  },
+  "fte-reviewer": {
+    intro: next,
+    "open-review": (p) =>
+      p.locator("li", { hasText: "Review Operation Department" }).getByRole("link", { name: "Open" }).click(),
+    "q-totals": (p) => choose(p, 2),
+    "q-return": (p) => choose(p, 0),
+    sign: async (p) => {
+      acceptNextConfirm(p);
+      await p.getByRole("button", { name: "Sign review" }).click();
+    },
+    "wrap-up": next,
+  },
+  "fte-ceo": {
+    intro: next,
+    "open-lsb": (p) => p.getByRole("link", { name: /^FTE-LSB-/ }).first().click(),
+    "q-grand": (p) => choose(p, 0),
+    reject: async (p) => {
+      await p.getByPlaceholder(/required to reject/).fill("Finance overtime is missing.");
+      await p.locator("label", { hasText: "Finance Department" }).getByRole("checkbox").click();
+      await p.getByRole("button", { name: "Reject and return the chosen departments" }).click();
+    },
+    "q-after": (p) => choose(p, 0),
+    back: (p) => p.getByRole("main").getByRole("link", { name: "Payroll cycles" }).click(),
+    "open-lps": (p) => p.getByRole("link", { name: /^FTE-LPS-/ }).first().click(),
+    approve: async (p) => {
+      acceptNextConfirm(p);
+      await p.getByRole("button", { name: "Approve and sign" }).click();
+    },
+    "wrap-up": next,
+  },
   "employee-satisfaction": {
     intro: next,
     "q-enps": (p) => choose(p, 1),

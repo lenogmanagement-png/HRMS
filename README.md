@@ -481,9 +481,20 @@ Lessons (English and Bahasa Melayu): HRMS basics, Employee records,
 Organisation Chart, HR Analytics Dashboard, Reference Lists, Training
 sessions, Recruitment Request (raise, C-Level approval, HR acknowledgement,
 first candidate), External manpower, Independent Contractor Payroll (batch
-report, three signatures, send for payment, confirm) and Employee
-Satisfaction. Each step checks what the learner did and blocks until it is
-right; the answer is shown after three wrong tries.
+report, three signatures, send for payment, confirm), FTE & ICS payroll
+(three lessons, one per role: HR prepares and sends a department, the
+department reviewer signs, the CEO rejects one department and approves the
+other company) and Employee Satisfaction. Each step checks what the learner
+did and blocks until it is right; the answer is shown after three wrong
+tries.
+
+The FTE & ICS lessons are listed only for people who can open FTE & ICS
+Administration for real, because payroll is confidential. Each plays its role
+on invented payroll held in the browser (`src/tutorial/fixtures/fteIcs.ts`):
+the demo Infotech files are read by the same parser as real uploads, so the
+warnings and totals match what HR sees at work. In a lesson, Upload Infotech
+Excel loads the demo file instead of opening the learner's own files, and
+links to files and PDFs open nothing.
 
 How nothing is saved:
 

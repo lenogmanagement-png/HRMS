@@ -9,9 +9,10 @@ import { payrollLesson } from "./payroll";
 import { satisfactionLesson } from "./satisfaction";
 import { orgChartLesson } from "./orgchart";
 import { recruitmentLesson } from "./recruitment";
+import { fteCeoLesson, fteHrLesson, fteReviewerLesson } from "./fteIcs";
 
 /** Built lessons, in the order the picker suggests them. */
-export const LESSONS: Lesson[] = [basicsLesson, employeesLesson, orgChartLesson, dashboardLesson, referenceLesson, trainingLesson, recruitmentLesson, externalLesson, payrollLesson, satisfactionLesson];
+export const LESSONS: Lesson[] = [basicsLesson, employeesLesson, orgChartLesson, dashboardLesson, referenceLesson, trainingLesson, recruitmentLesson, externalLesson, payrollLesson, fteHrLesson, fteReviewerLesson, fteCeoLesson, satisfactionLesson];
 
 /**
  * Lessons still to build. Only super admins see them in the picker, marked

@@ -80,6 +80,7 @@ export type LessonGroup =
   | "recruitment"
   | "satisfaction"
   | "payroll"
+  | "fte"
   | "external";
 
 export interface Lesson {
