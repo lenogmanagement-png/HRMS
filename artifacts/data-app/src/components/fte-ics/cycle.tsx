@@ -12,7 +12,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
-import { FTE_PATH } from "@/hooks/use-fte-access";
 import {
   deptReportUrl,
   fileUrl,
@@ -21,6 +20,7 @@ import {
   myt,
   readFteExcel,
   reportUrl,
+  fteLink,
   type CycleDetail,
   type DeptView,
   type UploadResult,
@@ -51,7 +51,7 @@ export function CycleView({ id }: { id: string }) {
     return (
       <Section>
         <ErrorText error={detail.error} />
-        <Link href={FTE_PATH} className="text-sm text-primary hover:underline">
+        <Link href={fteLink()} className="text-sm text-primary hover:underline">
           Back to payroll cycles
         </Link>
       </Section>
@@ -62,7 +62,7 @@ export function CycleView({ id }: { id: string }) {
   const seesCompany = d.you.initiator || d.you.ceo;
   return (
     <div className="space-y-5">
-      <Link href={FTE_PATH} className="inline-flex items-center gap-1 text-sm text-primary hover:underline">
+      <Link href={fteLink()} className="inline-flex items-center gap-1 text-sm text-primary hover:underline">
         <ArrowLeft className="size-4" /> Payroll cycles
       </Link>
       <Section>
@@ -104,7 +104,7 @@ export function CycleView({ id }: { id: string }) {
             <UserCheck className="size-4" />
             {d.notIncluded} active {d.notIncluded === 1 ? "person" : "people"} in the Employee Directory {d.notIncluded === 1 ? "is" : "are"} not in
             any FTE &amp; ICS payroll file for {ftePeriodLabel(c.period)} yet (both companies).
-            <Link href={`${FTE_PATH}/tracker?period=${c.period}`} className="text-primary underline">
+            <Link href={fteLink(`/tracker?period=${c.period}`)} className="text-primary underline">
               Open the staff tracker
             </Link>
           </p>

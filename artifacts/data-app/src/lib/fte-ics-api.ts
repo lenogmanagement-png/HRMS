@@ -31,7 +31,11 @@ export async function fteRequest<T>(path: string, method = "GET", body?: unknown
   return data as T;
 }
 
-export const cycleHref = (id: number) => `${FTE_PATH}/cycles/${id}`;
+/* Links and navigation inside the module run under wouter's nested router
+   (base /fte-ics), where a plain "/fte-ics/..." would become
+   "/fte-ics/fte-ics/...". The "~" prefix makes them absolute. */
+export const fteLink = (path = "") => `~${FTE_PATH}${path}`;
+export const cycleHref = (id: number) => fteLink(`/cycles/${id}`);
 export const reportUrl = (id: number, round?: number, download = false) =>
   `${fteApi}/cycles/${id}/report?${round ? `round=${round}&` : ""}${download ? "download=1" : ""}`;
 export const deptReportUrl = (id: number, dept: string, download = false) =>
