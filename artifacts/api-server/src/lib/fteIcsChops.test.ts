@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PAYROLL_COMPANY_CHOP } from "@workspace/db/freelance-payroll";
 import { fteCompanyChop } from "./fteIcsChops";
 
-test("LSB reports carry the Lenog Sdn Bhd chop; LPS never borrows it", () => {
-  assert.equal(fteCompanyChop("LSB"), PAYROLL_COMPANY_CHOP);
-  assert.equal(fteCompanyChop("LPS"), null);
+test("each company gets its own chop, and an unknown company none", () => {
+  const lsb = fteCompanyChop("LSB");
+  const lps = fteCompanyChop("LPS");
+  assert.ok(lsb?.startsWith("data:image/png;base64,"));
+  assert.ok(lps?.startsWith("data:image/png;base64,"));
+  assert.notEqual(lsb, lps);
   assert.equal(fteCompanyChop("XYZ"), null);
 });
