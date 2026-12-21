@@ -887,6 +887,33 @@ router.get("/fte-ics/cycles/:id/report", async (req, res) => {
 });
 
 /** One department's report, as the reviewer sees it. */
+/* The images for the sign-off boxes on the department page: the preparer's
+   and reviewer's saved signatures and the company chop. Names and times come
+   with the cycle; this is fetched separately because signatures are large. */
+router.get("/fte-ics/cycles/:id/departments/:dept/signoff", async (req, res) => {
+  const grant = grantOf(res);
+  const id = idParam(req.params.id);
+  const k = String(req.params.dept);
+  if (!isFteDepartment(k) || !seesDept(grant, k)) throw new FtePayrollError(404, "Department not found.");
+  const [cycle] = await db.select().from(fteIcsCycles).where(eq(fteIcsCycles.id, id));
+  const [dept] = cycle
+    ? await db
+        .select()
+        .from(fteIcsDepartments)
+        .where(and(eq(fteIcsDepartments.cycleId, id), eq(fteIcsDepartments.department, k)))
+    : [];
+  const v = dept ? await latestVersion(db, dept) : null;
+  if (!cycle || !dept || !v) throw new FtePayrollError(404, "Department not found.");
+  const sigs = await signatures([v.submittedBy, v.reviewerId]);
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({
+    version: v.version,
+    chop: fteCompanyChop(cycle.company),
+    preparedSignature: sigs.get(v.submittedBy) ?? null,
+    reviewedSignature: v.reviewerId && v.reviewedAt ? (sigs.get(v.reviewerId) ?? null) : null,
+  });
+});
+
 router.get("/fte-ics/cycles/:id/departments/:dept/report", async (req, res) => {
   const grant = grantOf(res);
   const id = idParam(req.params.id);

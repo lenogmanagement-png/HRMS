@@ -22,6 +22,7 @@ import {
   reportUrl,
   fteLink,
   type CycleDetail,
+  type DeptSignoff,
   type DeptView,
   type UploadResult,
 } from "@/lib/fte-ics-api";
@@ -527,6 +528,7 @@ function DepartmentPanel({ d, dept, queryKey }: { d: CycleDetail; dept: DeptView
           ) : (
             <p className="text-sm italic text-muted-foreground">Not applicable this month: {dept.sent.parts.reason}</p>
           )}
+          <SignoffBoxes d={d} dept={dept} />
         </>
       )}
 
@@ -605,6 +607,82 @@ function DepartmentPanel({ d, dept, queryKey }: { d: CycleDetail; dept: DeptView
           </ul>
         </details>
       )}
+    </div>
+  );
+}
+
+/* ─── Prepared by and Reviewed by, as on the department report PDF ─── */
+
+function SignoffBoxes({ d, dept }: { d: CycleDetail; dept: DeptView }) {
+  const sent = dept.sent!;
+  // Signatures are large, so they come on their own request. A tutorial lesson
+  // shows the boxes without images: no request leaves the browser for them.
+  const images = useQuery({
+    queryKey: [...fteKey, "signoff", d.cycle.id, dept.key, sent.version, sent.reviewedAt],
+    queryFn: () => fteRequest<DeptSignoff>(`/cycles/${d.cycle.id}/departments/${dept.key}/signoff`),
+    enabled: !isTutorialActive(),
+    staleTime: 5 * 60_000,
+  });
+  const img = images.data?.version === sent.version ? images.data : null;
+  return (
+    <div className="flex flex-wrap justify-end gap-3" aria-label="Sign-off">
+      <SignoffBox
+        heading="Prepared by"
+        title="HR · Payroll Initiator"
+        name={sent.submittedBy}
+        at={sent.submittedAt}
+        signature={img?.preparedSignature ?? null}
+        chop={img?.chop ?? null}
+      />
+      <SignoffBox
+        heading="Reviewed by"
+        title={dept.name}
+        name={sent.reviewedAt ? sent.reviewer : (dept.reviewer?.name ?? null)}
+        at={sent.reviewedAt}
+        signature={img?.reviewedSignature ?? null}
+        chop={img?.chop ?? null}
+      />
+    </div>
+  );
+}
+
+function SignoffBox({
+  heading,
+  title,
+  name,
+  at,
+  signature,
+  chop,
+}: {
+  heading: string;
+  title: string;
+  name: string | null;
+  at: string | null;
+  signature: string | null;
+  chop: string | null;
+}) {
+  return (
+    // White like the printed report in both themes: signatures and chops are ink on paper.
+    <div className="w-60 overflow-hidden rounded-md border border-gray-300 bg-white text-center text-gray-900">
+      <div className="bg-[#0f766e] py-1.5 text-xs font-bold uppercase tracking-wide text-white">{heading}</div>
+      <div className="px-3 pb-3 pt-1.5">
+        <div className="truncate text-xs text-gray-500">{title}</div>
+        <div className="relative mt-1 flex h-16 items-center border-b border-gray-300">
+          {at && signature && (
+            <img src={signature} alt={`Signature of ${name ?? ""}`} className={cn("max-h-12 object-contain", chop ? "ml-1 max-w-[70%]" : "mx-auto max-w-full")} />
+          )}
+          {at && chop && <img src={chop} alt="Company chop" className="absolute right-0 top-1/2 h-16 w-16 -translate-y-1/2 object-contain" />}
+        </div>
+        {at ? (
+          <>
+            <div className="mt-1.5 truncate text-sm font-semibold">{name}</div>
+            {!signature && <div className="text-xs text-gray-600">Confirmed electronically in HRMS</div>}
+            <div className="text-xs text-gray-600">{myt(at)}</div>
+          </>
+        ) : (
+          <div className="mt-2 truncate text-xs italic text-gray-500">{name ? `Pending: ${name}` : "Pending"}</div>
+        )}
+      </div>
     </div>
   );
 }
