@@ -290,7 +290,7 @@ Run `node scripts/ecs-sop.integration.mjs` after `pnpm build` for the disposable
 
 ### FTE & ICS Payroll Review & Approval
 
-Before publishing, set the `FTE_ICS_FILE_KEY` secret and run `lib/db/migrations/20261218_fte_ics_payroll.sql` in both SQL consoles. HR uploads each department's Infotech Excel per company and month, one reviewer per department signs, and the CEO signs one report per company. See [docs/FTE_ICS_PAYROLL.md](docs/FTE_ICS_PAYROLL.md).
+Before publishing, set the `FTE_ICS_FILE_KEY` secret and run `lib/db/migrations/20261218_fte_ics_payroll.sql` and then `lib/db/migrations/20261221_fte_ics_recall.sql` in both SQL consoles. HR uploads each department's Infotech Excel per company and month, one reviewer per department signs, and the CEO signs one report per company. See [docs/FTE_ICS_PAYROLL.md](docs/FTE_ICS_PAYROLL.md).
 
 Signed Prepared by and Reviewed by boxes carry the preparer's and reviewer's saved signatures and the company chop (LSB and LPS, in `artifacts/api-server/src/lib/fteIcsChops.ts`), on the PDFs and on the department page.
 

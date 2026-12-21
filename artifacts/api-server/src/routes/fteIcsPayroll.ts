@@ -49,6 +49,8 @@ import { fteIcsPdf, type FteSigner } from "../lib/fteIcsPdf";
 import {
   mailApproved,
   mailCeoRequest,
+  mailRecalledFromCeo,
+  mailRecalledFromReviewer,
   mailRejectedByCeo,
   mailReturnedByReviewer,
   mailReviewRequest,
@@ -178,12 +180,23 @@ const touchCycle = (tx: Tx, id: number, extra: Partial<Cycle> = {}) =>
 
 /* ─── Reading ─── */
 
-function deptActions(grant: FteGrant, cycle: Cycle, dept: Dept, seats: Map<string, number>): string[] {
+/** sentBy: who sent the department's latest version. Only that person may recall it. */
+function deptActions(
+  grant: FteGrant,
+  cycle: Cycle,
+  dept: Dept,
+  seats: Map<string, number>,
+  sentBy: number | null = null,
+): string[] {
   if (!canEdit(grant) || cycle.status !== "preparing") return [];
   const out: string[] = [];
   if (grant.initiator) {
-    if (dept.status === "draft" || dept.status === "returned") out.push("upload", "save", "send");
-    if (dept.status === "with_reviewer") out.push("recall");
+    if (dept.status === "draft" || dept.status === "returned") {
+      out.push("upload", "save", "send");
+      if (dept.draft.import) out.push("remove_file");
+    }
+    // Until the CEO decides, the HR person who sent it may pull it back, even after the review is signed.
+    if ((dept.status === "with_reviewer" || dept.status === "reviewed") && sentBy === grant.userId) out.push("recall");
     if (dept.status === "not_applicable") out.push("reopen");
   }
   if (dept.status === "with_reviewer" && seats.get(dept.department) === grant.userId) out.push("sign", "return");
@@ -286,7 +299,7 @@ async function cycleDetail(id: number, grant: FteGrant) {
     const mine = versions.filter((v) => v.departmentId === d.id).sort((a, b) => a.version - b.version);
     const latest = mine.find((v) => v.version === d.version) ?? null;
     const seat = seats.get(d.department) ?? null;
-    const actions = deptActions(grant, cycle, d, seats);
+    const actions = deptActions(grant, cycle, d, seats, latest?.submittedBy ?? null);
     const draft: FteDraft | null = grant.initiator ? d.draft : null;
     return {
       key: d.department,
@@ -354,6 +367,8 @@ async function cycleDetail(id: number, grant: FteGrant) {
   const submitters = new Set(
     (latestRound?.rows ?? []).map((r) => r.submittedBy).filter((x): x is number => !!x),
   );
+  const canRecallFromCeo =
+    cycle.status === "with_ceo" && canEdit(grant) && grant.initiator && submitters.has(grant.userId);
   return {
     cycle: {
       id: cycle.id,
@@ -377,6 +392,7 @@ async function cycleDetail(id: number, grant: FteGrant) {
     ceo: { id: ceo.id, name: ceo.id ? (names.get(ceo.id) ?? "") : null, problem: ceo.problem },
     rounds: rounds.map((r) => ({ ...r, decidedBy: r.decidedBy ? (names.get(r.decidedBy) ?? "") : null })),
     ceoActions,
+    hrActions: canRecallFromCeo ? ["recall"] : [],
     ceoBlocked:
       ceoActions.length && submitters.has(grant.userId)
         ? "You sent one of these departments to review, so you can't approve this report."
@@ -517,6 +533,8 @@ const saveBody = z.object({
   applicable: z.boolean(),
   reason: z.string().max(500),
   warningsAccepted: z.boolean(),
+  /** Take the uploaded file and its lines off the draft (the file itself stays in the record). */
+  removeFile: z.boolean().default(false),
 });
 
 router.put("/fte-ics/cycles/:id/departments/:dept", async (req, res) => {
@@ -526,15 +544,27 @@ router.put("/fte-ics/cycles/:id/departments/:dept", async (req, res) => {
   await db.transaction(async (tx) => {
     const cycle = await lockCycle(tx, idParam(req.params.id), grant);
     const dept = await lockDept(tx, cycle, String(req.params.dept), grant, body.lockVersion);
-    if (!deptActions(grant, cycle, dept, new Map()).includes("save"))
+    const allowed = deptActions(grant, cycle, dept, new Map());
+    if (!allowed.includes("save") || (body.removeFile && !allowed.includes("remove_file")))
       throw new FtePayrollError(409, "This department can't be changed now.");
     const draft: FteDraft = {
       ...dept.draft,
       applicable: body.applicable,
       reason: body.reason,
-      warningsAccepted: body.warningsAccepted,
+      warningsAccepted: body.removeFile ? false : body.warningsAccepted,
+      ...(body.removeFile ? { import: null } : {}),
     };
     await tx.update(fteIcsDepartments).set({ draft, ...bump }).where(eq(fteIcsDepartments.id, dept.id));
+    if (body.removeFile && dept.draft.import)
+      await event(
+        tx,
+        cycle.id,
+        dept.department,
+        grant.userId,
+        await actorName(grant.userId),
+        "file_removed",
+        `${dept.draft.import.fileName} · ${dept.draft.import.lines.length} employees taken off the draft`,
+      );
   });
   res.json({ ok: true });
 });
@@ -591,7 +621,8 @@ router.post("/fte-ics/cycles/:id/departments/:dept/actions", async (req, res) =>
     const cycle = await lockCycle(tx, idParam(req.params.id), grant);
     const dept = await lockDept(tx, cycle, String(req.params.dept), grant, body.lockVersion);
     const seats = await reviewerSeats(tx);
-    if (!deptActions(grant, cycle, dept, seats).includes(body.action))
+    const sentVersion = await latestVersion(tx, dept);
+    if (!deptActions(grant, cycle, dept, seats, sentVersion?.submittedBy ?? null).includes(body.action))
       throw new FtePayrollError(409, "That step isn't available for this department now. Reload to see where it is.");
     const k = dept.department as FteDepartment;
     switch (body.action) {
@@ -645,8 +676,26 @@ router.post("/fte-ics/cycles/:id/departments/:dept/actions", async (req, res) =>
         break;
       }
       case "recall": {
-        await tx.update(fteIcsDepartments).set({ status: "draft", ...bump }).where(eq(fteIcsDepartments.id, dept.id));
-        await event(tx, cycle.id, k, grant.userId, name, "recalled", comment);
+        // Back to a draft with the same lines, for HR to correct. A signed review of
+        // this version no longer counts: the next send is a new version to sign.
+        if (comment.length < MIN_REASON) throw new FtePayrollError(400, "Give a reason for recalling it.");
+        const wasSigned = dept.status === "reviewed";
+        const reviewerId = (wasSigned ? sentVersion?.reviewerId : null) ?? seats.get(k) ?? null;
+        await tx
+          .update(fteIcsDepartments)
+          .set({ status: "draft", returnReason: null, returnedBy: null, ...bump })
+          .where(eq(fteIcsDepartments.id, dept.id));
+        await event(
+          tx,
+          cycle.id,
+          k,
+          grant.userId,
+          name,
+          "recalled",
+          wasSigned ? `Signed review voided. ${comment}` : comment,
+        );
+        if (reviewerId && reviewerId !== grant.userId)
+          after.push(() => mailRecalledFromReviewer(mailCycle(cycle), appUrl, reviewerId, k, name, comment, wasSigned));
         break;
       }
       case "reopen": {
@@ -877,6 +926,59 @@ const audit = (actorId: number, event: string, resourceId: string) =>
   db.insert(fteAudit).values({ actorId, event, resourceId });
 
 /** The company report: the CEO's copy while with the CEO, the signed one once approved. */
+/* ─── HR recalls the company report from the CEO, before a decision ───
+   Only someone who sent one of its departments may. Every department goes back
+   to a draft with its lines kept, so each is sent and reviewed again; the round
+   is closed as recalled and stays in the history. */
+
+const recallBody = z.object({
+  lockVersion: z.number().int().positive(),
+  comment: z.string().max(2000).default(""),
+});
+
+router.post("/fte-ics/cycles/:id/recall", async (req, res) => {
+  const grant = grantOf(res);
+  const body = recallBody.parse(req.body);
+  const comment = body.comment.trim();
+  const name = await actorName(grant.userId);
+  const appUrl = appUrlFrom(req);
+  const after: (() => Promise<unknown>)[] = [];
+  await db.transaction(async (tx) => {
+    const cycle = await lockCycle(tx, idParam(req.params.id), grant);
+    if (cycle.lockVersion !== body.lockVersion)
+      throw new FtePayrollError(409, "This payroll changed. Reload and try again.");
+    if (cycle.status !== "with_ceo" || !grant.initiator || !canEdit(grant))
+      throw new FtePayrollError(409, "HR can recall the report only while it is with the CEO, before a decision.");
+    const [round] = await tx
+      .select()
+      .from(fteIcsCeoRounds)
+      .where(and(eq(fteIcsCeoRounds.cycleId, cycle.id), eq(fteIcsCeoRounds.round, cycle.round)))
+      .for("update");
+    if (!round || round.decision) throw new FtePayrollError(409, "The CEO already decided this report.");
+    if (!round.rows.some((r) => r.submittedBy === grant.userId))
+      throw new FtePayrollError(409, "Only the HR person who sent this payroll can recall it.");
+    if (comment.length < MIN_REASON) throw new FtePayrollError(400, "Give a reason for recalling it.");
+    await tx
+      .update(fteIcsCeoRounds)
+      .set({ decision: "recalled", decidedBy: grant.userId, decidedAt: new Date(), reason: comment })
+      .where(and(eq(fteIcsCeoRounds.cycleId, cycle.id), eq(fteIcsCeoRounds.round, round.round)));
+    await tx
+      .update(fteIcsDepartments)
+      .set({ status: "draft", returnReason: null, returnedBy: null, ...bump })
+      .where(eq(fteIcsDepartments.cycleId, cycle.id));
+    await touchCycle(tx, cycle.id, { status: "preparing" });
+    await event(tx, cycle.id, null, grant.userId, name, "recalled_from_ceo", `Company report ${round.round}: ${comment}`);
+    const ceo = await currentCeo(tx);
+    if (ceo.id && ceo.id !== grant.userId)
+      after.push(() => mailRecalledFromCeo(mailCycle(cycle), appUrl, ceo.id!, name, comment));
+    for (const r of round.rows)
+      if (r.status === "reviewed" && r.reviewerId && r.reviewerId !== grant.userId)
+        after.push(() => mailRecalledFromReviewer(mailCycle(cycle), appUrl, r.reviewerId!, r.department, name, comment, true));
+  });
+  for (const f of after) await f().catch((e) => console.error("FTE & ICS email failed", e));
+  res.json({ ok: true });
+});
+
 router.get("/fte-ics/cycles/:id/report", async (req, res) => {
   const grant = grantOf(res);
   const id = idParam(req.params.id);

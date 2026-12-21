@@ -181,7 +181,7 @@ export const fteIcsCeoRounds = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.cycleId, t.round] }),
-    check("fte_ics_ceo_rounds_decision_check", sql`${t.decision} IN ('approved','rejected')`),
+    check("fte_ics_ceo_rounds_decision_check", sql`${t.decision} IN ('approved','rejected','recalled')`),
   ],
 );
 

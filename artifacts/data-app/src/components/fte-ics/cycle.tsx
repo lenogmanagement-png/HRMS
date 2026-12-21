@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
-import { ArrowLeft, Download, FileSpreadsheet, FileText, History, Upload, UserCheck } from "lucide-react";
+import { ArrowLeft, Download, FileSpreadsheet, FileText, History, Trash2, Upload, UserCheck } from "lucide-react";
 import {
   fteDepartmentName,
   fteImportBlocked,
@@ -36,6 +36,8 @@ const eventLabels: Record<string, string> = {
   sent: "Sent to reviewer",
   not_applicable: "Marked not applicable",
   recalled: "Recalled by HR",
+  recalled_from_ceo: "Recalled from the CEO by HR",
+  file_removed: "Excel removed from the draft",
   reopened: "Reopened by HR",
   reviewed: "Review signed",
   returned: "Returned to HR by reviewer",
@@ -160,6 +162,16 @@ function CompanyReport({ d, queryKey }: { d: CycleDetail; queryKey: unknown[] })
   const round = d.rounds[d.rounds.length - 1];
   const [comment, setComment] = useState("");
   const [chosen, setChosen] = useState<string[]>([]);
+  const [recallReason, setRecallReason] = useState("");
+  const recall = useMutation({
+    mutationFn: () =>
+      fteRequest(`/cycles/${d.cycle.id}/recall`, "POST", { lockVersion: d.cycle.lockVersion, comment: recallReason }),
+    onSuccess: () => {
+      setRecallReason("");
+      void client.invalidateQueries({ queryKey: fteKey });
+      void client.invalidateQueries({ queryKey });
+    },
+  });
   const act = useMutation({
     mutationFn: (action: "approve" | "reject") =>
       fteRequest(`/cycles/${d.cycle.id}/actions`, "POST", {
@@ -178,9 +190,11 @@ function CompanyReport({ d, queryKey }: { d: CycleDetail; queryKey: unknown[] })
   if (!round) return null;
   const live = d.cycle.status !== "preparing";
   const rejected = d.rounds.filter((r) => r.decision === "rejected");
+  const recalled = d.rounds.filter((r) => r.decision === "recalled");
+  const canRecall = (d.hrActions ?? []).includes("recall");
   return (
     <Section
-      title={`Company report ${round.round}${live ? "" : " (previous, rejected)"}`}
+      title={`Company report ${round.round}${live ? "" : round.decision === "recalled" ? " (previous, recalled by HR)" : " (previous, rejected)"}`}
       actions={
         <Button asChild size="sm" variant="ghost">
           <a href={reportUrl(d.cycle.id, round.round, true)}>
@@ -241,6 +255,43 @@ function CompanyReport({ d, queryKey }: { d: CycleDetail; queryKey: unknown[] })
             </li>
           ))}
         </ul>
+      )}
+      {recalled.length > 0 && (
+        <ul className="space-y-1 text-sm">
+          {recalled.map((r) => (
+            <li key={r.round} className="text-amber-800 dark:text-amber-300">
+              Report {r.round} was recalled from the CEO by {r.decidedBy} on {r.decidedAt ? myt(r.decidedAt) : ""}. Reason:{" "}
+              {r.reason}
+            </li>
+          ))}
+        </ul>
+      )}
+      {canRecall && (
+        <div className="space-y-2 rounded-md border bg-background p-3">
+          <p className="text-sm font-medium">Recall from the CEO</p>
+          <p className="text-xs text-muted-foreground">
+            Until the CEO decides, you can pull this report back. Every department goes back to HR with its lines kept, the
+            signed reviews no longer count, and each department is sent and reviewed again. The CEO and the reviewers are
+            emailed with your reason.
+          </p>
+          <Textarea
+            placeholder="Reason for recalling (required)"
+            value={recallReason}
+            maxLength={2000}
+            onChange={(e) => setRecallReason(e.target.value)}
+          />
+          <Button
+            variant="outline"
+            disabled={recall.isPending || recallReason.trim().length < 3}
+            onClick={() => {
+              if (window.confirm(`Recall the ${d.cycle.companyName} payroll for ${ftePeriodLabel(d.cycle.period)} from the CEO and start over?`))
+                recall.mutate();
+            }}
+          >
+            Recall and start over
+          </Button>
+          <ErrorText error={recall.error} />
+        </div>
       )}
       {d.ceoActions.length > 0 && (
         <div className="space-y-3 rounded-md border bg-background p-3">
@@ -360,7 +411,7 @@ function DepartmentPanel({ d, dept, queryKey }: { d: CycleDetail; dept: DeptView
     },
   });
   const save = useMutation({
-    mutationFn: (changes: { applicable?: boolean; reason?: string; warningsAccepted?: boolean }) =>
+    mutationFn: (changes: { applicable?: boolean; reason?: string; warningsAccepted?: boolean; removeFile?: boolean }) =>
       fteRequest(`/cycles/${d.cycle.id}/departments/${dept.key}`, "PUT", {
         lockVersion: dept.lockVersion,
         applicable: dept.draft!.applicable,
@@ -465,6 +516,19 @@ function DepartmentPanel({ d, dept, queryKey }: { d: CycleDetail; dept: DeptView
                     </a>
                   </span>
                 )}
+                {imp && can("remove_file") && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => {
+                      if (window.confirm(`Remove ${imp.fileName} and its ${imp.lines.length} lines from this draft?`))
+                        save.mutate({ removeFile: true });
+                    }}
+                  >
+                    <Trash2 className="size-4" /> Remove Excel
+                  </Button>
+                )}
               </div>
               <ErrorText error={upload.error} />
               {imp && (
@@ -538,6 +602,22 @@ function DepartmentPanel({ d, dept, queryKey }: { d: CycleDetail; dept: DeptView
 
       {(can("sign") || can("return") || can("recall") || can("reopen")) && (
         <div className="space-y-2 rounded-md border bg-background p-3">
+          {can("recall") && !(can("sign") || can("return")) && (
+            <>
+              <p className="text-sm font-medium">Recall to correct</p>
+              <p className="text-xs text-muted-foreground">
+                {dept.status === "reviewed"
+                  ? "The review is signed, but the CEO has not decided yet. Recalling voids the signature: the department comes back to you with its lines kept, and the reviewer signs again after you resend it."
+                  : "The department comes back to you with its lines kept. The reviewer is told there is nothing to review until you resend it."}
+              </p>
+              <Textarea
+                placeholder="Reason for recalling (required; the reviewer sees it)"
+                value={comment}
+                maxLength={2000}
+                onChange={(e) => setComment(e.target.value)}
+              />
+            </>
+          )}
           {(can("sign") || can("return")) && (
             <>
               <p className="text-sm font-medium">Your review</p>
@@ -572,8 +652,15 @@ function DepartmentPanel({ d, dept, queryKey }: { d: CycleDetail; dept: DeptView
               </Button>
             )}
             {can("recall") && (
-              <Button variant="outline" disabled={busy} onClick={() => act.mutate("recall")}>
-                Recall from the reviewer
+              <Button
+                variant="outline"
+                disabled={busy || comment.trim().length < 3}
+                onClick={() => {
+                  if (window.confirm(`Recall ${dept.name} from the reviewer${dept.status === "reviewed" ? " and void the signed review" : ""}?`))
+                    act.mutate("recall");
+                }}
+              >
+                {dept.status === "reviewed" ? "Recall and void the review" : "Recall from the reviewer"}
               </Button>
             )}
             {can("reopen") && (
