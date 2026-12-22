@@ -124,6 +124,9 @@ checksums and foreign keys before committing. Restart the Project workflow
 afterwards. If the agent cannot see a newly saved Secret, run
 `node scripts/prepare-live-database-connection.mjs` in Replit's Shell first;
 the importer removes that private connection file after a successful copy.
+Every table in development is replaced. `sessions` is left empty, because live
+sign-in tokens would open the live site; sign in again through `/dev-login`. A
+live table that development lacks is skipped only when it is empty.
 
 The API's development launcher disables ODOS sync and SMTP so testing copied
 records does not send updates or emails. Production startup is unchanged.
