@@ -40,6 +40,8 @@ if (sourceUrl === targetUrl)
   throw new Error("Source and destination must differ.");
 const quote = (value) => '"' + value.replaceAll('"', '""') + '"';
 const tableName = (name) => `public.${quote(name)}`;
+// Live sign-in tokens would open the live site for anyone who reads this copy.
+const notCopied = new Set(["sessions"]);
 const clients = [];
 const snapshots = new Map();
 const digest = (rows) =>
@@ -159,11 +161,25 @@ try {
     throw new Error("Source and destination resolve to the same database.");
   const sourceTables = await tables(source),
     targetTables = await tables(target);
+  const skippedTables = new Set();
   for (const name of sourceTables) {
-    if (!targetTables.includes(name))
-      throw new Error(
-        `Development is missing table ${name}. Update its schema first.`,
+    if (notCopied.has(name)) {
+      console.log(`Not copied: ${name} (left empty in development).`);
+      continue;
+    }
+    if (!targetTables.includes(name)) {
+      // Live keeps empty tables of retired features; only data needs a home.
+      const used = await source.query(
+        `SELECT 1 FROM ${tableName(name)} LIMIT 1`,
       );
+      if (used.rowCount)
+        throw new Error(
+          `Development is missing table ${name}. Update its schema first.`,
+        );
+      skippedTables.add(name);
+      console.log(`Skipped ${name}: empty in live, absent in development.`);
+      continue;
+    }
     const sourceColumns = await columns(source, name),
       targetColumns = await columns(target, name);
     for (const column of sourceColumns) {
@@ -197,11 +213,12 @@ try {
     snapshots.set(name, { fields, rows, checksum: digest(rows) });
   }
   const sourceSequences = [];
-  for (const { name } of (
+  for (const { name, owner } of (
     await source.query(
-      "SELECT sequencename AS name FROM pg_sequences WHERE schemaname='public' ORDER BY sequencename",
+      "SELECT s.relname AS name, t.relname AS owner FROM pg_class s LEFT JOIN pg_depend d ON d.classid='pg_class'::regclass AND d.objid=s.oid AND d.refclassid='pg_class'::regclass AND d.deptype IN ('a','i') LEFT JOIN pg_class t ON t.oid=d.refobjid WHERE s.relnamespace='public'::regnamespace AND s.relkind='S' ORDER BY s.relname",
     )
   ).rows) {
+    if (skippedTables.has(owner)) continue;
     const state = (
       await source.query(
         `SELECT last_value::text, is_called FROM ${tableName(name)}`,
