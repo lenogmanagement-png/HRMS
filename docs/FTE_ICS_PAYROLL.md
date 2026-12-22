@@ -36,6 +36,10 @@ If the screens or the Admin → Users editor say the payroll tables are missing,
 6. The CEO approves and signs, or rejects with a reason and ticks the departments at fault. Only those departments go back to HR; the others keep their sign off. When the returned departments are reviewed again, a new report round goes to the CEO.
 7. On approval the signed PDF is stored encrypted, HR is emailed, and every employee line goes into **Approved Payroll**.
 
+### Remark
+
+The HR initiator may type a free text remark for each department (for example prorated salaries for new joiners), next to the Excel upload. It is saved with the draft, goes with the send, and is then locked with that version (change it through a recall). The department report prints it in red as "*REMARK:" under the summary, above the signatures. The company report prints one combined remark section with each department's remark under its name. Reviewers and the CEO also see it on the payroll page. The CEO has no remark of their own.
+
 ### Recall (before the CEO approves)
 
 Only the HR person who sent it can recall, always with a written reason, and only until the CEO approves. After approval nothing can be recalled.

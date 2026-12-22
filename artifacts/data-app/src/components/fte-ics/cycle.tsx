@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { ArrowLeft, Download, FileSpreadsheet, FileText, History, Trash2, Upload, UserCheck } from "lucide-react";
 import {
+  FTE_REMARK_MAX,
   fteDepartmentName,
   fteImportBlocked,
   ftePeriodLabel,
@@ -246,6 +247,13 @@ function CompanyReport({ d, queryKey }: { d: CycleDetail; queryKey: unknown[] })
           </tfoot>
         </table>
       </div>
+      {round.rows.some((r) => r.parts.applicable && r.parts.remark) && (
+        <RemarkBlock
+          items={round.rows.flatMap((r) =>
+            r.parts.applicable && r.parts.remark ? [{ title: fteDepartmentName(r.department), text: r.parts.remark }] : [],
+          )}
+        />
+      )}
       {rejected.length > 0 && (
         <ul className="space-y-1 text-sm">
           {rejected.map((r) => (
@@ -353,6 +361,21 @@ function CompanyReport({ d, queryKey }: { d: CycleDetail; queryKey: unknown[] })
   );
 }
 
+/** HR's remarks, in red like the printed report, keeping their own line breaks. */
+function RemarkBlock({ items }: { items: { title: string | null; text: string }[] }) {
+  return (
+    <div className="space-y-1 text-sm text-red-700 dark:text-red-400" aria-label="Remark">
+      <p className="font-bold">*REMARK:</p>
+      {items.map((r, i) => (
+        <div key={i} className="pl-3">
+          {r.title && <p className="font-semibold">{r.title}</p>}
+          <p className="whitespace-pre-wrap">{r.text}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function SummaryCells({ s }: { s: FteSummary }) {
   return (
     <>
@@ -411,7 +434,13 @@ function DepartmentPanel({ d, dept, queryKey }: { d: CycleDetail; dept: DeptView
     },
   });
   const save = useMutation({
-    mutationFn: (changes: { applicable?: boolean; reason?: string; warningsAccepted?: boolean; removeFile?: boolean }) =>
+    mutationFn: (changes: {
+      applicable?: boolean;
+      reason?: string;
+      warningsAccepted?: boolean;
+      removeFile?: boolean;
+      remark?: string;
+    }) =>
       fteRequest(`/cycles/${d.cycle.id}/departments/${dept.key}`, "PUT", {
         lockVersion: dept.lockVersion,
         applicable: dept.draft!.applicable,
@@ -427,11 +456,15 @@ function DepartmentPanel({ d, dept, queryKey }: { d: CycleDetail; dept: DeptView
         action,
         lockVersion: dept.lockVersion,
         comment,
+        // The remark as it stands on screen goes with the send, so an unsaved edit is never lost.
+        ...(action === "send" && dept.draft?.applicable ? { remark } : {}),
       }),
     onSuccess: () => setComment(""),
     onSettled: refresh,
   });
   const [reason, setReason] = useState(dept.draft?.reason ?? "");
+  const [remark, setRemark] = useState(dept.draft?.remark ?? "");
+  const remarkChanged = remark !== (dept.draft?.remark ?? "");
   const can = (a: string) => dept.actions.includes(a);
   const editing = can("save");
   const draft = dept.draft;
@@ -546,6 +579,27 @@ function DepartmentPanel({ d, dept, queryKey }: { d: CycleDetail; dept: DeptView
                   )}
                 </>
               )}
+              <div className="space-y-1">
+                <label htmlFor={`remark-${dept.key}`} className="text-sm font-medium">
+                  Remark <span className="font-normal text-muted-foreground">(optional, printed in red under the summary)</span>
+                </label>
+                <Textarea
+                  id={`remark-${dept.key}`}
+                  placeholder={"For example:\n1. Prorated basic salary for … based on starting date on …"}
+                  value={remark}
+                  maxLength={FTE_REMARK_MAX}
+                  rows={3}
+                  onChange={(e) => setRemark(e.target.value)}
+                />
+                {remarkChanged && (
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => save.mutate({ remark })}>
+                      Save remark
+                    </Button>
+                    Not saved yet. Sending also saves it.
+                  </div>
+                )}
+              </div>
             </>
           )}
           <ErrorText error={save.error} />
@@ -588,6 +642,7 @@ function DepartmentPanel({ d, dept, queryKey }: { d: CycleDetail; dept: DeptView
                 </details>
               )}
               <LinesTable lines={dept.sent.parts.import.lines} totals={dept.sent.totals} notes={notes} />
+              {dept.sent.parts.remark && <RemarkBlock items={[{ title: null, text: dept.sent.parts.remark }]} />}
             </>
           ) : (
             <p className="text-sm italic text-muted-foreground">Not applicable this month: {dept.sent.parts.reason}</p>

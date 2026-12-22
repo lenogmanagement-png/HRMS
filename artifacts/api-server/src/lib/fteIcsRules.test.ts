@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  FTE_REMARK_MAX,
+  fteCleanRemark,
   fteCompanyTotals,
   fteCycleProblems,
   fteDepartmentTotals,
@@ -156,4 +158,17 @@ test("staff tracker: codes match with or without dashes and leading zeros", () =
   assert.ok(lineNotes({ code: "MGT0001", name: "Staff Two" }, match({ code: "MGT0001", name: "Staff Two" }), "2026-12").some((n) => /Left/.test(n)));
   assert.equal(activeIn(dir[0], "2026-12"), true);
   assert.equal(activeIn(dir[1], "2026-12"), false);
+});
+
+test("a remark is kept as HR typed it, trimmed, and only on a department with staff", () => {
+  assert.equal(fteCleanRemark("  \r\n1. PRORATED BASIC SALARY   \r\n   ON 1.11.2026  \n\n"), "1. PRORATED BASIC SALARY\n   ON 1.11.2026");
+  assert.equal(fteCleanRemark(undefined), "");
+  assert.equal(fteCleanRemark("x".repeat(FTE_REMARK_MAX + 50)).length, FTE_REMARK_MAX);
+  const imp = { fileId: 1, fileName: "a.xlsx", lines: [], problems: [] } as never;
+  const parts = fteFinalParts({ applicable: true, reason: "", import: imp, warningsAccepted: false, remark: " Note \n" });
+  assert.equal(parts.applicable && parts.remark, "Note");
+  const none = fteFinalParts({ applicable: true, reason: "", import: imp, warningsAccepted: false, remark: "   " });
+  assert.equal(none.applicable && "remark" in none, false);
+  const na = fteFinalParts({ applicable: false, reason: "No staff", import: null, warningsAccepted: false, remark: "x" });
+  assert.equal("remark" in na, false);
 });
