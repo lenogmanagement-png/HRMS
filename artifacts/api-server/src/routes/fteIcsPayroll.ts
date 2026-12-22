@@ -23,6 +23,8 @@ import {
   FTE_DEPARTMENT_KEYS,
   MAX_FTE_FILE_BYTES,
   MIN_REASON,
+  FTE_REMARK_MAX,
+  fteCleanRemark,
   emptyFteDraft,
   fteCompanyTotals,
   fteCycleProblems,
@@ -535,6 +537,8 @@ const saveBody = z.object({
   warningsAccepted: z.boolean(),
   /** Take the uploaded file and its lines off the draft (the file itself stays in the record). */
   removeFile: z.boolean().default(false),
+  /** Free text printed on the reports; left out keeps what the draft has. */
+  remark: z.string().max(FTE_REMARK_MAX + 500).optional(),
 });
 
 router.put("/fte-ics/cycles/:id/departments/:dept", async (req, res) => {
@@ -553,6 +557,7 @@ router.put("/fte-ics/cycles/:id/departments/:dept", async (req, res) => {
       reason: body.reason,
       warningsAccepted: body.removeFile ? false : body.warningsAccepted,
       ...(body.removeFile ? { import: null } : {}),
+      ...(body.remark !== undefined ? { remark: fteCleanRemark(body.remark) } : {}),
     };
     await tx.update(fteIcsDepartments).set({ draft, ...bump }).where(eq(fteIcsDepartments.id, dept.id));
     if (body.removeFile && dept.draft.import)
@@ -575,6 +580,8 @@ const deptActionBody = z.object({
   action: z.enum(["send", "recall", "reopen", "sign", "return"]),
   lockVersion: z.number().int().positive(),
   comment: z.string().max(2000).default(""),
+  /** send: the remark as HR left it on screen, saved with the draft before sending. */
+  remark: z.string().max(FTE_REMARK_MAX + 500).optional(),
 });
 
 /** Every department reviewed or not applicable: the company report goes to the CEO. */
@@ -627,12 +634,14 @@ router.post("/fte-ics/cycles/:id/departments/:dept/actions", async (req, res) =>
     const k = dept.department as FteDepartment;
     switch (body.action) {
       case "send": {
-        const problems = fteSendProblems(dept.draft);
+        const draft: FteDraft =
+          body.remark !== undefined ? { ...dept.draft, remark: fteCleanRemark(body.remark) } : dept.draft;
+        const problems = fteSendProblems(draft);
         if (problems.length) throw new FtePayrollError(400, problems.join(" "));
-        const parts: FteParts = fteFinalParts(dept.draft);
+        const parts: FteParts = fteFinalParts(draft);
         const totals = fteDepartmentTotals(parts);
         const version = dept.version + 1;
-        if (fteNothingToReviewDraft(dept.draft)) {
+        if (fteNothingToReviewDraft(draft)) {
           await tx.insert(fteIcsDeptVersions).values({
             departmentId: dept.id,
             version,
@@ -642,9 +651,9 @@ router.post("/fte-ics/cycles/:id/departments/:dept/actions", async (req, res) =>
           });
           await tx
             .update(fteIcsDepartments)
-            .set({ status: "not_applicable", version, returnReason: null, returnedBy: null, ...bump })
+            .set({ status: "not_applicable", version, draft, returnReason: null, returnedBy: null, ...bump })
             .where(eq(fteIcsDepartments.id, dept.id));
-          await event(tx, cycle.id, k, grant.userId, name, "not_applicable", dept.draft.reason.trim());
+          await event(tx, cycle.id, k, grant.userId, name, "not_applicable", draft.reason.trim());
           const sent = await maybeSendToCeo(tx, cycle, grant.userId, name);
           if (sent) after.push(() => notifyCeo(cycle, appUrl, sent.totals));
           break;
@@ -669,7 +678,7 @@ router.post("/fte-ics/cycles/:id/departments/:dept/actions", async (req, res) =>
         });
         await tx
           .update(fteIcsDepartments)
-          .set({ status: "with_reviewer", version, returnReason: null, returnedBy: null, ...bump })
+          .set({ status: "with_reviewer", version, draft, returnReason: null, returnedBy: null, ...bump })
           .where(eq(fteIcsDepartments.id, dept.id));
         await event(tx, cycle.id, k, grant.userId, name, "sent", `Version ${version} to ${await actorName(reviewerId)}`);
         after.push(() => mailReviewRequest(mailCycle(cycle), appUrl, reviewerId, k, totals, name));

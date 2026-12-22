@@ -212,6 +212,45 @@ export function fteIcsPdf(input: FtePdfInput): Buffer {
     y,
   );
 
+  // HR's remarks (free text, e.g. prorated salaries) under the summary, in red as on
+  // the paper report. The company report lists each department's remark under its name.
+  const remarks = input.rows
+    .filter((r) => r.parts.applicable && r.parts.remark?.trim())
+    .map((r) => ({ title: deptOnly ? null : fteDepartmentName(r.department), text: (r.parts as { remark?: string }).remark!.trim() }));
+  if (remarks.length) {
+    const red: [number, number, number] = [192, 0, 0];
+    const width = pageW - margin * 2;
+    const lineH = 3.6;
+    const room = (need: number) => {
+      if (y + need > pageH - 14) {
+        doc.addPage();
+        header(doc, input, subtitle);
+        y = 34;
+      }
+    };
+    y += 6;
+    room(lineH * 2);
+    doc.setFont("helvetica", "bold").setFontSize(8.5).setTextColor(...red);
+    doc.text("*REMARK:", margin, y);
+    for (const r of remarks) {
+      if (r.title) {
+        y += lineH + 0.6;
+        room(lineH);
+        doc.setFont("helvetica", "bold").setFontSize(8).setTextColor(...red);
+        doc.text(r.title, margin + 3, y);
+      }
+      doc.setFont("helvetica", "normal").setFontSize(8).setTextColor(...red);
+      for (const para of r.text.split("\n")) {
+        const lines: string[] = para.trim() ? doc.splitTextToSize(para, width - 6) : [""];
+        for (const line of lines) {
+          y += lineH;
+          room(lineH);
+          doc.text(line, margin + 3, y);
+        }
+      }
+    }
+  }
+
   // Signatures at the bottom of the summary sheet.
   const signers = input.signers;
   const gap = 4;

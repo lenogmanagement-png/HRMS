@@ -435,7 +435,13 @@ export const fteImportWarnings = (imp: FteImport) => imp.problems.filter((p) => 
 
 /** A department as it was sent for review. */
 export type FteParts =
-  | { applicable: true; import: FteImport; warningsAccepted: boolean }
+  | {
+      applicable: true;
+      import: FteImport;
+      warningsAccepted: boolean;
+      /** HR's free text remark, printed under the summary (e.g. prorated salaries). Older versions have none. */
+      remark?: string;
+    }
   | { applicable: false; reason: string };
 
 /** A department as HR is filling it in; it may be unfinished. */
@@ -446,6 +452,8 @@ export interface FteDraft {
   import: FteImport | null;
   /** HR read the warnings and confirmed the file is right. */
   warningsAccepted: boolean;
+  /** Free text printed on the reports under the summary. Older drafts have none. */
+  remark?: string;
 }
 export const emptyFteDraft = (): FteDraft => ({
   applicable: true,
@@ -480,6 +488,8 @@ export const fteCycleStatusLabels: Record<FteCycleStatus, string> = {
 
 export const MAX_FTE_FILE_BYTES = 10 * 1024 * 1024;
 export const MIN_REASON = 3;
+/** Longest remark HR may print on a department report. */
+export const FTE_REMARK_MAX = 2000;
 
 export const ftePeriodPattern = /^(20\d{2})-(0[1-9]|1[0-2])$/;
 
@@ -512,7 +522,19 @@ export function fteSendProblems(draft: FteDraft): string[] {
 /** A draft that passed fteSendProblems, as it is kept for review. */
 export function fteFinalParts(draft: FteDraft): FteParts {
   if (!draft.applicable || !draft.import) return { applicable: false, reason: draft.reason.trim() };
-  return { applicable: true, import: draft.import, warningsAccepted: draft.warningsAccepted };
+  const remark = fteCleanRemark(draft.remark);
+  return { applicable: true, import: draft.import, warningsAccepted: draft.warningsAccepted, ...(remark ? { remark } : {}) };
+}
+
+/** A remark as it is kept and printed: trimmed lines, no trailing blank lines, at most FTE_REMARK_MAX. */
+export function fteCleanRemark(text: string | null | undefined): string {
+  return (text ?? "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((l) => l.replace(/\s+$/, ""))
+    .join("\n")
+    .trim()
+    .slice(0, FTE_REMARK_MAX);
 }
 
 /** Marked not applicable: the department skips review. */
